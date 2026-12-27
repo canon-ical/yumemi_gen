@@ -1,0 +1,28 @@
+name = "yumemi_gen"
+version = "1.0.0"
+target = "javascript"
+gleam = ">= 1.14.0"
+description = "Code generator, project scaffolder, and kit/gear verifier for the yumemi framework."
+licences = ["Apache-2.0"]
+repository = { type = "github", user = "canon-ical", repo = "yumemi_gen" }
+links = [
+  { title = "Website", href = "https://yumemi.dev" },
+  { title = "References", href = "https://yumemi.dev/references" },
+]
+internal_modules = [
+  "yumemi_gen/internal",
+  "yumemi_gen/internal/*",
+  "yumemi_gen/new/template",
+  "yumemi_gen/migrate",
+]
+
+[dependencies]
+gleam_stdlib = ">= 0.44.0 and < 2.0.0"
+yumemi = ">= 1.0.0 and < 2.0.0"
+glance = ">= 7.0.0 and < 8.0.0"
+glexer = ">= 2.0.0 and < 3.0.0"
+simplifile = ">= 2.0.0 and < 4.0.0"
+argv = ">= 1.0.0 and < 2.0.0"
+
+[dev-dependencies]
+gleeunit = ">= 1.0.0 and < 2.0.0"

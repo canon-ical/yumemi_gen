@@ -1,0 +1,4 @@
+//// GENERATED from service queue calls / framework outbox [sha256:b93847afa3be] — do not edit
+export const registeredKinds=[];
+export const sweep=async()=>0;
+export const consume=async()=>{};

@@ -1,0 +1,14 @@
+import gen/allow/example as allow
+import gen/root/example_read.{type Service, Service}
+import yumemi/effect.{type Effect, Read}
+
+pub const effect: Effect = Read
+
+pub type Args {
+  Args
+}
+
+pub type Error
+
+pub const service: Service(Args, Nil, Error) =
+  Service(allow: [allow.Anyone], logic: logic)
