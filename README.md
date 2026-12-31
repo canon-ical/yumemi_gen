@@ -1,9 +1,5 @@
 # yumemi_gen
 
-[![Package Version](https://img.shields.io/hexpm/v/yumemi_gen)](https://hex.pm/packages/yumemi_gen)
-[![Hex Docs](https://img.shields.io/badge/hex-docs-ffaff3)](https://hexdocs.pm/yumemi_gen/)
-[![Website](https://img.shields.io/badge/web-yumemi.dev-8a63ca)](https://yumemi.dev)
-
 The code generator, project scaffolder and kit / gear verifier of [yumemi](https://yumemi.dev), a declarative
 full-stack web framework for [Gleam](https://gleam.run) on Cloudflare Workers and AWS Lambda.
 
