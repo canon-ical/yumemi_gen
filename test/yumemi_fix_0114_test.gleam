@@ -1,5 +1,5 @@
-//// 0.11.4(yumemi-fix-0114)── sample を yumemi で止めない最後の patch。
-//// H5 BlobCopy の from、H6 attached の body、H7 decodeReport の Split、H8 島の stylesheet、H9 Page 間の client 遷移。
+//// Regression tests for BlobCopy `from`, attached endpoint bodies, `Split` decoding in codecs,
+//// component stylesheets, and client-side navigation between pages.
 
 import glance
 import gleam/list
@@ -40,9 +40,9 @@ fn back_file(units: List(source.Unit), path: String) -> String {
   file.text
 }
 
-// ── H7 ──────────────────────────────────────────────────────────────
+// ── Split record decoding ───────────────────────────────────────────
 
-/// Category に `Split` で 2 列に割る record(`Origin`)を足す。
+/// Add a record (`Origin`) split across two columns with `Split` to `Category`.
 fn split_category() -> source.Unit {
   unit(
     "entity/category",
@@ -72,32 +72,32 @@ fn split_server() -> source.Unit {
   )
 }
 
-/// H7:`Split` で割った record の欄は、列から欄の object を組み直して読む(未定義の識別子を渡さない)。
+/// Reconstruct a `Split` record field from its individual columns instead of referencing an undefined identifier.
 pub fn codec_reads_split_record_from_columns_test() {
   let assert Ok(units) = source.load(article_fixture)
   let units = replace(units, [split_category(), split_server()])
   let codec = back_file(units, "src/gen/codec.mjs")
   string.contains(
     codec,
-    "option((r.origin_chat==null?null:{chat:r.origin_chat,message:r.origin_id}),v=>new category.Origin(String(v.chat),parse('category_name',String(v.message))))",
+    "option((r.origin_chat==null?null:{chat:r.origin_chat,message:r.origin_id}),v=>category.Origin$Origin(String(v.chat),parse('category_name',String(v.message))))",
   )
   |> should.be_true
   string.contains(
     codec,
-    "new category.Origin(String({chat:r.first_chat,message:r.first_id}.chat),parse('category_name',String({chat:r.first_chat,message:r.first_id}.message)))",
+    "category.Origin$Origin(String({chat:r.first_chat,message:r.first_id}.chat),parse('category_name',String({chat:r.first_chat,message:r.first_id}.message)))",
   )
   |> should.be_true
-  // 割った列の綴り(`a,b`)を JS の式に入れない
+  // Do not emit the comma-separated column names (`a,b`) directly as a JS expression.
   string.contains(codec, "r.origin_chat,origin_id") |> should.be_false
   string.contains(codec, "r.first_chat,first_id") |> should.be_false
 }
 
-// ── H10 ─────────────────────────────────────────────────────────────
+// ── Read retry on timeout ───────────────────────────────────────────
 
 @external(javascript, "./yumemi_fix_0114_test_ffi.mjs", "driver_read_retry")
 fn driver_read_retry() -> String
 
-/// H10:driver は読みだけを timeout で切って 1 回やり直し、DB の外の失敗は本文を log に出す。書きはやり直さない。
+/// The driver times out and retries read queries once, logging non-DB failures with their body; writes are never retried.
 pub fn driver_reads_retry_once_on_timeout_test() {
   let out = driver_read_retry()
   string.contains(out, "NG ") |> should.be_false
@@ -105,9 +105,9 @@ pub fn driver_reads_retry_once_on_timeout_test() {
   string.split(out, "\n") |> list.length |> should.equal(13)
 }
 
-// ── H5 / H6 ─────────────────────────────────────────────────────────
+// ── BlobCopy and attached endpoint bodies ───────────────────────────
 
-/// back の units と面の units を差し替えて、面の生成物 1 本を返す。
+/// Replace backend and face units and return a single generated face file.
 fn face_file(
   back_extra: List(source.Unit),
   face_extra: List(source.Unit),
@@ -130,7 +130,7 @@ fn face_file(
   front_emit.emit(app, back_units, package, front_model, hash.of(back_units))
   |> list.find(fn(file) { file.path == path })
   |> result_map(fn(file) {
-    // gleam の生成物は gleam の構文として読める
+    // Generated Gleam files must parse as valid Gleam syntax.
     case string.ends_with(file.path, ".gleam") {
       True -> {
         let assert Ok(_) = glance.module(file.text)
@@ -149,10 +149,9 @@ fn result_map(value: Result(a, Nil), f: fn(a) -> b) -> Result(b, Nil) {
   }
 }
 
-/// H5:BlobCopy の live は file の upload(`Send`)に加えて、URL の写し(`copy_from`)を持つ。
-/// `{from: url}` を JSON で送り、本文の `key` を `Done(Ok(key))` に読む。
-/// 0.12 段 C:Args は `file`(file の control)と `from`(URL)の 2 欄、runtime は file が無ければ `{from}` を送り、
-/// 戻りの `key` を out の OutKey に入れる(期待を Gleam の copy_from から替えた)。
+/// BlobCopy live supports copying from a URL in addition to file uploads.
+/// `Args` holds both `file` and `from`; when no file is present, the runtime sends `{from}` as JSON
+/// and writes the returned `key` into the `OutKey` slot.
 pub fn blob_copy_live_copies_from_url_test() {
   let assert Ok(text) = face_file([], [], "public/src/gen/live/blob_copy.gleam")
   string.contains(
@@ -188,7 +187,7 @@ fn switch_server() -> source.Unit {
 fn sync_component() -> source.Unit {
   unit(
     "components/subject_switch",
-    // 0.12 段 C:`pub const target` は `calls` に畳み、view は Args を受ける
+    // `pub const target` is folded into `calls`, and `view` takes `Args`.
     "import yumemi/front\nimport yumemi/front/css\nimport yumemi/front/el\n"
       <> "import gen/api\nimport gen/live/fixture_sync as sync\nimport gen/service\n\n"
       <> "pub const calls: List(front.Target(service.Service, api.Attached)) = [front.Entry(api.FixtureSync)]\n\n"
@@ -197,8 +196,8 @@ fn sync_component() -> source.Unit {
   )
 }
 
-/// H6:framework の役が本文を読む attached の口(`SwitchSubject`)の live は、`{kind, id}` を Args に持って body に載せる。
-/// 0.12 段 C:Args と Field は live に、送り方は runtime の表(`entry` と欄)に。期待を Gleam の update / request から替えた。
+/// Live bindings for an attached endpoint whose framework role reads a request body (e.g. `SwitchSubject`)
+/// carry `{kind, id}` in `Args` and include them in the runtime entry spec.
 pub fn attached_live_sends_role_body_test() {
   let assert Ok(text) =
     face_file(
@@ -224,8 +223,7 @@ pub fn attached_live_sends_role_body_test() {
   |> should.be_true
 }
 
-/// 役の無い attached の口の live は 0.11.3 と同じ(Args は空、body は null)。
-/// 0.12 段 C:runtime が `entry` で欄の無い口に null を送る(期待を Gleam の request から替えた)。
+/// An attached endpoint with no role body keeps empty `Args` and sends `null` as the request body.
 pub fn attached_live_without_role_body_keeps_null_test() {
   let assert Ok(text) =
     face_file([], [sync_component()], "public/src/gen/live/fixture_sync.gleam")
@@ -240,19 +238,19 @@ pub fn attached_live_without_role_body_keeps_null_test() {
   |> should.be_true
 }
 
-// ── H8 ──────────────────────────────────────────────────────────────
+// ── Component stylesheets ───────────────────────────────────────────
 
 @external(javascript, "./yumemi_fix_0114_test_ffi.mjs", "island_stylesheet")
 fn island_stylesheet() -> String
 
-/// H8:生成の client は島を `styled(..)` で包んで登録し、sketch の class 付きの要素を描いても panic しない。
+/// Rendering an element with a sketch CSS class does not panic even outside a stylesheet collection scope.
 pub fn island_renders_sketch_class_under_stylesheet_test() {
   let out = island_stylesheet()
   string.contains(out, "NG ") |> should.be_false
   string.split(out, "\n") |> list.length |> should.equal(8)
 }
 
-// ── H9 ──────────────────────────────────────────────────────────────
+// ── Client navigation ───────────────────────────────────────────────
 
 fn counting_gate() -> source.Unit {
   unit(
@@ -267,8 +265,8 @@ fn counting_gate() -> source.Unit {
   )
 }
 
-/// H9:client は面の Page の route 表で client 遷移を起こす。0.12 段 C:島の登録の `boot()` は無くなり、
-/// Component はタグごとの define で接続時に起きる(期待を boot / lustreRegister から替えた)。
+/// The generated client configures client-side navigation over the face's page routes
+/// and registers each interactive component by custom element tag without a separate `boot()` call.
 pub fn client_starts_navigation_over_page_routes_test() {
   let assert Ok(text) =
     face_file([], [], "public/priv/static/_yumemi/client.mjs")
@@ -286,22 +284,23 @@ pub fn client_starts_navigation_over_page_routes_test() {
   string.contains(text, "  \"like-button\": {\n") |> should.be_true
 }
 
-/// r2:pageview を数える Page も route 表に入れる(client 遷移)。0.12:navigate は送らないので送り先を渡さない。
+/// Pages counted for pageviews remain in the client navigation route table.
+/// Navigate requests are not reported directly, so no pageview sink is passed to `startNavigation`.
 pub fn navigation_keeps_counted_pages_and_passes_pageview_test() {
   let assert Ok(text) =
     face_file([], [counting_gate()], "public/priv/static/_yumemi/client.mjs")
   string.contains(
     text,
-    // 0.12 段 C:boot は無くなった
+    // No separate `boot()` call is emitted.
     "startNavigation({ routes: [\"/article/:slug\", \"/status\"] });",
   )
   |> should.be_true
 }
 
-/// r2(柏木 P1-7)→ 0.11.15:門の `frame_src`(CSP)の Page も route 表に入れ、その CSP の値を持たせる
-/// (`csp` に route ごと。client は今の document の CSP と同じ行き先だけを取る)。
+/// Pages with gate-configured CSP directives stay in the route table with their per-route CSP string
+/// so the client only swaps documents whose CSP matches the current document.
 pub fn navigation_carries_csp_pages_test() {
-  // 0.12:CSP は門の `csp`(入口の `frame_src` は消えた)
+  // CSP is configured via `gate.csp` rather than an entry-level `frame_src`.
   let csp_gate =
     unit(
       "gate",
@@ -316,14 +315,14 @@ pub fn navigation_carries_csp_pages_test() {
     face_file([], [csp_gate], "public/priv/static/_yumemi/client.mjs")
   string.contains(
     text,
-    // 0.12 段 C:boot は無くなった、CSP の各指令に 'self'(Y6)
+    // Each CSP directive includes `'self'`.
     "startNavigation({ routes: [\"/article/:slug\", \"/status\"], csp: { \"/status\": \"frame-src 'self' https://frames.example\" } });",
   )
   |> should.be_true
 }
 
-/// r2:島の Done の後の読み直しは navigate の `reload`(route 表に当たる頁は client 遷移で取り直す)。
-/// 0.12 段 C:runtime の After の ReloadPage / GoTo は client.mjs が渡す navigate の `reload` / `go` を通る。
+/// Post-action `ReloadPage` and `GoTo` transitions delegate to `navigate.mjs`'s `reload` and `go`
+/// instead of calling `location.assign`.
 pub fn done_reload_goes_through_navigation_test() {
   let assert Ok(text) =
     face_file([], [], "public/priv/static/_yumemi/client.mjs")
@@ -340,7 +339,7 @@ pub fn done_reload_goes_through_navigation_test() {
 @external(javascript, "./yumemi_fix_0114_test_ffi.mjs", "navigation_rules")
 fn navigation_rules() -> String
 
-/// navigate.mjs の navigate イベントの取り方と、差し替えてよい文書の判定(0.12:click の横取りを Navigation API に)。
+/// Checks Navigation API event filtering and document-swappability rules in `navigate.mjs`.
 pub fn navigation_intercepts_only_routed_plain_clicks_test() {
   let out = navigation_rules()
   string.contains(out, "NG ") |> should.be_false
@@ -350,7 +349,7 @@ pub fn navigation_intercepts_only_routed_plain_clicks_test() {
 @external(javascript, "./yumemi_fix_0114_test_ffi.mjs", "read_classification")
 fn read_classification() -> String
 
-/// r2(柏木 P1-1):書きを読みに数えて再試行する形は 0(利用者の関数・INTO・literal の後ろの CTE・引用付きの呼び)。
+/// Ensures write SQL (user functions, `SELECT INTO`, CTE updates after literals, quoted calls) is never classified as read-only for retry.
 pub fn read_classification_never_reads_writes_test() {
   let out = read_classification()
   string.contains(out, "NG ") |> should.be_false

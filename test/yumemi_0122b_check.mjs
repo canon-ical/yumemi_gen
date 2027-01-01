@@ -1,8 +1,10 @@
-// yumemi-0122b ── framework の runtime の 2 つの柵を子の node で回す。
-// `auto`:`auto_key` の Entity の作る verb(生成の verb の表の 1 行を argv で受ける)を stage すると、key を runtime が
-// 採番して INSERT の穴に渡し、作った値の key も同じ値になる。
-// `size`:`Paged(size: Param(..))` の size が 1 未満なら、SQL を流す前に 400 `invalid_argument`(field は穴の名)。
-// `yumemi_0122b_test_ffi.mjs` が `node test/yumemi_0122b_check.mjs <auto|size> <verb>` で走らせ、1 行 1 件の ok / NG を出す。
+// Run two framework runtime checks in a child Node process.
+// `auto`: staging a create verb for an `auto_key` Entity (one runtime verb table entry passed via argv)
+// allocates a key, passes it to the INSERT parameter, and sets the created value's key to the same value.
+// `size`: `Paged(size: Param(..))` with size < 1 returns 400 `invalid_argument` (field = param name) before executing SQL.
+// Invoked as `node test/yumemi_0122b_check.mjs <auto|size> <verb>` by `yumemi_0122b_test_ffi.mjs` (one ok / NG line per check).
+import { arrayOf } from "../build/dev/javascript/yumemi/yumemi/server/codec.mjs";
+import { Page$Page$items, Page$Page$next } from "../build/dev/javascript/yumemi/yumemi/page.mjs";
 import { runtime } from "../build/dev/javascript/yumemi/yumemi/server/runtime.mjs";
 
 const out = [];
@@ -19,10 +21,10 @@ async function auto(line) {
   // ` create_note:{key:..},` -> { create_note: {..} }
   const verbs = new Function(`return ({${line.trim().replace(/,$/, "")}});`)();
   const [name] = Object.keys(verbs);
-  class NoteCreated { constructor(...fields) { this.fields = fields; } }
-  // 生成の codec の `parse` と同じく、値の無い key は 400(field は scalar の名)
+  const NoteCreated$NoteCreated = (...fields) => ({ fields });
+  // Match generated codec `parse`: a missing key returns 400 with the scalar name as field
   const c = { parse: (scalar, value) => { if (value == null) throw invalid(scalar); return value; }, text: (v) => v, encode: (v) => v };
-  const spec = { ...base, c, verbs, drafts: { note: { NoteCreated } } };
+  const spec = { ...base, c, verbs, drafts: { note: { NoteCreated$NoteCreated } } };
   const { makeContext } = runtime(spec);
   const ctx = makeContext({ record: { name: "note_create" }, db: {}, root: null, at: "2026-10-13T00:00:00.000Z", seed: "seed-1" });
   let created, error;
@@ -34,19 +36,18 @@ async function auto(line) {
   check("the key reaches the INSERT's first hole", typeof id === "string" && uuid.test(id), statement?.params);
   check("the created value carries the same key", id != null && created?.fields?.[0] === id, created?.fields);
   check("the rest of the created value is the draft", JSON.stringify(created?.fields?.slice(1)) === JSON.stringify(["t", "b", "2026-10-13T00:00:00.000Z"]), created?.fields);
-  // 同じ seed なら同じ key(採番は seed と要求の中の順番だけで決まる。Queue の retry は seed を引き直すので、
-  // retry で行が 1 つなのは outbox_done が同じ transaction に入るからで、この柵ではない)
+  // Same seed produces the same key (allocation depends only on seed and request order; Queue retry re-draws the seed,
+  // so idempotency across retries comes from `outbox_done` in the same transaction, not this check)
   const again = makeContext({ record: { name: "note_create" }, db: {}, root: null, at: "2026-10-13T00:00:00.000Z", seed: "seed-1" });
   await again.stage(name, { title: "t", body: "b", created_at: "2026-10-13T00:00:00.000Z" }).catch(() => {});
   check("the same seed gives the same key", id != null && again.pending[0]?.params?.[0] === id, again.pending[0]?.params?.[0]);
 }
 
 async function size() {
-  class Page { constructor(items, next) { this.items = items; this.next = next; } }
   const c = {
     toList: (items) => items, option: (value, f = (x) => x) => (value == null ? null : f(value)),
     unwrap: (value) => value, text: (value) => value, encode: (value) => value, checked: (value) => value,
-    page: { Page, cursor: (raw) => raw },
+    page: { cursor: (raw) => raw },
   };
   const spec = {
     ...base, c,
@@ -67,8 +68,8 @@ async function size() {
   }
   check("a size below 1 does not reach SQL", queried === 0, queried);
   const one = await ctx.read("sized", [1, null]);
-  check("size 1: 1 item and next", one.items.length === 1 && one.next != null, [one.items.length, one.next]);
-  // keyset に名の無い生成物(r1 の形)は field を `size` にする
+  check("size 1: 1 item and next", arrayOf(Page$Page$items(one)).length === 1 && Page$Page$next(one) != null, [arrayOf(Page$Page$items(one)).length, Page$Page$next(one)]);
+  // Generated keysets without a field name default the error field to `size`
   delete spec.reads["notes/sized"].keyset.sizeField;
   let error;
   try { await ctx.read("sized", [0, null]); } catch (cause) { error = { status: cause.status, field: cause.field }; }

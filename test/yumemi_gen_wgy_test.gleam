@@ -1,5 +1,5 @@
-//// WGy(yumemi-gen-8)── `src/server.gleam` の宣言、attached の向き、Route の上書きと対象の解き方、
-//// back の生成物(registry / codec / queue / cron / shell)。
+//// Tests for `src/server.gleam` declarations, attached endpoint routing, route overrides and target resolution,
+//// and generated backend modules (registry / codec / queue / cron / shell).
 
 import glance
 import gleam/list
@@ -62,9 +62,9 @@ fn server(text: String) -> source.Unit {
   )
 }
 
-// ── 向き ────────────────────────────────────────────────────────────────────
+// ── Direction ───────────────────────────────────────────────────────────────
 
-/// attached は `src/server.gleam` から読む。`api/src/gen/http_runtime.mjs` は入力でない(fixture から消した)。
+/// Attached routes are read from `src/server.gleam`; generated `http_runtime.mjs` is never an input.
 pub fn attached_is_read_from_the_server_declaration_test() {
   let assert Ok(units) = source.load(article_fixture)
   let assert Ok(app) = reader.read(units)
@@ -81,7 +81,7 @@ pub fn attached_is_read_from_the_server_declaration_test() {
   bare.server.declared |> should.be_false
 }
 
-/// 宣言の形が読めない項は reader が止める(黙って口を落とさない)。
+/// Unrecognized declaration shapes stop the reader instead of silently dropping endpoints.
 pub fn unreadable_server_declaration_stops_the_reader_test() {
   let units =
     units_with(article_fixture, [
@@ -95,7 +95,7 @@ pub fn unreadable_server_declaration_stops_the_reader_test() {
   |> should.be_true
 }
 
-/// 名が Service / attached / hooks に無い行は exit 4 で名指し。
+/// References to unknown services, attached endpoints, or hooks stop with exit 4 and name the offending entry.
 pub fn unknown_names_in_the_server_declaration_are_exit_four_test() {
   let units =
     units_with(article_fixture, [
@@ -121,9 +121,9 @@ pub fn unknown_names_in_the_server_declaration_are_exit_four_test() {
   })
 }
 
-// ── Route ───────────────────────────────────────────────────────────────────
+// ── Route overrides ─────────────────────────────────────────────────────────
 
-/// 上書きは導出の (method, path) を替え、媒体の合う入口だけが持つ。`Internal` は口を持たない。
+/// Overrides replace the derived `(method, path)` and are exposed only on matching entries; `Internal` exposes no HTTP route.
 pub fn route_override_replaces_the_derived_route_test() {
   let units =
     units_with(article_fixture, [
@@ -149,7 +149,7 @@ pub fn route_override_replaces_the_derived_route_test() {
     "admin GET /api/listing/{page}",
     "public GET /api/listing/{page}",
   ])
-  // fixture の入口は両方 Session ── ApiKey の上書きは口を持たない。
+  // Both fixture entries use Session, so the ApiKey override exposes no route.
   of("article_read") |> should.equal([])
   of("widget_list") |> should.equal([])
   let assert Ok(route) =
@@ -157,7 +157,7 @@ pub fn route_override_replaces_the_derived_route_test() {
   route.path_keys |> should.equal(["page"])
 }
 
-/// 名前の前置きが曖昧でも、allow の Entity(またはそれを held で指す候補)で解く。改名しない。
+/// Even when name prefixes are ambiguous, targets resolve via the `allow` entity (or candidates holding it).
 pub fn ambiguous_target_resolves_by_the_allow_entity_test() {
   let units =
     units_with(ambiguous_fixture, [
@@ -182,9 +182,9 @@ pub fn ambiguous_target_resolves_by_the_allow_entity_test() {
   route.path |> should.equal("/test/muse_schedules")
 }
 
-// ── back の生成物 ───────────────────────────────────────────────────────────
+// ── Generated backend modules ───────────────────────────────────────────────
 
-/// registry は Service ごとに 1 行。上書き・媒体・入口 1 つ・別名・attached の別名を持つ。
+/// `registry.mjs` emits one row per service, including overrides, credentials, single-entry locks, aliases, and attached aliases.
 pub fn registry_rows_follow_the_declarations_test() {
   let units =
     units_with(article_fixture, [
@@ -206,19 +206,19 @@ pub fn registry_rows_follow_the_declarations_test() {
     "{ name: 'article_retract', module: article_retract, root: root_article_retract, method: 'POST', path: '/api/admin/articles/:slug/retract', fields: ['slug'], folded: null, entry: 'admin' },",
     "{ name: 'article_publish_v1', module: article_publish, root: root_article_publish, method: 'PUT', path: '/api/v1/articles/:external_id/publish', fields: ['slug'], folded: null, credential: 'api_key', target: 'article_publish', externalId: true },",
     "{ name: 'blob_copy_v1', module: null, root: null, method: 'POST', path: '/api/v1/blobs', fields: [], folded: null, credential: 'api_key', target: 'blob_copy', who: 'party' },",
-    // 面ごとに prefix が違う Session の口は、2 本目を `<service>_<入口>` の別名の行にする。
+    // Session routes with different prefixes per face emit the second as a `<service>_<entry>` alias row.
     "{ name: 'article_list_public', module: article_list, root: root_article_list, method: 'GET', path: '/api/articles', fields: ['limit', 'cursor'], folded: null, target: 'article_list' },",
     "import { validateWho } from '../../yumemi/yumemi/server/contracts.mjs';",
   ]
   |> list.each(fn(row) { string.contains(registry, row) |> should.be_true })
 }
 
-/// 宣言の無い app には back の束を出さない。
+/// Apps without a `server` declaration emit no backend files.
 pub fn no_server_declaration_means_no_back_files_test() {
   back_files(without(article_fixture, "server")) |> should.equal([])
 }
 
-/// codec は Entity の Property の型から decoder を導き、`decode_*` の hook は名指しで re-export して導出より勝つ。
+/// `codec.mjs` derives decoders from entity property types; declared `decode_*` hooks are re-exported and take precedence.
 pub fn codec_derives_decoders_and_reexports_hooks_test() {
   let units =
     units_with(article_fixture, [
@@ -229,7 +229,7 @@ pub fn codec_derives_decoders_and_reexports_hooks_test() {
   let codec = file(back_files(units), "src/gen/codec.mjs")
   string.contains(codec, "export function decodeCategory(r) {")
   |> should.be_true
-  // 規則で導けない Property(Multi)を持つ Entity は出さず、頭に名指しする。
+  // Entities with non-derivable properties (Multi) are omitted and listed in the header comment.
   string.contains(
     codec,
     "Decoders the declarations do not give (and no hook): article(tags is Multi)",
@@ -250,8 +250,8 @@ pub fn codec_derives_decoders_and_reexports_hooks_test() {
   |> should.be_true
 }
 
-/// cron の仕事の JS の名と、shell の式ごとの分岐は宣言から。hook は名を宣言したものだけを import する。DO の class の
-/// export は 0.18.0 で gear の toml の宣言へ移した(`yumemi_018_gear_objects_test`)。
+/// Cron job JS names and shell schedule branches derive from declarations; only declared hooks are imported.
+/// Durable Object class exports are declared via gear manifests.
 pub fn cron_and_shell_follow_the_declarations_test() {
   let units =
     units_with(article_fixture, [
@@ -274,7 +274,7 @@ pub fn cron_and_shell_follow_the_declarations_test() {
     "if(controller.cron==='0 16 * * *') execution.waitUntil(Promise.all([listArticle(db,t),publishDue(db,t)]));",
   )
   |> should.be_true
-  // 0.16.0(yumemi-016-c4a):cron の仕事には execution を持つ Target を渡す(仕事の `x.after` が待たれる)
+  // Pass a Workers Target holding `execution` so cron jobs' deferred work is awaited via `waitUntil`.
   string.contains(shell, "  const t=workersTarget(env,execution);\n")
   |> should.be_true
   string.contains(
@@ -286,7 +286,7 @@ pub fn cron_and_shell_follow_the_declarations_test() {
   |> should.be_true
 }
 
-/// sql.mjs は app の db/queries に、生成した SQL のうち app に無い道を足す(同じ道は app が勝つ)。
+/// `sql.mjs` merges generated SQL with app `db/queries`, keeping the app's file when both define the same key.
 pub fn sql_bundle_keeps_the_app_file_on_the_same_key_test() {
   let assert Ok(units) = source.load(article_fixture)
   let assert Ok(app) = reader.read(units)
@@ -317,7 +317,7 @@ fn model_file(path: String, text: String) -> types.File {
   types.File(path: path, text: text)
 }
 
-/// 入口の検査が引く attached の表も同じ宣言から出す(実行時に手書きの表を持たない)。
+/// The runtime `attached` table is emitted from the same declaration (no hand-maintained table at runtime).
 pub fn attached_table_for_the_runtime_comes_from_the_declaration_test() {
   let assert Ok(units) = source.load(article_fixture)
   let attached = file(back_files(units), "src/gen/attached.mjs")
@@ -329,9 +329,9 @@ pub fn attached_table_for_the_runtime_comes_from_the_declaration_test() {
   |> list.each(fn(row) { string.contains(attached, row) |> should.be_true })
 }
 
-// ── connector(r2、鷹野の裁定 2)────────────────────────────────────────────
+// ── Connectors ──────────────────────────────────────────────────────────────
 
-/// connector の宣言から FFI の口だけを出す。型は ★ の包みが決める(引数と戻りは型変数)。
+/// Connector declarations emit only FFI bindings; concrete types are provided by hand-written wrappers.
 pub fn connector_ports_follow_the_declaration_test() {
   let units =
     units_with(article_fixture, [
@@ -387,7 +387,7 @@ pub fn connector_ports_follow_the_declaration_test() {
   |> should.be_true
 }
 
-/// 口の構成子が違う項は reader が止める。
+/// Unknown connector port constructors stop the reader.
 pub fn unreadable_connector_port_stops_the_reader_test() {
   let units =
     units_with(article_fixture, [
@@ -398,7 +398,7 @@ pub fn unreadable_connector_port_stops_the_reader_test() {
   let assert Error(_) = reader.read(units)
 }
 
-// ── 器と列の写像(r3、鷹野の裁定)──────────────────────────────────────────
+// ── Storage and column mapping ──────────────────────────────────────────────
 
 fn storage_units(storage: String) -> List(source.Unit) {
   units_with(article_fixture, [
@@ -412,8 +412,7 @@ fn storage_units(storage: String) -> List(source.Unit) {
   ])
 }
 
-/// `Column` は INSERT / RETURNING / UPDATE の列名を替える。穴の数は変えない(Property 1 つに穴 1 つ)。
-/// (`InObject` の Entity が PG の verb SQL を出さない形は 0.16.0 B4 で閉じ、0.18.0 で `InObject` ごと消えた)
+/// `Column` renames columns in INSERT / RETURNING / UPDATE without changing the parameter count.
 pub fn storage_renames_columns_test() {
   let units =
     storage_units(
@@ -437,8 +436,8 @@ pub fn storage_renames_columns_test() {
   |> should.equal(string.split(before, "$") |> list.length)
 }
 
-/// `Text` は構成子の snake 名を列の値へ写し、`Split` は穴 1 つを列に割って UPDATE を組の代入にする。
-/// 無い Entity / Property は exit 4 で名指し。
+/// `Text` maps constructor snake names to column values; `Split` splits one parameter into multiple columns.
+/// Unknown entities or properties stop with exit 4.
 pub fn storage_text_split_and_unknown_names_test() {
   let units =
     storage_units(
@@ -461,10 +460,9 @@ pub fn storage_text_split_and_unknown_names_test() {
   })
 }
 
-// ── 手書きの SQL の読み(r3)──────────────────────────────────────────────
+// ── Manual SQL reads ────────────────────────────────────────────────────────
 
-/// `ManualRead` は `gen/reads/<service>.gleam` に型付きの口を書く(引数が 2 つ以上なら組で渡す)。
-/// 無い Service・hooks に無い hook は exit 4。
+/// `ManualRead` emits a typed port in `gen/reads/<service>.gleam` (tupling multiple arguments); unknown services or hooks stop with exit 4.
 pub fn manual_read_writes_the_typed_port_test() {
   let units =
     units_with(article_fixture, [
@@ -507,10 +505,10 @@ pub fn manual_read_writes_the_typed_port_test() {
   |> should.be_true
 }
 
-// ── root の形(r3)──────────────────────────────────────────────────────────
+// ── Root shapes ─────────────────────────────────────────────────────────────
 
-/// `Rootless` は Entity の行を持たない root、`WithVersion` は `version: Int`、`Carried` は入口の値を載せる
-/// (Option の綴りなら gleam/option を import する)。宣言した Service は名との違いを警告しない。
+/// `Rootless` omits the entity row, `WithVersion` adds `version: Int`, and `Carried` attaches entry values
+/// (importing `gleam/option` when typed as `Option(...)`).
 pub fn root_shapes_follow_the_declaration_test() {
   let units =
     units_with(article_fixture, [
@@ -543,10 +541,10 @@ pub fn root_shapes_follow_the_declaration_test() {
   |> should.be_true
 }
 
-// ── runtime と http_runtime の表(r3)──────────────────────────────────────
+// ── `runtime.mjs` and `http_runtime.mjs` tables ─────────────────────────────
 
-/// runtime.mjs は framework の機関に宣言からの表を渡すだけ ── verb の穴の並び(create は新しい鍵と draft の欄、
-/// advance は Step の辺)、読みの穴と戻りの形、actor の決め方。Service の名ごとの分岐を持たない。
+/// `runtime.mjs` passes declarative tables (verb params/transitions, read args, actor resolution) to the framework engine
+/// with no service-name branching.
 pub fn runtime_tables_follow_the_declarations_test() {
   let files = back_files(without(article_fixture, "noop"))
   let text = file(files, "src/gen/runtime.mjs")
@@ -571,12 +569,12 @@ pub fn runtime_tables_follow_the_declarations_test() {
     "'article_list/items':{key:'article_list/items',args:[['enc'],['cursor']],allow:[",
   )
   |> should.be_true
-  // 名ごとの分岐(`name===` / `record.name===`)を書かない
+  // Must not emit per-service branching (`name===` / `record.name===`).
   string.contains(text, "name===") |> should.be_false
 }
 
-/// http_runtime.mjs は Args の型から decode の語彙を導く(値型・Entity の鍵・その List)。入口の host は
-/// `<NAME>_HOST`。attached の口の実装は宣言した hook を名で引く。
+/// `http_runtime.mjs` derives argument decode specs from `Args` types; entry hosts use `<NAME>_HOST`
+/// and attached implementations reference declared hooks by name.
 pub fn http_tables_follow_the_args_types_test() {
   let files = back_files(without(article_fixture, "noop"))
   let text = file(files, "src/gen/http_runtime.mjs")
@@ -596,8 +594,7 @@ pub fn http_tables_follow_the_args_types_test() {
   string.contains(text, "name===") |> should.be_false
 }
 
-/// `Text` の宣言は codec の decoder でも逆に写す(列の値 -> 構成子の snake 名 -> 構成子)。
-/// hook(`decode_<entity>`)を持たない Entity の decoder が宣言だけで列の形に合う。
+/// `Text` storage mappings are inverted in codec decoders (column value -> snake name -> constructor).
 pub fn text_storage_is_reversed_in_the_codec_test() {
   let units =
     units_with(article_fixture, [
@@ -687,9 +684,8 @@ pub fn logic(_by: Actor, _it: Root, _args: Args) -> Step(Out, Error, Start) {
 ")
 }
 
-/// 入口の相の門(`phaseGates`)は、root を持たず `As<X>` の X が allow の Entity そのものの句だけで閉じる
-/// (WGy r4)。`Only` は allow の Entity の相なので、X が別の Entity(`gen/allow/article` × `AsStaff`)の
-/// Service は主体の相で門を閉じない(相は読みの SQL が allow の行で照らす)。
+/// `phaseGates` only applies to rootless services whose `As<X>` matches the allow entity itself;
+/// mismatched entities (`gen/allow/article` with `AsStaff`) are enforced in SQL against the allow row instead.
 pub fn phase_gate_is_only_for_the_allow_entity_as_subject_test() {
   let units =
     units_with(article_fixture, [
@@ -705,9 +701,8 @@ pub fn phase_gate_is_only_for_the_allow_entity_as_subject_test() {
   string.contains(gates, "article_gate_other") |> should.be_false
 }
 
-/// 出力先が app そのもののとき、`db/queries` へは既に在る `-- GENERATED` の file だけを書く(WGy r4、鷹野の
-/// 裁定 1 (c))。生成器だけが出す SQL は `sql.mjs` に束ねるだけで app に増やさず、★ の手書きも上書きしない。
-/// 出力先が別の dir なら全部を書く。
+/// When writing into the app directory itself, only pre-existing `-- GENERATED` files under `db/queries` are updated;
+/// new generated SQL is bundled in `sql.mjs` only, and hand-written files are untouched. Output to another directory writes all files.
 pub fn into_app_writes_only_existing_generated_queries_test() {
   let files = [
     types.File(path: "db/queries/a/old.sql", text: "-- GENERATED\nSELECT 1;"),
@@ -724,8 +719,8 @@ pub fn into_app_writes_only_existing_generated_queries_test() {
   |> should.equal(4)
 }
 
-/// 機関を framework が持つ attached の口の役と browser の署名 cookie は宣言から渡す(WGy r4、0.12 で申告の種類)
-/// ── framework の JS は口の名も cookie の名も申告の種類の名も知らない。framework の役の口は ★ hook を要らない。
+/// Framework-handled attached endpoint roles and browser cookie declarations are passed from `src/server.gleam`;
+/// framework JS hardcodes no endpoint, cookie, or declaration names, and role-handled endpoints need no hook.
 pub fn attached_roles_and_browser_cookie_follow_the_declaration_test() {
   let units =
     units_with(article_fixture, [
@@ -755,8 +750,8 @@ pub fn attached_roles_and_browser_cookie_follow_the_declaration_test() {
   string.contains(text, "roles,browserCookie,") |> should.be_true
 }
 
-/// 役の名が attached に無い行と、browser の宣言の無い `Declare` は exit 4 で名指し(後者は 0.12 の第 32 条、`reader/cms`)。
-/// 宣言が無ければ browser は null(framework は申告を常に無いと見る)。
+/// Role references to missing attached endpoints and `Declare` without a `browser` declaration stop with exit 4;
+/// when omitted, `browserCookie` is `null`.
 pub fn attached_roles_without_their_attached_are_exit_four_test() {
   let units =
     units_with(article_fixture, [
@@ -787,7 +782,7 @@ pub fn attached_roles_without_their_attached_are_exit_four_test() {
   string.contains(text, "const browserCookie=null;") |> should.be_true
 }
 
-// ── queue の consumer の party(gate-1 r2)────────────────────────────────────
+// ── Queue consumer party ────────────────────────────────────────────────────
 
 fn queue_units(server_text: String) -> List(source.Unit) {
   let assert Ok(units) = source.load(article_fixture)
@@ -815,8 +810,7 @@ fn queue_runtime(units: List(source.Unit)) -> String {
   |> file("src/gen/queue_runtime.mjs")
 }
 
-/// 借りた root を読む party は `roots` の `QueueParty` から。framework の outbox は主体の名を知らない
-/// (前は生成器が who の `Staff` を見て `staffRoot` を出し、outbox が Staff の行を作っていた)。
+/// The party used to read a borrowed root comes from `QueueParty` in `roots`; the outbox runtime hardcodes no subject name.
 pub fn queue_consumer_party_follows_the_declaration_test() {
   let declared =
     queue_units(
@@ -828,7 +822,7 @@ pub fn queue_consumer_party_follows_the_declaration_test() {
     |> queue_runtime
   string.contains(
     declared,
-    " article_retract:{base:'article_publish',module:articleRetract,root:rootArticleRetract,actor:()=>new allowArticle.SystemActor(),field:'article',party:'queue'},\n",
+    " article_retract:{base:'article_publish',module:articleRetract,root:rootArticleRetract,actor:()=>allowArticle.SystemActor$SystemActor(),field:'article',party:'queue'},\n",
   )
   |> should.be_true
   string.contains(declared, "staffRoot") |> should.be_false
@@ -839,10 +833,9 @@ pub fn queue_consumer_party_follows_the_declaration_test() {
   string.contains(bare, "party:") |> should.be_false
 }
 
-// ── 出力先が app を含む dir のときの置き場(gate-1 r2、WGy r4 の積み残し)─────────────────
+// ── Output placement when target contains the app directory ─────────────────
 
-/// `-- <root>/api <root>` なら back は `api/..`、面は面の package(`www/..`)へ。`-- <root>/api <root>/api` なら
-/// back はそのまま、面は `../www/..`。別の dir に出すなら従来どおり(`src/gen/..`・`<面>/..`)。
+/// Maps backend and face output paths relative to the chosen placement (`<root>/api <root>`, `<root>/api <root>/api`, or separate output dir).
 pub fn place_puts_back_and_faces_where_they_live_test() {
   let root =
     yumemi_gen.Placement(app: "api", faces: [
@@ -866,10 +859,9 @@ pub fn place_puts_back_and_faces_where_they_live_test() {
   |> should.equal("console/src/gen/gate.mjs")
 }
 
-// ── subject_free(gate-1 r2)──────────────────────────────────────────────────
+// ── `subject_free` ──────────────────────────────────────────────────────────
 
-/// 入口の主体の集合の検査を外す Service は宣言から `subjectFree` へ(framework の http.mjs は Service の名を
-/// 知らない)。Service に無い名は exit 4。宣言が無ければ空。
+/// Services exempted from the entry subject-set check are emitted to `subjectFree`; unknown service names stop with exit 4.
 pub fn subject_free_follows_the_declaration_test() {
   let units =
     units_with(article_fixture, [

@@ -1,5 +1,5 @@
-//// 束5 ── Entity の verb 宣言から src/gen/verb.gleam と verb SQL を出す。
-//// Service の apply 呼び出しは読まない。SQL に Service 名も出さない。
+//// Verb emitter: generates `src/gen/verb.gleam` and verb SQL from entity verb declarations.
+//// Does not inspect service `apply` calls and never embeds service names in SQL.
 
 import gleam/int
 import gleam/list
@@ -25,7 +25,7 @@ type Fn {
 }
 
 pub fn emit(app: model.App, hashes: hash.Hashes) -> List(File) {
-  // verb は表の列だけを書く ── `Derived` の Property は列にも穴にも出さない
+  // Verbs only write table columns; `Derived` properties are excluded from columns and parameters.
   let app = storage.tabled(app)
   let entities = entities_in_order(app)
   let functions = list.flat_map(entities, functions_for(_, app))
@@ -71,14 +71,14 @@ pub fn emit(app: model.App, hashes: hash.Hashes) -> List(File) {
         header,
         "\n",
         case functions {
-          // verb の無い app(Entity の無い `yumemi new` の直後)に `stage` と io の import を出すと、使わない関数・import の
-          // warning になる。中身の無い module も warning なので、雛形の `src/types.gleam` と同じく公開の型を 1 つ置く
+          // In an app without verbs, emitting `stage` and `io` imports would trigger unused warnings;
+          // emit a single public marker type instead to avoid empty-module warnings.
           [] ->
             "/// Keeps the module from being empty, which Gleam warns about. The verbs come with the first Entity.\npub type NoVerbsYet\n"
           _ ->
             imports
             <> "\n\n"
-            // 隣の生成物 `src/gen/operations_ffi.mjs`(0.12.2)。`../` は src 直下の手書きの橋を指し、橋の無い app の bundle が止まった
+            // Sibling generated file `src/gen/operations_ffi.mjs` (avoid `../`, which points to `src/`).
             <> "@external(javascript, \"./operations_ffi.mjs\", \"stage\")\n"
             <> "fn stage(ctx: Context, name: String, input: a) -> Promise(b)\n\n"
             <> body
@@ -88,9 +88,8 @@ pub fn emit(app: model.App, hashes: hash.Hashes) -> List(File) {
   ]
 }
 
-/// 手書き札の照合。`handwritten_verbs` の未一致は止めず、名前ごとに1行の警告を返す
-/// (生成候補を持たない手書き verb は `manual_verbs` へ、と文言で名指しする)。
-/// `manual_verbs` は候補と一致しないことを宣言する語 ── 一致したら exit 4。
+/// Validates handwritten verb lists: unmatched `handwritten_verbs` emit warnings (suggesting `manual_verbs`);
+/// `manual_verbs` declares no generated candidate exists, so matching one fails with exit 4.
 pub fn notes(app: model.App) -> List(stop.Note) {
   let app = storage.tabled(app)
   let global_candidates =
@@ -205,7 +204,7 @@ fn emits_reorder(app: model.App, entity: model.Entity, name: String) -> Bool {
 }
 
 fn handwritten_header(app: model.App) -> String {
-  // 手書きの verb(札の handwritten_verbs と manual_verbs)はヘッダの `manual:` に載せる(WGy r3、閉じた判定 A-3)。
+  // List handwritten verbs (`handwritten_verbs` and `manual_verbs`) under `manual:` in the header.
   let names =
     list.unique(
       list.flatten([
@@ -287,7 +286,7 @@ fn candidate_names(entity: model.Entity) -> List(String) {
   )
 }
 
-// ── 関数 ─────────────────────────────────────────────────────────────────────
+// ── Functions ───────────────────────────────────────────────────────────────
 
 fn functions_for(entity: model.Entity, app: model.App) -> List(Fn) {
   let key = key_params(entity, app)
@@ -928,7 +927,7 @@ fn sql_files(
       }
     None -> []
   }
-  // 冪等キー(0.13 r2):並びの Entity を作る書きの記録の order を、同じ transaction で埋める 1 文
+  // Idempotency key: fills the generated `order` value in the recorded response inside the same transaction.
   let idempotency_order = case entity.ordered_by {
     Some(ordered) ->
       case emits(app, entity, "create_" <> entity.module) {
@@ -1033,9 +1032,9 @@ fn ordered_create_lock_sql(
   <> ";\n"
 }
 
-/// 冪等キー(0.13 r2):並びの Entity を作る書きは order が DB で決まる(`next_order`)ので、transaction の前に組む
-/// 記録の応答に order が入らない。runtime は記録の本文の order を印にして先頭に入れ、作る文の後にこの 1 文で印を
-/// 作った行の order の字に替える(同じ transaction、commit した時点で記録が応答と同じ)。行が無ければ $5。
+/// Idempotency key: for ordered entities, `order` is assigned by the DB (`next_order`) and is not known
+/// before the transaction begins. The runtime stores a sentinel value in the recorded response and
+/// replaces it with the inserted row's `order` inside the same transaction (`$5` if no row).
 fn ordered_create_idempotency_sql(
   entity: model.Entity,
   app: model.App,
@@ -1113,9 +1112,9 @@ fn ordered_create_many_lock_sql(
   <> " FROM locked);\n"
 }
 
-/// 呼び手が親行の版を先行の lock SQL で進め、create 本体も親を NOWAIT でロックする。
-/// その後に同じ文で scope の末尾を読み、新しい行を入れる。
-/// `order` は入力 Draft から外し、親ロックに依存する LATERAL の集計で決める。
+/// Caller bumps the parent row's version in a preceding lock SQL; the create statement also locks
+/// the parent with NOWAIT, reads the tail of the scope, and inserts the new row in one statement.
+/// `order` is excluded from the input Draft and computed via a LATERAL aggregate dependent on the lock.
 fn ordered_create_sql(
   entity: model.Entity,
   app: model.App,
@@ -1384,8 +1383,8 @@ fn plain_create_many_sql(entity: model.Entity, app: model.App) -> String {
   }
 }
 
-/// CreateMany の ordered create。入力 JSON は Draft の欄だけを読み、配列の
-/// ordinality を scope ごとの row_number にして既存末尾へ足す。
+/// Ordered create for `CreateMany`: reads Draft fields from the input JSON array and assigns
+/// `ordinality` via `row_number` per scope on top of the current tail.
 fn ordered_create_many_sql(
   entity: model.Entity,
   app: model.App,
@@ -1718,7 +1717,7 @@ fn update_sql(
     |> list.index_map(fn(prop, index) {
       let column = verb_prop_column(app, entity, prop)
       let value = parameter_for_prop(app, entity, prop, first_value + index)
-      // `Split` の列は `a,b` の綴り ── 組の代入にする
+      // `Split` columns are spelled `a,b` -> assign as a tuple.
       case string.contains(column, ",") {
         True -> "(" <> column <> ")=(" <> value <> ")"
         False -> quoted(column) <> "=" <> value
@@ -1842,8 +1841,8 @@ fn delete_where_sql(
   <> ";\n"
 }
 
-/// 並べ替えの本番。stage で一時値へ退避済みの行に、要求の順で確定値を入れる。
-/// 確定値は宣言の値域の下端から詰める(`Int` は 0 から、`Range(min:, max:)` は min から)。
+/// Final step of reorder: writes the requested order values onto rows parked in temporary slots by `stage`.
+/// Values are packed from the lower bound of the declared domain (`0` for `Int`, `min` for `Range(min:, max:)`).
 fn reorder_sql(
   entity: model.Entity,
   app: model.App,
@@ -1898,15 +1897,17 @@ fn reorder_sql(
   <> ";\n"
 }
 
-/// 並べ替えの退避。要求の行を、**宣言の値域の中で今その範囲に無い値**へ一時退避する。
+/// Staging step of reorder: moves requested rows to temporary values inside the declared domain
+/// that are not currently used in the scope.
 ///
-/// 一意制約(within, order)が deferrable でないとき、確定値を直接入れると行ごとの検査で
-/// 衝突する。負の一時値は制限なし `Int` の実値と衝突し、非負 CHECK でも落ちる(柏木 P0-3)。
-/// ここでは値域の上端から下へ、範囲(scope)の現在値と確定値の帯 [first, first+N) を避けて
-/// N 個の空き値を選ぶ。窓は held + 2N + 1 個で、鳩の巣で必ず N 個以上の空きがある
-/// (値域が窓より狭いときだけ足りず、そのときは退避せず確定へ進む ── 一意制約が無ければ通り、
-/// あれば 23505 で rollback)。範囲の行は FOR UPDATE で押さえ、同一 scope の同時実行は直列になる。
-/// 要求の id が範囲に無ければ 'conflict'。
+/// When a unique constraint on `(within, order)` is non-deferrable, writing final values directly
+/// collides row-by-row; negative sentinels can also collide with unbounded `Int` values or violate
+/// non-negative CHECK constraints. This selects N free values scanning down from the domain upper
+/// bound while avoiding both current values and the target band `[first, first+N)`.
+/// A window of `held + 2N + 1` guarantees at least N free slots by the pigeonhole principle
+/// (if the domain is smaller, staging is skipped and the final update proceeds directly, succeeding
+/// if unconstrained or rolling back with 23505 otherwise). Scope rows are locked FOR UPDATE to
+/// serialize concurrent reorders. Missing IDs yield `'conflict'`.
 fn reorder_stage_sql(
   entity: model.Entity,
   app: model.App,
@@ -2019,8 +2020,8 @@ fn parameter_for_prop_field(
   }
 }
 
-/// 順序列の(確定の起点, 値域の下端, 値域の上端)。reader が整数の列だけを通しているので、
-/// ここで None になる宣言は無い ── 万一の場合は int4 の全域。
+/// Returns `(target_start, domain_min, domain_max)` for an ordering column.
+/// The reader only allows integer columns, falling back to full `int4` range defensively.
 fn order_span(
   entity: model.Entity,
   app: model.App,
@@ -2112,13 +2113,13 @@ fn put_sql(entity: model.Entity, app: model.App) -> String {
   }
 }
 
-/// 1 件を作る INSERT の列。`auto_key` の key も列に入れる ── Draft には無く、runtime が要求の seed から
-/// UUID を採番して穴に渡す(0.12.2。DB の DEFAULT に任せると、commit の前に組む作った値の key が無く 400 だった)。
+/// INSERT columns for single-row creation. Includes `auto_key` so the runtime can assign a
+/// deterministic UUID from the request seed before commit (avoiding missing key on DB DEFAULT).
 fn create_fields(entity: model.Entity) -> List(model.FieldDef) {
   list.append(persisted_fields(entity), initial_phase_fields(entity))
 }
 
-/// CreateMany の INSERT の列。入力 JSON は Draft の欄だけなので、`auto_key` の key は列に書かず DB の DEFAULT に任せる。
+/// INSERT columns for `CreateMany`: input JSON contains only Draft fields, so `auto_key` relies on DB DEFAULT.
 fn many_create_fields(entity: model.Entity) -> List(model.FieldDef) {
   persisted_fields(entity)
   |> list.filter(fn(field) {
@@ -2370,8 +2371,8 @@ fn returning_created(app: model.App, entity: model.Entity) -> String {
   }
 }
 
-/// Draft/Created の同じ Property から戻り列を導く。verb_fields の補助列や phase は
-/// draft の型に無いので RETURNING に混ぜない。
+/// Derives RETURNING columns from properties shared by `Draft` and `Created`
+/// (excluding helper columns from `verb_fields` and `phase`).
 fn created_fields(entity: model.Entity) -> List(model.FieldDef) {
   entity.props
   |> list.filter_map(fn(prop) {
@@ -2459,7 +2460,7 @@ fn sql_type(app: model.App, value: model.FieldValue) -> String {
   }
 }
 
-/// 列の SQL の型(`storage` の上書きが勝つ)。媒体の述語(`emit/blobs`)も列の形を見るのに使う
+/// SQL column type (`storage` overrides win). Also used by `emit/blobs` to inspect column shape.
 pub fn sql_type_field(app: model.App, field: model.FieldDef) -> String {
   case storage.sql_type(app, field) {
     Some(kind) -> kind
@@ -2534,14 +2535,15 @@ fn quoted(column: String) -> String {
   }
 }
 
-// ── runtime の表(WGy r3)─────────────────────────────────────────────────────
-// 生成の verb ごとに、Gleam の口の input から SQL の穴を作る並びを JS の値で出す。
-// 語彙は yumemi/server/runtime.mjs の `stageVerb`:`['a', i, scalar]`(組の i 番目)・
-// `['f', prop, scalar]`(draft の欄)・`['ja', i]` / `['jf', prop]`(jsonb の穴へ JSON)・`['id']`(新しい鍵)・
-// `['at']`・`['from' | 'to', i]`(i 番目の Step の辺)・`['sealed' | 'sealed_key', prop, kek]`・
-// `['owner_sealed', prop, [seal, Entity, 持ち主の prop | null]]`(持ち主ごとの鍵、0.16.0 B12a)。
+// ── Runtime table ───────────────────────────────────────────────────────────
+// For each generated verb, emits a JS descriptor mapping Gleam input arguments to SQL parameters.
+// Vocabulary consumed by `stageVerb` in `yumemi/server/runtime.mjs`:
+//   `['a', i, scalar]` (tuple item i), `['f', prop, scalar]` (draft field),
+//   `['ja', i]` / `['jf', prop]` (JSON for jsonb), `['id']` (generated key),
+//   `['at']`, `['from' | 'to', i]` (Step i edge), `['sealed' | 'sealed_key', prop, kek]`,
+//   `['owner_sealed', prop, [seal, Entity, owner_prop | null, owner_type, key_type]]` (per-owner key).
 
-/// verb の名 -> JS の値(`{key, tuple, params, ...}`)。手書きの verb は出さない。
+/// Map of verb name -> JS descriptor (`{key, tuple, params, ...}`). Handwritten verbs are omitted.
 pub fn runtime_table(app: model.App) -> List(#(String, String)) {
   let app = storage.tabled(app)
   entities_in_order(app)
@@ -2710,7 +2712,7 @@ fn create_row(
           {
             True, _, _ -> Error(Nil)
             _, True, _ -> Ok(js_array([js_text("at")]))
-            // 持ち主ごとの鍵(0.16.0 B12a):runtime が持ち主の DEK で封じる(AAD は Entity・持ち主・行の鍵)
+            // Per-owner key: runtime seals with the owner's DEK (AAD = Entity, owner, row key).
             _, _, model.TypeValue(reference) if reference.name == "Sealed" ->
               case seals.owner_field(field) {
                 True ->
@@ -2810,7 +2812,7 @@ fn create_row(
       }
     None -> []
   }
-  // 冪等キー(0.13 r2):並びの Entity は 5 つ目に記録の order を埋める SQL(runtime の finish が使う)
+  // Idempotency key: ordered entities add a 5th element with the SQL that fills `order` in the recorded response.
   let order_fill = case entity.ordered_by {
     Some(_) -> [js_text("verb/" <> name <> "_idempotency_order")]
     None -> []
@@ -2843,14 +2845,14 @@ fn sealed_owner(entity: model.Entity, field_name: String) -> String {
   }
 }
 
-/// app の `Sealed` の欄が読む KEK の env の名(重ねない)。第 62 条の照合が使う(0.16.0、yumemi-016-c2)。
+/// Unique KEK env names read by the app's `Sealed` fields (used by article 62 validation).
 pub fn kek_bindings(app: model.App) -> List(String) {
   list.flat_map(app.entities, fn(entity) {
     list.filter_map(create_fields(entity), fn(field) {
       case field.value {
         model.TypeValue(reference) if reference.name == "Sealed" ->
           case seals.owner_type(reference) {
-            // 持ち主ごとの鍵(B12a)の KEK は `seals` の kek・previous(targets の env の表が別に足す)
+            // Per-owner seal KEKs (`kek` / `previous`) are added separately by `targets` env rows.
             True -> Error(Nil)
             False -> Ok(kek_binding(entity, field.name))
           }
@@ -2861,14 +2863,14 @@ pub fn kek_bindings(app: model.App) -> List(String) {
   |> list.unique
 }
 
-/// Sealed の鍵の型(`KekS`)から env の binding の名(`KEK_S`)。
+/// Maps a `Sealed` key type name (`KekS`) to its env binding name (`KEK_S`).
 fn kek_binding(entity: model.Entity, field_name: String) -> String {
   case
     list.find(entity.verb_fields, fn(field) {
       field.name == field_name <> "KeyId"
     })
   {
-    // yumemi/sealed の鍵の型 -> Worker の binding(基盤の前提)
+    // Map `yumemi/sealed` key type name to its Worker binding name.
     Ok(model.FieldDef(value: model.TypeValue(reference), ..))
       if reference.name == "StaffKey"
     -> "KEK_S"

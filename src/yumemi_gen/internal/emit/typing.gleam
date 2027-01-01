@@ -1,4 +1,4 @@
-//// クエリ値から戻りの型と穴の型を静的に導く。判断は入らない(20「規則は7つ」)。
+//// Statically infers return types and parameter types from query values.
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -7,7 +7,7 @@ import yumemi_gen/internal/model.{type App, type NamedQuery, type Select}
 import yumemi_gen/internal/naming
 import yumemi_gen/internal/relation
 
-/// 型の木。module は import の道。render で修飾するかを決める。
+/// Type AST. `module` is the import path; `render` decides whether to qualify it.
 pub type Ty {
   TyRef(module: Option(String), name: String)
   TyApp(head: Ty, args: List(Ty))
@@ -34,7 +34,7 @@ pub const int_ty = TyRef(None, "Int")
 
 pub const float_ty = TyRef(None, "Float")
 
-/// model の型参照を出力用の型木へ戻す。Property の型引数もここで保持する。
+/// Converts a model `TypeRef` back into an output type tree, preserving type arguments.
 pub fn type_ref(reference: model.TypeRef) -> Ty {
   let head = TyRef(reference.module, reference.name)
   apply(head, list.map(reference.parameters, type_shape))
@@ -67,7 +67,7 @@ pub fn cursor() -> Ty {
   TyRef(Some("yumemi/page"), "Cursor")
 }
 
-/// 木に現れる module の道を全部集める。
+/// Collects all module paths appearing in the type tree.
 pub fn modules(ty: Ty) -> List(String) {
   case ty {
     TyRef(module: Some(path), ..) -> [path]
@@ -78,14 +78,14 @@ pub fn modules(ty: Ty) -> List(String) {
   }
 }
 
-/// entity/* の道だけ。修飾の判断に使う。
+/// Collects only `entity/*` paths (used to decide qualification).
 pub fn entity_modules(ty: Ty) -> List(String) {
   modules(ty) |> list.filter(string.starts_with(_, "entity/"))
 }
 
-// ── 列 → 型 ─────────────────────────────────────────────────────────────────
+// ── Field -> type ───────────────────────────────────────────────────────────
 
-/// 列の基底型。Option は剥がした形。
+/// Base type of a field with `Option` stripped.
 pub fn field_base(app: App, field_name: String) -> Ty {
   case model.field_by_name(app.entities, field_name) {
     None -> TyRef(None, "String")
@@ -107,7 +107,7 @@ pub fn field_optional(app: App, field_name: String) -> Bool {
   }
 }
 
-// ── 行の型 ──────────────────────────────────────────────────────────────────
+// ── Row types ───────────────────────────────────────────────────────────────
 
 fn entity_ty(app: App, entity_name: String) -> Option(Ty) {
   case model.entity_by_name(app.entities, entity_name) {
@@ -130,11 +130,11 @@ fn entity_row(app: App, entity_name: String) -> List(Ty) {
   }
 }
 
-/// 1行の型。from の Entity(Lifecycle があれば相を添える)+ join した Entity +
-/// with で畳んだ子の List + along の値。並びは SQL の SELECT 句と同じ。
-/// 列を選んだ読み(`q.Pick`)は、選んだ列の record(`picked_name`)。
-/// join / with の項は SQL 層と同じ `relation` で解く。解けない項はここでは落とすが、
-/// SQL 層が同じ理由で exit 4 / 1 を出す(片方だけ通ることは無い)。
+/// Type of a single row: `from` entity (plus its `Phase` if it has a lifecycle) + joined entities
+/// + folded `with` child lists + `along` values, matching the SQL SELECT order.
+/// For `q.Pick` reads, returns the generated record type (`picked_name`).
+/// `join` / `with` entries are resolved via `relation` (same as the SQL layer); unresolved entries
+/// are omitted here and reported with exit 4/1 by the SQL layer.
 pub fn row(app: App, query: NamedQuery) -> Ty {
   case query.select.columns {
     Some(_) -> TyRef(None, picked_name(query.name))
@@ -161,7 +161,7 @@ fn whole_row(app: App, select: Select) -> Ty {
   }
 }
 
-/// with で畳んだ子。欄の名(SQL の `AS`)と `List(子)`。
+/// Folded `with` children: SQL `AS` alias paired with `List(child)`.
 pub fn with_types(app: App, select: Select) -> List(#(String, Ty)) {
   case model.entity_by_name(app.entities, select.from) {
     None -> []
@@ -190,16 +190,16 @@ fn along_types(app: App, select: Select) -> List(Ty) {
   })
 }
 
-// ── 列の選択(`q.Pick`)───────────────────────────────────────────────────────
+// ── Picked columns (`q.Pick`) ───────────────────────────────────────────────
 
-/// 列を選んだ読みの record 型の名。`listed` -> `ListedRow`。reads module に置く。
+/// Record type name for a read with picked columns (e.g. `listed` -> `ListedRow`), placed in the reads module.
 pub fn picked_name(query_name: String) -> String {
   naming.pascal(query_name) <> "Row"
 }
 
-/// 選んだ列の欄の名。from の列は Property の名(`RosterName` -> `name`)、
-/// join した Entity の列は Entity の名を前に付ける(`StoreName` -> `store_name`)。
-/// SQL は同じ名で `AS` を付けて返す ── 行の JSON の欄名と record の欄名は一致する。
+/// Field label for a picked column: property name for `from` columns (`RosterName` -> `name`),
+/// entity-prefixed for joined columns (`StoreName` -> `store_name`).
+/// Matches the SQL `AS` alias and JSON row key.
 pub fn picked_label(app: App, select: Select, field_name: String) -> String {
   case model.field_by_name(app.entities, field_name) {
     Some(field) ->
@@ -211,13 +211,14 @@ pub fn picked_label(app: App, select: Select, field_name: String) -> String {
   }
 }
 
-/// Property の名(`RosterPhotoUrl` -> `url`)。from の列と with の子の列の欄の名。
+/// Strips the entity name prefix to obtain the property label (`RosterPhotoUrl` -> `url`).
+/// Used for `from` columns and `with` child columns.
 fn own_label(field: model.FieldDef) -> String {
   naming.snake(string.drop_start(field.name, string.length(field.entity_name)))
 }
 
-/// with の子。with の名・欄の名(SQL の `AS`)・子の Entity の名。解けない項は落とす
-/// (SQL 層が同じ `relation` で exit 4 / 1 を出す)。
+/// A resolved `with` child: relation name, SQL `AS` alias, and child entity name.
+/// Unresolved items are skipped here and rejected by the SQL layer via `relation`.
 pub type Child {
   Child(name: String, output: String, entity: String)
 }
@@ -240,8 +241,8 @@ pub fn children(app: App, select: Select) -> List(Child) {
   }
 }
 
-/// 選んだ列の持ち主。from / join の行の列か、with の子の列か。
-/// 同じ Entity が行と子(または子 2 本)に居ると、どちらの列か決まらない。
+/// Ownership of a picked column: a `from`/`join` row column, a `with` child column,
+/// or ambiguous when the same entity appears in both the row and a child (or multiple children).
 pub type Owner {
   RowColumn
   ChildColumn(Child)
@@ -273,7 +274,7 @@ pub fn owner(app: App, select: Select, field_name: String) -> Owner {
   }
 }
 
-/// 行の列(from / join)として選んだ列。with の子の列は含めない。
+/// Picked columns belonging to the outer row (`from` / `join`), excluding `with` child columns.
 pub fn row_columns(app: App, select: Select) -> List(String) {
   option.unwrap(select.columns, [])
   |> list.filter(fn(field_name) {
@@ -284,7 +285,7 @@ pub fn row_columns(app: App, select: Select) -> List(String) {
   })
 }
 
-/// with の子について選んだ列。空なら子は従来どおり全列(`to_jsonb`、`List(子の Entity)`)。
+/// Picked columns belonging to a `with` child. When empty, the child returns all columns via `to_jsonb`.
 pub fn child_columns(app: App, select: Select, child: Child) -> List(String) {
   option.unwrap(select.columns, [])
   |> list.filter(fn(field_name) {
@@ -292,7 +293,7 @@ pub fn child_columns(app: App, select: Select, child: Child) -> List(String) {
   })
 }
 
-/// 子の列の欄の名。子の record の欄と SQL の `jsonb_build_object` の key は同じ。
+/// Field label for a child column (matches the SQL `jsonb_build_object` key).
 pub fn child_label(app: App, field_name: String) -> String {
   case model.field_by_name(app.entities, field_name) {
     Some(field) -> own_label(field)
@@ -300,12 +301,12 @@ pub fn child_label(app: App, field_name: String) -> String {
   }
 }
 
-/// 列を選んだ子の record 型の名。`listed` の `photos` -> `ListedPhotosRow`。
+/// Record type name for a `with` child with picked columns (e.g. `listed` + `photos` -> `ListedPhotosRow`).
 pub fn child_picked_name(query_name: String, output: String) -> String {
   naming.pascal(query_name) <> naming.pascal(output) <> "Row"
 }
 
-/// 列を選んだ子の record(名と欄)。選んでいない子は載せない。reads module に置く。
+/// Records (name and fields) for `with` children with picked columns, placed in the reads module.
 pub fn child_records(
   app: App,
   query: NamedQuery,
@@ -328,7 +329,7 @@ pub fn child_records(
   }
 }
 
-/// 列の型。Option / List の列はその形のまま。
+/// Full column type preserving `Option` and `List` wrappers.
 pub fn column_ty(app: App, field_name: String) -> Ty {
   let base = field_base(app, field_name)
   case model.field_by_name(app.entities, field_name) {
@@ -346,8 +347,8 @@ pub fn column_ty(app: App, field_name: String) -> Ty {
   }
 }
 
-/// record の欄(名と型)。選んだ行の列 + with の子 + along の値の順。SQL の SELECT 句と同じ並び。
-/// 列を選んだ子は `List(<子の record>)`、選んでいない子は `List(子の Entity)`。
+/// Record fields (name and type) in SELECT order: picked row columns, `with` children, then `along` values.
+/// Children with picked columns use `List(<child record>)`; others use `List(<child entity>)`.
 pub fn picked_fields(app: App, query: NamedQuery) -> List(#(String, Ty)) {
   let select = query.select
   let columns =
@@ -380,7 +381,7 @@ fn child_entity_ty(app: App, child: Child) -> Ty {
   option.unwrap(entity_ty(app, child.entity), TyRef(None, child.entity))
 }
 
-/// record の欄の名だけ(SQL 層の衝突の検査用)。並びは `picked_fields` と同じ。
+/// Record field labels only (used by the SQL layer for collision checks), in `picked_fields` order.
 pub fn picked_labels(app: App, select: Select) -> List(String) {
   list.flatten([
     list.map(row_columns(app, select), picked_label(app, select, _)),
@@ -405,7 +406,7 @@ fn agg_base(app: App, value: model.Agg) -> Ty {
   }
 }
 
-/// 集約の型。Count だけ空集合でも 0 なので Option を被せない。
+/// Aggregate result type. `Count` returns 0 on empty sets so it is not wrapped in `Option`.
 pub fn agg_ty(app: App, value: model.Agg) -> Ty {
   case value {
     model.ACount -> int_ty
@@ -433,7 +434,7 @@ fn group_ty(app: App, value: model.Group) -> Ty {
   }
 }
 
-/// 戻りの型。20「read 関数の戻りの型はクエリ値から静的に導く」の表そのまま。
+/// Infers the read function's return type statically from the query shape.
 pub fn out(app: App, query: NamedQuery) -> Ty {
   let select = query.select
   case select.group, select.agg {
@@ -463,13 +464,13 @@ pub fn out(app: App, query: NamedQuery) -> Ty {
   }
 }
 
-// ── 穴の型 ──────────────────────────────────────────────────────────────────
+// ── Parameter types ─────────────────────────────────────────────────────────
 
 pub type Param {
   Param(label: String, ty: Ty)
 }
 
-/// 穴の並びは、クエリ値の中で最初に現れた順。P の宣言順ではない。
+/// Parameters are ordered by first appearance in the query value.
 pub fn params(app: App, select: Select) -> List(Param) {
   let found =
     list.flatten([

@@ -1,7 +1,7 @@
-//// 束6 ── `src/gen/root/<service>.gleam`。Service の root / actor / 手順書の器。
-//// root は allow module の Entity と Args の key / path_key 型から決める。
-//// Actor は主体が1つなら その型、複数か `Anyone` だけなら `pub type Actor = allow.Actor`
-//// (variant は `gen/allow/<m>` が持つ ── `emit/allow`)。
+//// Service root / actor / step-container emitter (`src/gen/root/<service>.gleam`).
+//// The root type is derived from the allow module's entity and the `Args` key / `path_key` types.
+//// When there is a single subject, `Actor` is that type directly; when there are multiple subjects
+//// or only `Anyone`, `pub type Actor = allow.Actor` (variants live in `gen/allow/<m>` via `emit/allow`).
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -24,7 +24,7 @@ pub fn emit(app: App, hashes: hash.Hashes) -> List(File) {
 
 pub fn notes(app: App) -> List(stop.Note) {
   list.filter_map(app.services, fn(service) {
-    // `server.roots` で root を明示した Service は名との違いを警告しない(宣言が意図)
+    // Services with an explicit root in `server.roots` intentionally differ from the module prefix.
     case shape_of(app, service) {
       Some(_) -> Error(Nil)
       None -> name_note(app, service)
@@ -66,7 +66,7 @@ pub fn root_for(app: App, service: Service) -> Option(Entity) {
   }
 }
 
-/// 口の path の導出が見る root。主体の行を root にする Service(`OwnRoot`)は path に鍵を持たない。
+/// Root used when deriving endpoint paths. Services whose root is the subject's own row (`OwnRoot`) have no key in the path.
 pub fn path_root(app: App, service: Service) -> Option(Entity) {
   case shape_of(app, service) {
     Some(model.OwnRoot(..)) -> derived_root(app, service)
@@ -74,7 +74,7 @@ pub fn path_root(app: App, service: Service) -> Option(Entity) {
   }
 }
 
-/// `server.roots` のうち root の Entity を決める行(Rootless / OwnRoot / RootOf)。
+/// Returns the `server.roots` entry that determines the root entity (`Rootless` / `OwnRoot` / `RootOf`).
 pub fn shape_of(app: App, service: Service) -> Option(model.RootShape) {
   list.find(app.server.roots, fn(shape) {
     shape.service == service.module
@@ -86,7 +86,7 @@ pub fn shape_of(app: App, service: Service) -> Option(model.RootShape) {
   |> option.from_result
 }
 
-/// root に `version` を載せるか(`WithVersion`)。
+/// Whether `version` is carried on `Root` (`WithVersion`).
 pub fn with_version(app: App, service: Service) -> Bool {
   list.any(app.server.roots, fn(shape) {
     case shape {
@@ -96,7 +96,7 @@ pub fn with_version(app: App, service: Service) -> Bool {
   })
 }
 
-/// root に載せる入口の値(`Carried`)。
+/// Entry-level values carried on `Root` (`Carried`).
 pub fn carried(app: App, service: Service) -> List(#(String, String, String)) {
   list.filter_map(app.server.roots, fn(shape) {
     case shape {
@@ -162,7 +162,7 @@ fn model_entity_by_module(
 
 type ActorPlan {
   Direct(type_: String, imports: List(String))
-  /// 複数の主体か、`Anyone` だけの形。root 独自の variant は出さず、allow の `Actor` を使う。
+  /// Multiple subjects or `Anyone` only: reuse `allow.Actor` instead of emitting a root-local variant type.
   Sum
 }
 
@@ -176,14 +176,14 @@ fn actor_plan(subjects: List(Subject)) -> ActorPlan {
   }
 }
 
-/// root の Actor が allow の `Actor` の別名になる形か。`emit/allow` が Actor の variant を集めるのに使う。
+/// Whether the root's `Actor` is an alias of `allow.Actor`. Used by `emit/allow` to collect actor variants.
 pub fn actor_is_sum(subjects: List(Subject)) -> Bool {
   actor_plan(subjects) == Sum
 }
 
-/// allow の句の who(`As<X>`)の X が allow の Entity そのものか(主体の行 = allow の行)。
-/// 句が全部 `Self` の読みを絞らない規則(`emit/sql`)と入口の相の門(`emit/http` の `phaseGates`)は
-/// この形に限る(WGy r4)── X が別の Entity なら `Self` は読みの行を主体に縛る句で、門を主体の相で閉じない。
+/// Returns whether the `X` in an allow clause's `who` (`As<X>`) is the allow entity itself (subject row == allow row).
+/// Skipping read filtering when all clauses are `Self` (`emit/sql`) and entry phase gates (`emit/http` `phaseGates`)
+/// apply only in this case: when `X` is a different entity, `Self` binds read rows to the subject rather than gating by the subject's phase.
 pub fn who_is_allow_entity(app: App, service: Service, who: String) -> Bool {
   let name = last_segment(string.replace(who, ".", "/"))
   case service.allow_module, string.starts_with(name, "As") {
@@ -196,7 +196,7 @@ pub fn who_is_allow_entity(app: App, service: Service, who: String) -> Bool {
   }
 }
 
-/// root が import する allow module の道。allow を import しない Service は module 名の `_` 前。
+/// Path of the allow module imported by the root. Services without an explicit allow import default to the prefix before `_`.
 pub fn allow_path(service: Service) -> String {
   case service.allow_module {
     Some(path) -> path

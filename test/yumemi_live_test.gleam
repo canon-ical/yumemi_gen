@@ -1,7 +1,7 @@
-//// yumemi-live-1(0.14)── 他人の書き込みを画面に届ける合図の器と札(api の側)。
-//// 生成器は registry に合図の宛先の表(`live`、root の Entity を持つ Service -> [Entity, root の行の id の列])を
-//// 書き、http_runtime がそれを入口へ渡し、shell が合図の器 `YumemiLive` を export する。★ の宣言と型は増えない。
-//// 器・札・socket の口は workerd で回す(`yumemi_live_check.mjs`)。
+//// Live-signal Durable Object and signed tokens (API side).
+//// The generator writes the `live` destination table (`service -> [entity, root_id_column]`) into `registry.mjs`,
+//// `http_runtime.mjs` passes it to the HTTP entry point, and `shell.mjs` exports `YumemiLive`.
+//// Token, WebSocket, and signal behavior are verified under workerd via `yumemi_live_check.mjs`.
 
 import gleam/list
 import gleam/string
@@ -29,9 +29,9 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   text
 }
 
-/// 宛先は root の Entity を持つ Service だけ。作る Service(root の無い `note_create`)と一覧(`note_list`)は表に無い。
-/// 0.14.1:読みの行は面の Page で `Live` に置かれた Block の読み(`server.live_reads`)だけ ── 面の無い notes では
-/// root を持つ読み `note_read` も表に無く、札を返さない。書きは root を持つもの全部。
+/// Only services with a root entity appear in `live`; create (`note_create`) and list (`note_list`) are excluded.
+/// Read entries are restricted to `server.live_reads` (populated from `Live` blocks on face pages), so in the headless
+/// `notes` fixture even `note_read` is absent and emits no token. All writes with a root entity are included.
 pub fn registry_has_the_live_table_test() {
   let assert Ok(units) = source.load("gen/fixtures/notes")
   let files = files_of(units)
@@ -47,7 +47,7 @@ pub fn registry_has_the_live_table_test() {
   let http = text_of(files, "src/gen/http_runtime.mjs")
   string.contains(http, "import { registry, live } from './registry.mjs';")
   |> should.be_true
-  string.contains(http, "http({Ok,Error,registry,live,attached,")
+  string.contains(http, "http({registry,live,attached,")
   |> should.be_true
   let shell = text_of(files, "src/gen/shell.mjs")
   string.contains(
@@ -57,8 +57,7 @@ pub fn registry_has_the_live_table_test() {
   |> should.be_true
 }
 
-/// 0.14.1:`server.live_reads` に在る読み(生成器が面の `Live` の Block から足す)だけが表に載る。root の無い読みは
-/// 名が在っても載らない。
+/// Only reads listed in `server.live_reads` are added to the table; reads without a root entity are ignored even if listed.
 pub fn registry_lists_only_live_reads_test() {
   let assert Ok(units) = source.load("gen/fixtures/notes")
   let assert Ok(app) = reader.read(units)
@@ -79,8 +78,8 @@ pub fn registry_lists_only_live_reads_test() {
   string.contains(registry, "note_list: [") |> should.be_false
 }
 
-/// gear の DO の class に `YumemiLive` の名は使えない(生成の shell が同じ名を export する)── 第 85 条(exit 4)。
-/// 0.18.0 で app の `durable_objects` が消え、重なりは gear の toml の `class` で見る。
+/// Gear Durable Objects cannot use the reserved class name `YumemiLive` (exported by the generated shell);
+/// detected via the gear's `gleam.toml` `durable_objects` entry as a conflict (article 85, exit 4).
 pub fn the_class_name_is_reserved_test() {
   let base = "build/live_reserved"
   let _ = simplifile.delete(base)
@@ -117,10 +116,10 @@ pub fn the_class_name_is_reserved_test() {
   |> should.be_true
 }
 
-/// workerd:札・socket の口(署名・期限・party・Origin)・合図・合図の失敗が書きの応答を変えないこと。
-/// r2:張った socket が札の期限で閉じる・party の無い札は browser に結ぶ・前の鍵・API key の入口・★ の origin
-/// hook・commit の後に投げた書き・DO の fetch が投げた socket。0.14.1:表に無い読み(公開のも)は札の header ごと無い。
-/// yumemi-016-c7:期限は器に時計を渡して(`expire(now)`・`publish(now)`)見て、時刻の待ちや秒の閾値で合否を決めない。
+/// Workerd integration suite covering tokens, WebSocket handshake validation (signature, expiry, party, Origin),
+/// signal delivery, isolation of write responses from publish failures, expiry closing with injected clocks,
+/// browser-bound anonymous tokens, key rotation, API-key entries, origin hooks, post-commit throws, DO fetch errors,
+/// and omitting token headers for reads outside the live table.
 pub fn live_on_workerd_test() {
   let out = live_check()
   string.contains(out, "NG ") |> should.be_false

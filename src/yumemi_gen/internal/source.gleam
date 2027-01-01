@@ -1,5 +1,5 @@
-//// 入力。`src/gen/` を除く `src/**/*.gleam` を読み、glance で parse する。
-//// 1つでも parse に失敗したら止まる(20「第1段は全ファイル parse、失敗したら停止」)。
+//// Input loader. Reads `src/**/*.gleam` (excluding generated files under `src/gen/`) and parses them with glance.
+//// Stops immediately if any file fails to parse.
 
 import glance
 import gleam/int
@@ -13,9 +13,9 @@ import yumemi_gen/internal/glance_util as g
 
 pub type Unit {
   Unit(
-    /// module の道。"types" / "entity/article" / "service/article_list"
+    /// Module path, e.g. "types" / "entity/article" / "service/article_list"
     path: String,
-    /// 生ソース。doc comment を Span から遡って拾うために残す
+    /// Raw source text, kept to recover doc comments backwards from spans
     text: String,
     module: glance.Module,
   )
@@ -24,14 +24,15 @@ pub type Unit {
 pub type Error {
   ReadFailed(path: String)
   ParseFailed(path: String, detail: String)
-  /// glance は読めたが、宣言のビルダーを畳めない(未知の `with_*`、深さの上限 32(`glance_util.builder_depth`)を超える鎖、引数の足りない構成子)。
-  /// 構文の誤りではなく宣言の矛盾なので exit 4(`stop.Conflict`)で名指して止める。
+  /// Parsed by glance, but a declaration builder could not be folded (unknown `with_*`, chain
+  /// deeper than `glance_util.builder_depth` (32), or constructor missing arguments).
+  /// Treated as a declaration conflict (exit 4, `stop.Conflict`) rather than a syntax error.
   BuilderFailed(path: String, detail: String)
 }
 
-/// `<app>/src` の下を歩いて、生成物以外の .gleam を全部読む。`src/gen/` の file は生成の印(1 行目の
-/// `//// GENERATED`)を持つものだけを生成物として外す ── 手で置いた file は ★ として読み、記述面の条文
-/// (lustre の import ほか)に掛ける(0.12 段 C、Y2 柏木 P1-6)。
+/// Walks `<app>/src` and loads all non-generated `.gleam` files. Files under `src/gen/` are skipped
+/// only when they carry the generated header (`//// GENERATED` on line 1); hand-written files there
+/// are loaded as app source and checked against surface rules (such as Lustre imports).
 pub fn load(app_dir: String) -> Result(List(Unit), Error) {
   let src = app_dir <> "/src"
   let files =

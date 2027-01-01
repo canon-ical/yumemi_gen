@@ -1,7 +1,7 @@
-//// yumemi-016-c7(0.16.0 の便 C7)── 合図の Lambda の実装(API Gateway の WebSocket・表 `framework.live_socket`・期限の
-//// sweep)。生成の形(表の DDL と SQL・殻の `sockets` を出す app・出さない app)をここで、`$connect` の札の確かめ・合図・Gone と
-//// 期限の掃除・`$disconnect`・signal の無い指し先は `yumemi_016_c7_check.mjs`(子の node)で見る。Workers の器の期限は
-//// `yumemi_live_test`(workerd、時計を渡す形)。宣言しない fixture の生成物が基点と 1 字も変わらないことは便の results。
+//// Lambda live-signal implementation (API Gateway WebSocket, `framework.live_socket` table, expiry sweep).
+//// Tests generated DDL/SQL and shell `sockets` wiring here; `$connect` ticket verification, signaling, Gone/expiry
+//// cleanup, `$disconnect`, and missing-signal behavior run in `yumemi_016_c7_check.mjs` (child node).
+//// Workers DO expiry is tested in `yumemi_live_test` (workerd with injectable clock).
 
 import gleam/list
 import gleam/string
@@ -41,32 +41,32 @@ fn all_ok(out: String, count: Int) {
   string.split(out, "\n") |> list.length |> should.equal(count)
 }
 
-/// `$connect`:札と Origin と秘密の header を確かめた接続だけが行に入る(他人の札・期限切れ・偽の札は入れない)
+/// `$connect`: only inserts connections with valid ticket, Origin, and secret header (rejects others, expired, or forged tickets).
 pub fn connect_verifies_the_token_test() {
   all_ok(c7_check("connect"), 14)
 }
 
-/// 合図は宛先の行にだけ `1`、Gone の行と期限の過ぎた行は消す
+/// Signals send `1` only to matching recipient rows and remove Gone or expired rows.
 pub fn publish_reaches_only_its_destination_test() {
   all_ok(c7_check("publish"), 9)
 }
 
-/// cron の起床ごとに期限の過ぎた行を閉じて消す(起床の鍵の外)
+/// Every cron wake closes and deletes expired rows (outside the cron lease).
 pub fn sweep_closes_expired_sockets_test() {
   all_ok(c7_check("sweep"), 6)
 }
 
-/// `$disconnect` は行を消し、`$default` は何もしない
+/// `$disconnect` deletes the row; `$default` is a no-op.
 pub fn disconnect_drops_the_row_test() {
   all_ok(c7_check("disconnect"), 4)
 }
 
-/// signal の無い指し先(endpoint か表の口が無い)は札を出さず、`$connect` も開かない
+/// Targets without signal config (missing endpoint or table handler) neither issue tickets nor accept `$connect`.
 pub fn no_signal_no_token_test() {
   all_ok(c7_check("none"), 4)
 }
 
-/// `Lambda` を宣言した app(commit した lambda_target):表の DDL・SQL の既定・殻の `sockets`・env の表の endpoint
+/// Apps declaring `Lambda` (`lambda_target`) emit table DDL/SQL defaults, shell `sockets`, and endpoint in the env table.
 pub fn lambda_app_writes_the_socket_table_test() {
   let files = generated("gen/fixtures/lambda_target")
   text_of(files, "db/framework/live_socket.sql")
@@ -97,12 +97,12 @@ pub fn lambda_app_writes_the_socket_table_test() {
     "\"name\": \"YUMEMI_LIVE_ENDPOINT\"",
   )
   |> should.be_true
-  // Workers の殻は変わらない(表は Lambda の殻だけが引く)
+  // Workers shell is unchanged (only the Lambda shell uses this table).
   string.contains(text_of(files, "src/gen/shell.mjs"), "sockets")
   |> should.be_false
 }
 
-/// `Lambda` を宣言しない app(notes・manual_lock):表の DDL も SQL も出さない
+/// Apps without `Lambda` (`notes`, `manual_lock`) emit no table DDL or SQL.
 pub fn undeclared_app_has_no_socket_table_test() {
   list.each(["gen/fixtures/notes", "gen/fixtures/manual_lock"], fn(fixture) {
     let files = generated(fixture)

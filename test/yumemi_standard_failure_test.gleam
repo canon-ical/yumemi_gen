@@ -1,12 +1,10 @@
-//// standard-failure(0.19.0)── 標準の失敗のページ。`src/failure.gleam` を書かない面の生成の殻と門が、ページを求める要求の
-//// 失敗(門の 403・404・503・`Deny`、殻の読みの 403・404・5xx、描画の例外、route に当たらない path)を yumemi の標準の
-//// ページ(`yumemi/front/standard_failure.mjs`)で、元の status のまま返す。ページを求めない要求は 0.18 と同じ字。
-//// `src/failure.gleam` を書いた面の生成物は 0.18 と byte で同じ。
+//// Standard failure page: for faces without `src/failure.gleam`, the generated shell and gate render
+//// `yumemi/front/standard_failure.mjs` with the original status for page requests (gate 403/404/503/`Deny`,
+//// shell root-read failures, render exceptions, unmatched routes), while non-page requests keep plain text.
+//// Faces that declare `src/failure.gleam` emit the exact same output as before.
 ////
-//// - 字:殻と門の字(ここ)、fixture の生成し直しと v0.18.0 との差・T4 の `plain_area`(`yumemi_standard_failure_check.mjs`)
-//// - 振る舞い:生成した面を node と Chromium で(`yumemi_standard_failure_serve_check.mjs`)、標準のページの runtime
-////   (`yumemi_standard_failure_test_ffi.mjs` の `page_check`)
-//// 合否は「同じ file の組か」「status と種類が合うか」で見る。秒・回数・byte の数は置かない。
+//// - Generated code & fixture regeneration: `yumemi_standard_failure_check.mjs`
+//// - Runtime behavior (Node & Chromium): `yumemi_standard_failure_serve_check.mjs` and `page_check` in `yumemi_standard_failure_test_ffi.mjs`
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -68,7 +66,7 @@ fn ruled() -> gate.Gate {
   )
 }
 
-/// fixture の app の 1 つの面を生成器の emit に通した file(path と字)。
+/// Emit a single face from a fixture app and return `(path, text)` pairs.
 fn emit(fixture: String, face_name: String) -> List(#(String, String)) {
   let assert Ok(back_units) = source.load(fixture)
   let assert Ok(app) = reader.read(back_units)
@@ -132,9 +130,9 @@ fn all_ok(out: String, count: Int) -> Nil {
   |> should.equal(count)
 }
 
-// ── 門 ─────────────────────────────────────────────────────────────────────────
+// ── Gate ───────────────────────────────────────────────────────────────────────
 
-/// 3 つの値:`PlainFailure` は 0.18 の字(`text_failure` の False)、`FailurePage` は 0.14.3 の字(True)のまま。
+/// `PlainFailure` and `FailurePage` preserve the exact output of `text_failure(_, _, _, _, False / True)`.
 pub fn gate_failure_values_keep_the_old_texts_test() {
   list.each([False, True], fn(live) {
     gate_emit.text_with(
@@ -158,8 +156,8 @@ pub fn gate_failure_values_keep_the_old_texts_test() {
   })
 }
 
-/// `StandardFailure`:字の失敗に印を付けて `plain`・`isPlain`・`wantsPage` を export し、`serve` は 2 つ目の引数を受けて
-/// 門の字の失敗を渡す。route に当たらない path に規則を掛けず、CSP を付け直さない(0.14.3 の失敗の頁の道具は無い)。
+/// `StandardFailure` tags plain failures, exports `plain`/`isPlain`/`wantsPage`, and passes gate failures
+/// through `serve`'s second argument without applying rules or rewriting CSP on unmatched paths.
 pub fn the_standard_gate_hands_plain_failures_to_the_shell_test() {
   let text =
     gate_emit.text_with(
@@ -193,7 +191,7 @@ pub fn the_standard_gate_hands_plain_failures_to_the_shell_test() {
   lacks(text, "x-yumemi-failure")
 }
 
-/// browser の cookie(016-f2)と組んだ標準の門:`serve` を包む形も 2 つ目の引数を通す。
+/// When combined with browser cookies, the outer `serve` wrapper also forwards the second `failure` argument.
 pub fn the_standard_gate_with_browser_cookies_passes_the_failure_test() {
   let text =
     gate_emit.text_with(
@@ -212,10 +210,10 @@ pub fn the_standard_gate_with_browser_cookies_passes_the_failure_test() {
   lacks(text, "export function serve(dispatch) {\n")
 }
 
-// ── 殻 ─────────────────────────────────────────────────────────────────────────
+// ── Shell ──────────────────────────────────────────────────────────────────────
 
-/// 失敗の頁の無い面(article の public):殻は標準のページを import して、字の失敗を `standardPage` に通す。門を通った後も
-/// 前も同じ 1 枚。commit した fixture(生成し直したもの)と同じ字。
+/// Faces without a failure page import the standard failure page and route plain failures through `standardPage`
+/// both before and after the gate. Matches the committed fixture output.
 pub fn faces_without_a_failure_page_get_the_standard_page_test() {
   let fixture = "gen/fixtures/article"
   let files = emit(fixture, "public")
@@ -259,8 +257,8 @@ pub fn faces_without_a_failure_page_get_the_standard_page_test() {
   |> should.be_false
 }
 
-/// 失敗の頁を宣言した面(article_failure の public):殻・門・style.css が commit した字と同じ。標準のページは import
-/// しない。v0.18.0 の生成器の出力(Y1 の commit)との注の行を除いた比べと全 file の比べは `yumemi_standard_failure_check.mjs`。
+/// Faces declaring a failure page (`article_failure/public`) match the committed shell, gate, and `style.css`
+/// and never import the standard failure page.
 pub fn a_declared_failure_page_is_the_same_as_0_18_test() {
   let fixture = "gen/fixtures/article_failure"
   let files = emit(fixture, "public")
@@ -274,20 +272,19 @@ pub fn a_declared_failure_page_is_the_same_as_0_18_test() {
   lacks(text_of(files, "public/src/gen/shell.mjs"), "standard")
 }
 
-// ── 振る舞い ────────────────────────────────────────────────────────────────────
+// ── Runtime behavior ───────────────────────────────────────────────────────────
 
-/// 標準のページの runtime:status ごとの header・title・文言・ロゴ、外の資源の口が無い。
+/// Standard failure page runtime: headers, titles, messages, logo, and no external resource references per status.
 pub fn the_standard_page_test() {
   page_check()
 }
 
-/// fixture を生成し直すと commit した字と同じ。注の部分を除いて v0.18.0 と違うのは宣言の無い面の殻と門だけ。T4。
-/// 注を除く比べの自己の照らし 9 件(0.19.0 Y4)。
+/// Regenerated fixtures match committed copies byte-for-byte, and `style: []` layout areas build with `plain_area`.
 pub fn regenerated_fixtures_test() {
   all_ok(regenerate_check(), 21)
 }
 
-/// 生成した面を node と Chromium で:ページを求める要求は標準のページ(元の status)、求めない要求は 0.18 の字。
+/// Serves a generated face in Node and Chromium: page requests get the standard page with the original status; non-page requests get plain text.
 pub fn generated_standard_page_serves_test() {
   all_ok(serve_check(), 49)
 }

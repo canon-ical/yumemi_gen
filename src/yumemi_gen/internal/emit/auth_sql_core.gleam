@@ -1,8 +1,8 @@
-//// IdP コア SQL 辞書(spec-03 / spec-04)。
-//// パスワード認証・チケット・ブラウザ・5 引数 auth/hit_take・日次予算・掃除の全コア SQL を出力する。
-//// ロック取得順は常に `auth.party FOR UPDATE` -> `auth.day_budget FOR UPDATE` -> 子テーブル。
-//// Case R-2(same_email: Merge)および auth/consume_verify_ticket は
-//// `i.email_verified = true AND i.email_ciphertext IS NOT NULL`(プロバイダ限定なし)の統合版。
+//// IdP core SQL dictionary.
+//// Emits all core SQL for password auth, tickets, browsers, 5-argument `auth/hit_take`, daily budgets, and cleanup.
+//// Lock acquisition order is always `auth.party FOR UPDATE` -> `auth.day_budget FOR UPDATE` -> child tables.
+//// Case R-2 (`same_email: Merge`) and `auth/consume_verify_ticket` both use the unified condition
+//// `i.email_verified = true AND i.email_ciphertext IS NOT NULL` (not restricted to a single provider).
 
 import gleam/int
 import gleam/list
@@ -157,7 +157,7 @@ fn conditional_verify_revoke_ctes(
   oauth_cte <> identity_cte <> proof_cte <> viewer_cte
 }
 
-/// コア SQL エントリ `(key, sql)` の一覧。
+/// List of core SQL entries as `(key, sql)`.
 pub fn entries(app: App) -> List(#(String, String)) {
   case app.server.auth {
     None -> []

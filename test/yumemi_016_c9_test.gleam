@@ -1,7 +1,7 @@
-//// yumemi-016-c9(0.16.0 の便 C9)── アプリの間の読みの入口(`systems`・`SystemCall`、B10)と `AppSystem` を Lambda の署名付きの
-//// HTTP に、consumer の業務の失敗を done に。生成の形と第 69 条をここで、署名・両方の殻・呼ぶ側・Queue・sweep・cron の道は
-//// `yumemi_016_c9_check.mjs`(子の node)で見る。宣言しない fixture の生成物が基点と 1 字も変わらないことは便の results
-//// (`build/c9-golden-diff.txt`)。
+//// Cross-app read entrypoints (`systems`, `SystemCall`), signed HTTP for `AppSystem` on Lambda,
+//// and marking consumer domain errors as done. Tests codegen and article 69 here; signing, both shells,
+//// caller, Queue, sweep, and cron paths run in `yumemi_016_c9_check.mjs` (child node).
+////
 
 import gleam/list
 import gleam/string
@@ -24,7 +24,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_c9_test_ffi.mjs", "c9_check")
 fn c9_check() -> String
 
-/// 主体が入口そのもの(allow は System の句だけ)の読みの Service
+/// Read Service restricted to system-entrypoint callers only (`allow` contains only `System`).
 const digest_service =
   "import yumemi/effect.{type Effect, Read}
 import yumemi/step.{type Start, type Step}
@@ -55,7 +55,7 @@ pub fn logic(_by: Actor, it: Root, _args: Args) -> Step(Out, Error, Start) {
 }
 "
 
-/// lambda_target の写しに `article_digest` と `server.gleam` の足しを入れて生成した (file, notes)。`edits` は写しへの置き換え
+/// Copies `lambda_target`, applies `edits`, adds `article_digest` and `server.gleam` snippet, and runs codegen.
 fn generated(
   extra: String,
   edits: List(#(String, String, String)),
@@ -122,7 +122,7 @@ fn clause(notes: List(String)) -> List(String) {
   list.filter(notes, fn(line) { string.contains(line, "(article 69)") })
 }
 
-/// 署名・両方の殻・呼ぶ側・Queue・sweep・cron の道の計 80 件が全部 ok(r2 で 18 件、r3 で 4 件、C10 r2 で署名の host の 1 件を足した)。
+/// Verifies all 80 checks pass (signing, both shells, caller, Queue, sweep, cron paths, and target host signing).
 pub fn system_and_consumer_paths_test() {
   let out = c9_check()
   string.split(out, "\n")
@@ -131,8 +131,8 @@ pub fn system_and_consumer_paths_test() {
   string.split(out, "\n") |> list.length |> should.equal(80)
 }
 
-/// 宣言した app:Workers の殻は入口ごとの `WorkerEntrypoint` と HTTP の口、Lambda の殻は B10 と `AppSystem` の HTTP の口、
-/// connector は `system:<入口>/<口>`、`targets.json` に入口ごとの鍵と `<SYSTEM>_URL`・呼ぶ先の鍵(r2)。第 69 条は出ない。
+/// Workers shell emits per-entrypoint `WorkerEntrypoint` and HTTP endpoints; Lambda shell emits system and `AppSystem` HTTP;
+/// connector uses `system:<entry>/<method>`; `targets.json` lists per-entry keys, `<SYSTEM>_URL`, and caller keys.
 pub fn declared_app_writes_both_mouths_test() {
   let #(files, notes) =
     generated(systems(good) <> calls("news_read", "digest"), [])
@@ -159,7 +159,7 @@ pub fn declared_app_writes_both_mouths_test() {
     "export const AppSystem=appSystem({database,observe,issueSession,revokeParty,resolveSession,run});\n",
   )
   |> should.be_true
-  // Workers の殻も B10 と `AppSystem` の HTTP の口を答える(r2、ゲート 2 の P1-6)。`systems` は `handlers` より前に組む
+  // Workers shell also serves system and `AppSystem` HTTP endpoints; `systems` is constructed before `handlers`.
   let http =
     "const system=systemHttp({prefixes:['/api','/api/admin'],systems:httpSystems({app:appMethods({database,observe,issueSession,revokeParty,resolveSession,run}),methods:systems,names:['crm_read']}),database,observe,run});\n"
   string.contains(
@@ -200,7 +200,7 @@ pub fn declared_app_writes_both_mouths_test() {
     "\"name\": \"NEWS_READ_URL\",\n      \"kind\": \"vars\",\n      \"by\": \"app\"",
   )
   |> should.be_true
-  // 鍵は入口ごとの名で、注を 1 行添える。1 つの名 `YUMEMI_SYSTEM_KEY` は無い
+  // Keys are named per entrypoint with one comment line; there is no single shared `YUMEMI_SYSTEM_KEY`.
   list.all(
     [
       #("CRM_READ_SYSTEM_KEY", "app"),
@@ -226,7 +226,7 @@ pub fn declared_app_writes_both_mouths_test() {
     "\"note\": \"a different value per entry; the caller and the callee share only that entry's value\"",
   )
   |> should.be_true
-  // r3(P2-4):AppSystem の鍵は app ごとに別の値
+  // Each app uses its own distinct `AppSystem` key.
   string.contains(
     json,
     "\"note\": \"a different value per app (the IdP keeps a key for each calling app)\"",
@@ -235,8 +235,8 @@ pub fn declared_app_writes_both_mouths_test() {
   string.contains(json, "\"YUMEMI_SYSTEM_KEY") |> should.be_false
 }
 
-/// `Lambda` を宣言し入口の無い app(commit した lambda_target):両方の殻が `AppSystem` の HTTP の口だけを持つ(Workers の殻は
-/// r2 から。`WorkerEntrypoint` の入口は無い)。
+/// Apps declaring `Lambda` with no entrypoints (`lambda_target`) expose only the `AppSystem` HTTP endpoint in both shells
+/// (no `WorkerEntrypoint` entrypoints).
 pub fn lambda_app_without_systems_answers_app_system_test() {
   let dir = copy_app(fixture)
   let assert Ok(#(made, _)) = yumemi_gen.generate(dir)
@@ -258,7 +258,7 @@ pub fn lambda_app_without_systems_answers_app_system_test() {
   |> should.be_false
 }
 
-/// 第 69 条:名・口・Service・返す欄・SystemCall の形。
+/// Article 69: validates entrypoint names, methods, Services, return fields, and `SystemCall` shapes.
 pub fn clause_69_stops_test() {
   let #(_, notes) =
     generated(
@@ -318,7 +318,7 @@ pub fn clause_69_stops_test() {
   has(
     "connectors crm SystemCall(news_read, Digest): system or method is not [a-z][a-z0-9_]* (article 69)",
   )
-  // writes(article_create)は書きの Service で、allow も System だけでなく Out に title も無いので 3 行。計 16
+  // `article_create` is a write Service, not restricted to System, and lacks `title` in Out (3 errors; 16 total).
   list.length(lines) |> should.equal(16)
 }
 
@@ -339,8 +339,8 @@ fn ports(rows: List(#(String, String))) -> String {
   <> "]),\n]\n"
 }
 
-/// 第 69 条(r2):`SystemCall` の `app`、入口どうしの class の名の重なり、`WorkerEntrypoint` の予約の口の名、名から作る env・
-/// binding の名が framework の名と重なる・入口と `SystemCall` の間で重なる(鍵を共有してしまう)。
+/// Article 69: validates `SystemCall` `app`, entrypoint class-name collisions, reserved `WorkerEntrypoint` method names,
+/// and derived env/binding name collisions with framework names or between entrypoints and `SystemCall` (which would share keys).
 pub fn clause_69_keys_and_names_test() {
   let #(_, notes) =
     generated(
@@ -401,12 +401,12 @@ pub fn clause_69_keys_and_names_test() {
   has(
     "env or binding name NEWS_URL is made by both SystemCall news and SystemCall news_url (article 69) — rename one of them",
   )
-  // yumemi_app は YUMEMI_APP・YUMEMI_APP_URL・YUMEMI_APP_SYSTEM_KEY の 3 行。計 12
+  // `yumemi_app` adds 3 errors: `YUMEMI_APP`, `YUMEMI_APP_URL`, `YUMEMI_APP_SYSTEM_KEY` (12 total).
   list.length(lines) |> should.equal(12)
 }
 
-/// 第 69 条(r3):`SystemCall` の口の名も `WorkerEntrypoint` の予約の名で止め、名から作る env・binding の名を app の他の宣言が
-/// 読む名(blobs の store の R2 の binding ほか)とも突き合わせる。
+/// Article 69: also checks `SystemCall` method names against reserved `WorkerEntrypoint` names and checks derived
+/// env/binding names against other declarations (e.g. blob store R2 bindings).
 pub fn clause_69_declared_names_test() {
   let #(_, notes) =
     generated(

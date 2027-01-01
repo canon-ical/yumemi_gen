@@ -1,7 +1,7 @@
-//// yumemi-016-b13(0.16.0 の便 B13)── 失敗の符号と status `failures`(`Status`・`ServiceStatus`・`Constraint`)、数える口の
-//// Service を route の表から外すこと(第 66 条)、B15b のゲート 2 の P1(browser の鍵の log・`Origins` の比べと log・
-//// `unnamed_type` の欄の名)。生成器(`failures` の表、第 63・64 条)は fixture の写しに宣言を書いて生成し、入口の検査
-//// (`http.mjs`、子の node の `yumemi_016_b13_check.mjs`)は偽の spec で回す。
+//// 0.16.0 failure codes and statuses `failures` (`Status`, `ServiceStatus`, `Constraint`),
+//// excluding pageview Services from the route table (rule 66), browser key logging, `Origins` matching/logging,
+//// and `unnamed_type` field names. Generator checks copy fixtures and declare `failures`;
+//// entry checks (`http.mjs` via `yumemi_016_b13_check.mjs`) run with a fake spec.
 
 import gleam/list
 import gleam/string
@@ -25,7 +25,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b13_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// fixture `from` の写しに `edits` を当てて生成し、(停止コード, 診断の文, `http_runtime.mjs` の字)。
+/// Copy fixture `from`, apply `edits`, generate, and return (exit_code, diagnostics, `http_runtime.mjs`).
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -46,7 +46,7 @@ fn generated(
   #(stop.worst(found), list.map(found, stop.line), http)
 }
 
-/// notes の写しの `src/server.gleam` に `failures` を書く(fixture に `failures` を書いた app)。
+/// Write `failures` into `src/server.gleam` in a copy of the notes fixture.
 fn failures(text: String) -> List(#(String, String, String)) {
   [
     #(
@@ -67,9 +67,9 @@ fn says(lines: List(String), text: String) -> Bool {
   list.any(lines, fn(line) { string.contains(line, text) })
 }
 
-// ── 生成:failures の表 ───────────────────────────────────────────────────────
+// ── Generation: failures table ───────────────────────────────────────────────
 
-/// 3 つの語が生成を通り(B13 の止めが外れた)、`failures` の表が宣言の順で入口へ渡る。
+/// All three forms pass generation and emit the `failures` table in declaration order.
 pub fn failures_are_generated_test() {
   let #(code, lines, http) =
     generated(
@@ -89,7 +89,7 @@ pub fn failures_are_generated_test() {
   |> should.be_true
 }
 
-/// 同じ符号の `Status` と `ServiceStatus`、Service の違う同じ符号の `ServiceStatus` は重なりでない。
+/// A `Status` and `ServiceStatus` with the same code, or two `ServiceStatus` entries on different Services, do not conflict.
 pub fn same_code_in_different_rows_is_fine_test() {
   let #(code, lines, _) =
     generated(
@@ -102,7 +102,7 @@ pub fn same_code_in_different_rows_is_fine_test() {
   code |> should.equal(0)
 }
 
-/// 第 65 条:status の幅の外・無い Service・同じ宣言が 2 つ・符号と制約名の綴りは、宣言の矛盾(exit 4)。
+/// Rule 65: out-of-range status, unknown Service, duplicates, and invalid code/constraint names fail with exit 4.
 pub fn failure_conflicts_stop_test() {
   let #(code, lines, _) =
     generated(
@@ -149,7 +149,7 @@ pub fn failure_conflicts_stop_test() {
     "Constraint(name: \"Note-Key\"): the constraint name is not a plain SQL identifier",
   )
   |> should.be_true
-  // PostgreSQL は識別子を 63 byte で切る ── 64 byte は止まり、63 byte は通る
+  // PostgreSQL truncates identifiers to 63 bytes: 64 bytes fail, 63 bytes pass
   says(lines, "the constraint name is longer than 63 bytes (article 65)")
   |> should.be_true
   says(
@@ -162,7 +162,7 @@ pub fn failure_conflicts_stop_test() {
     "Constraint(name: \"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\")",
   )
   |> should.be_false
-  // 幅の端(400・599)は通る
+  // Range boundaries (400 and 599) pass
   let #(code, _, _) =
     generated(
       notes,
@@ -173,16 +173,16 @@ pub fn failure_conflicts_stop_test() {
   code |> should.equal(0)
 }
 
-/// 宣言の無い app の `http_runtime.mjs` に `failures` の語は出ない。
+/// Apps without declarations omit `failures` from `http_runtime.mjs`.
 pub fn undeclared_app_has_no_failures_test() {
   let #(code, _, http) = generated(notes, [])
   code |> should.equal(0)
   string.contains(http, "failures") |> should.be_false
 }
 
-// ── 生成:API key の入口の Origins(B15b のゲート 2 P1-3)─────────────────────
+// ── Generation: Origins on API key entries ───────────────────────────────────
 
-/// API key の入口に `Origins` を書くと exit 4(検査 3 が API key の入口の Origin を見ず、書いても効かない)。
+/// Specifying `Origins` on an API key entry fails with exit 4 (Origin checks do not run on API key entries).
 pub fn origins_on_an_api_key_entry_stops_test() {
   let #(code, lines, _) =
     generated(notes, [
@@ -215,13 +215,13 @@ pub fn origins_on_an_api_key_entry_stops_test() {
   |> should.be_true
 }
 
-// ── 生成:数える口の Service の route(第 66 条)─────────────────────────────
+// ── Generation: pageview Service routes (rule 66) ────────────────────────────
 
 const gate = "public/src/gate.gleam"
 
 const resolve = "src/service/page_resolve.gleam"
 
-/// cms の写しの数える口を `ToService("page_resolve")` に替える(sample の pageview_record の形の Args)。
+/// Switch the cms copy's pageview endpoint to `ToService("page_resolve")` (using `pageview_record`-shaped Args).
 fn to_service() -> List(#(String, String, String)) {
   [
     #(
@@ -257,7 +257,7 @@ fn with_server(text: String) -> List(#(String, String, String)) {
   ])
 }
 
-/// route の宣言(`Route`・`RouteVia`・別名)が数える口の Service を名指すと exit 4。`Internal` と、名指さない app は通る。
+/// Route declarations (`Route`, `RouteVia`, aliases) referencing a pageview Service fail with exit 4; `Internal` passes.
 pub fn counted_service_has_no_route_test() {
   let #(code, lines, _) = generated(cms, to_service())
   code |> should.equal(0)
@@ -299,7 +299,7 @@ pub fn counted_service_has_no_route_test() {
   code |> should.equal(0)
 }
 
-// ── 入口の検査(子の node)────────────────────────────────────────────────────
+// ── Entry checks (child Node) ────────────────────────────────────────────────
 
 fn all_ok(output: String) -> Nil {
   let lines = string.split(output, "\n")
@@ -308,32 +308,32 @@ fn all_ok(output: String) -> Nil {
   { output != "" } |> should.be_true
 }
 
-/// 業務の失敗の status は `services`・`status`・★ の `failure_status`・422 の順。表が無ければ前と同じ。
+/// Domain failure status precedence: `services`, `status`, app `failure_status`, then 422 (unchanged without table).
 pub fn failure_status_reads_the_table_first_test() {
   check("status") |> all_ok
 }
 
-/// DB の制約の違反は `constraints` の符号の業務の失敗に写り、status は同じ表。表に無い制約は前と同じ 503。
+/// DB constraint violations map to the domain failure code in `constraints` (unlisted constraints stay 503).
 pub fn constraint_maps_to_a_business_failure_test() {
   check("constraint") |> all_ok
 }
 
-/// 数える口の Service は HTTP の照合に出ず(別名の行も)、受け口からは呼ばれる。
+/// Pageview Services (and their aliases) are excluded from HTTP route matching while remaining callable from the sink.
 pub fn counted_service_is_not_routed_test() {
   check("counted") |> all_ok
 }
 
-/// browser の鍵が無い・短くて署名できないとき、理由と binding の名の 1 行(値は出さない)。
+/// Missing or too-short browser keys log one line with the reason and binding name (never the key value).
 pub fn browser_key_refusal_is_logged_test() {
   check("keys") |> all_ok
 }
 
-/// `Origins` の比べは小文字と既定の port の除去で揃え、外れたら 1 行。宣言の無い入口は前と同じ。
+/// `Origins` comparison lowercases and strips default ports, logging one line on mismatch (unchanged without declaration).
 pub fn origins_are_normalized_and_logged_test() {
   check("origins") |> all_ok
 }
 
-/// `unnamed_type` の log の message に、★ の素の object の key は出ない(Gleam の値の欄の名は出る)。
+/// `unnamed_type` log messages omit raw JS object keys (Gleam value field names are included).
 pub fn unnamed_type_hides_plain_object_keys_test() {
   check("log") |> all_ok
 }

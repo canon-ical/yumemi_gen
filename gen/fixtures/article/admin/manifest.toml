@@ -13,7 +13,7 @@ packages = [
   { name = "gleam_stdlib", version = "1.0.5", build_tools = ["gleam"], requirements = [], otp_app = "gleam_stdlib", source = "hex", outer_checksum = "CEE5B6C076A85B45F60C585F4316C63EC8B7127C119D5738C3958A9C4D50404E" },
   { name = "murmur3a", version = "1.0.3", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "murmur3a", source = "hex", outer_checksum = "FBEDD381EE1C924FD30A41FD6DE8B941CAEF4912E9C71F7B9281723649DE8B97" },
   { name = "sketch", version = "4.2.1", build_tools = ["gleam"], requirements = ["gleam_erlang", "gleam_otp", "gleam_stdlib", "murmur3a"], otp_app = "sketch", source = "hex", outer_checksum = "873D02A453424D655058A41B11441D4FD67668A7CA06B5E36FEF027D53859538" },
-  { name = "yumemi", version = "1.0.0", build_tools = ["gleam"], requirements = ["gleam_stdlib", "sketch"], otp_app = "yumemi", source = "hex", outer_checksum = "9427D099CA59F55A85CAC57B70875BEAF40C081504F25F019F2FF591EC9EFA18" },
+  { name = "yumemi", version = "1.0.1", build_tools = ["gleam"], requirements = ["gleam_stdlib", "sketch"], otp_app = "yumemi", source = "hex", outer_checksum = "0B8791AAC67122A0CB602AC79F39549CBF1544331379BB4CF9F5EA68EA591EF0" },
 ]
 
 [requirements]

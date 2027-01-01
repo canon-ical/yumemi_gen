@@ -1,6 +1,6 @@
-//// yumemi-0121(0.12.1)── 0.12.0 の生成物の 5 つの穴。★ の書き方は変えない。
-//// 1 生成の form が JS 無しで本文を URL に載せない、2 同じ名の読みを 2 本 import しても取り違えない、
-//// 3 閉じた dialog に作り手の display が勝たない、4 `when(Failed)` が断りで出ない、5 要件の符号が Refused に乗る。
+//// Regression tests for five 0.12.1 fixes in generated output without changing app code:
+//// (1) generated forms do not leak fields into the URL without JS, (2) two same-named read imports do not collide,
+//// (3) author display styles cannot override closed dialogs, (4) `when(Failed)` stays hidden on handled refusals, (5) requirement codes map to Refused.
 
 import gleam/list
 import gleam/string
@@ -36,7 +36,7 @@ fn runtime_states() -> String
 @external(javascript, "./yumemi_0121_test_ffi.mjs", "hidden_in_chromium")
 fn hidden_in_chromium(css: String) -> String
 
-/// fixture の写しを `edits` で替えて生成し、(停止コード, 診断の文の並び, 書いた file)。
+/// Copy the fixture, apply `edits`, run the generator, and return (exit_code, diagnostics, written_files).
 fn generated(
   edits: List(#(String, String, String)),
 ) -> #(Int, List(String), List(#(String, String))) {
@@ -66,10 +66,10 @@ fn ok_lines(out: String, count: Int) -> Nil {
   string.split(out, "\n") |> list.length |> should.equal(count)
 }
 
-// ── 1 生成の form ────────────────────────────────────────────────────────
+// ── 1. Generated form method ─────────────────────────────────────────────────
 
-/// interactive Component の form は `method="dialog"` ── runtime が submit を取らない送りは何も外へ出さない
-/// (method の無い form は GET で本文を URL に載せた)。
+/// Interactive component forms use `method="dialog"` so a submit bypassed by the runtime sends nothing externally
+/// (without a method attribute, a GET form would put fields in the URL).
 pub fn component_form_sends_nothing_without_the_runtime_test() {
   front_live.component(
     "reply-form",
@@ -81,7 +81,7 @@ pub fn component_form_sends_nothing_without_the_runtime_test() {
   |> should.be_true
 }
 
-/// ★ が書く GET の頁送りの form は書いた method のまま(POST にも dialog にもならない)。
+/// App-written GET pagination forms keep their declared method (neither POST nor dialog).
 pub fn star_get_form_keeps_its_method_test() {
   let text =
     html.form_([attr.method("get")], [
@@ -104,8 +104,8 @@ fn stops_on_component_in_form(lines: List(String)) -> Bool {
   })
 }
 
-/// ★ の `html.form` の中の Component は止める(第 44 条)── HTML の parser が Component の form を捨て、欄が ★ の
-/// form の method で送られる(GET なら本文が URL に載る)。直に・pipe で・同じ module の関数を通しても。
+/// Reject components placed inside an app `html.form` (rule 44): the HTML parser drops the inner form so fields
+/// submit using the outer form's method (GET leaks fields to the URL). Checked directly, via pipes, and through local helpers.
 pub fn component_inside_a_star_form_stops_test() {
   let #(code, lines, _) =
     generated([
@@ -124,7 +124,7 @@ pub fn component_inside_a_star_form_stops_test() {
     "public/blocks/summary: an interactive Component is inside an html.form of ★",
   ))
   |> should.be_true
-  // pipe と同じ module の関数を通す
+  // Via pipe and a helper function in the same module
   let #(code, lines, _) =
     generated([
       #(
@@ -142,7 +142,7 @@ pub fn component_inside_a_star_form_stops_test() {
   stops_on_component_in_form(lines) |> should.be_true
 }
 
-/// 他の module の関数を通して置くのも辿る(Component に届く関数を module をまたいで)。
+/// Also traces components passed through helper functions across modules.
 pub fn component_through_another_module_inside_a_form_stops_test() {
   let #(code, lines, _) =
     generated([
@@ -172,7 +172,7 @@ pub fn component_through_another_module_inside_a_form_stops_test() {
   |> should.be_true
 }
 
-/// form の隣に置く Component と、Component の無い ★ の form は止めない。
+/// A component placed beside a form, or an app form without a component, is allowed.
 pub fn component_beside_a_star_form_passes_test() {
   let #(code, lines, _) =
     generated([
@@ -187,10 +187,10 @@ pub fn component_beside_a_star_form_passes_test() {
   stops_on_component_in_form(lines) |> should.be_false
 }
 
-// ── 2 同じ名の読み ──────────────────────────────────────────────────────
+// ── 2. Same-named read imports ───────────────────────────────────────────────
 
-/// 生成の読みの口は名と持ち主の Service を運ぶ(`read_of`)── 名だけだと、同じ名の読みを 2 本 import した Service で
-/// runtime が取り違えた。名は今までどおり運ぶ(名だけで引く ★ の ctx を壊さない)。
+/// Generated read bindings pass both the name and owning Service (`read_of`), preventing runtime collisions when
+/// a Service imports two same-named reads. The name itself is preserved for app contexts that resolve by name alone.
 pub fn generated_reads_carry_the_owner_test() {
   let assert Ok(units) = source.load(fixture)
   let assert Ok(app) = reader.read(units)
@@ -204,7 +204,7 @@ pub fn generated_reads_carry_the_owner_test() {
       |> string.replace("src/gen/reads/", "")
       |> string.replace(".gleam", "")
     let calls = string.split(file.text, "query(ctx, \"") |> list.drop(1)
-    // 矢印だけの module(関係の読み)は query を持たない
+    // Arrow-only modules (relation reads) have no query
     case calls {
       [] -> Nil
       _ ->
@@ -220,14 +220,14 @@ pub fn generated_reads_carry_the_owner_test() {
   })
 }
 
-/// runtime は持ち主の Service の表を直に引く。添えの無い口・名だけで引く ctx は今までどおり。
+/// The runtime looks up the owning Service's table directly; unowned calls and name-only contexts keep existing behavior.
 pub fn runtime_reads_the_qualified_query_test() {
   ok_lines(runtime_read(), 9)
 }
 
-// ── 3 閉じた dialog ─────────────────────────────────────────────────────
+// ── 3. Closed dialog visibility ──────────────────────────────────────────────
 
-/// 生成の CSS(style.css と SSR の頁の `<style>`)が閉じた dialog を `!important` で、`@layer` の中にも隠す。
+/// Generated CSS (`style.css` and SSR `<style>`) hides closed dialogs with `!important`, including inside `@layer`.
 pub fn closed_dialog_stays_hidden_test() {
   let #(code, _, files) = generated([])
   code |> should.equal(0)
@@ -241,8 +241,8 @@ pub fn closed_dialog_stays_hidden_test() {
 
 // ── 3b hidden(0.14.2)───────────────────────────────────────────────────
 
-/// 生成の CSS が `hidden` の要素を `!important` で、`@layer` の中にも隠す(`until-found` を除く)。`el.fresh` の
-/// 専用の規則はこの規則に含まれる。class に `display:flex` を持つ要素は、Chromium の computed style で `none`。
+/// Generated CSS hides `[hidden]` elements with `!important`, including inside `@layer` (except `until-found`).
+/// This subsumes the dedicated `el.fresh` rule; an element with `display:flex` computes to `none` in Chromium.
 pub fn hidden_stays_hidden_test() {
   let #(code, _, files) = generated([])
   code |> should.equal(0)
@@ -257,10 +257,10 @@ pub fn hidden_stays_hidden_test() {
   ok_lines(hidden_in_chromium(style), 14)
 }
 
-// ── 4 Failed と Refused ─────────────────────────────────────────────────
+// ── 4. Failed and Refused states ─────────────────────────────────────────────
 
-/// `when(Failed)` の枝は `failed` で出る(`error` は断りでも立つ)。runtime は、断りの枝(`when(Refused(..))`)が
-/// Component にある断りで `failed` を立てない。枝の無い断りは今までどおり Failed で出す。
+/// `when(Failed)` branches use `failed` (`error` is also set on refusals). The runtime omits `failed` when the
+/// component defines a `when(Refused(..))` branch for that code, and sets `failed` for unhandled refusals.
 pub fn failed_branch_is_not_shown_on_a_refusal_test() {
   let #(_, _, files) = generated([])
   let style = text_of(files, "public/priv/static/_yumemi/style.css")
@@ -278,13 +278,13 @@ pub fn failed_branch_is_not_shown_on_a_refusal_test() {
   ok_lines(runtime_states(), 9)
 }
 
-// ── 5 要件の符号 ────────────────────────────────────────────────────────
+// ── 5. Requirement refusal codes ─────────────────────────────────────────────
 
 const publish = "src/service/article_publish.gleam"
 
-/// `requires` の `Consented` は live module の `Error` に `ConsentMissing` を足し、client の表の `requires` と
-/// 状態の CSS に `consent_missing` / `refused-consent-missing` が載る(★ の Component は書き換えない)。表の
-/// `refused` は Service の `Error` の符号のまま。
+/// A `Consented` requirement adds `ConsentMissing` to the live module's `Error`, and records `consent_missing` /
+/// `refused-consent-missing` in the client table and state CSS without modifying the app component.
+/// The table's `refused` list keeps the Service's own `Error` codes.
 pub fn requirement_codes_ride_on_refused_test() {
   let #(code, lines, files) =
     generated([
@@ -314,7 +314,7 @@ pub fn requirement_codes_ride_on_refused_test() {
   |> should.be_true
   string.contains(live, "    ConsentMissing -> \"consent-missing\"\n")
   |> should.be_true
-  // 2 つの Consented でも構成子は 1 つ
+  // Two Consented requirements emit only one constructor
   string.split(live, "  ConsentMissing\n") |> list.length |> should.equal(2)
   string.contains(live, "DeclarationMissing") |> should.be_false
   let client = text_of(files, "public/priv/static/_yumemi/client.mjs")
@@ -329,12 +329,12 @@ pub fn requirement_codes_ride_on_refused_test() {
     "article-manage:not(:state(refused-consent-missing):state(sent-article_publish)) [data-yumemi-when~=\"article_publish.refused-consent-missing\"] { display: none; }",
   )
   |> should.be_true
-  // 要件の無い Service には足さない
+  // Services without requirements gain no extra constructor
   let create = text_of(files, "public/src/gen/live/article_create.gleam")
   string.contains(create, "ConsentMissing") |> should.be_false
 }
 
-/// `Declared` は `DeclarationMissing`。★ が同じ名の構成子を書いていればそれを使い、重ねない。
+/// `Declared` adds `DeclarationMissing`; if the app already defines that constructor, reuse it without duplicating.
 pub fn declared_and_a_star_constructor_of_the_same_name_test() {
   let #(code, _, files) =
     generated([
@@ -371,7 +371,7 @@ pub fn declared_and_a_star_constructor_of_the_same_name_test() {
   )
   |> should.be_true
   code |> should.equal(0)
-  // ★ の構成子は Service の `Error` の符号なので `refused` に入り、`requires` には重ねない
+  // App-defined constructor belongs to the Service's `Error`, so it goes in `refused` and is not duplicated in `requires`
   let client = text_of(files, "public/priv/static/_yumemi/client.mjs")
   string.contains(
     client,
@@ -380,7 +380,7 @@ pub fn declared_and_a_star_constructor_of_the_same_name_test() {
   |> should.be_true
 }
 
-/// attached の口の `NeedsDeclared` は `DeclarationMissing`。
+/// `NeedsDeclared` on an attached endpoint maps to `DeclarationMissing`.
 pub fn needs_declared_attached_route_test() {
   let #(_, _, files) =
     generated([

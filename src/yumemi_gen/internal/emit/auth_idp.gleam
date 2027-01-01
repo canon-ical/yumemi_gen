@@ -1,16 +1,16 @@
-//// yumemi 認証 IdP 生成器(spec-01 / spec-02 / spec-03 / spec-05)。
-//// `app.server.auth == None` のときは空リスト `[]` を返し、既存アプリに 1 バイトも影響しない。
+//// yumemi authentication IdP generator.
+//// Returns an empty list `[]` when `app.server.auth == None`, leaving existing apps byte-for-byte unchanged.
 ////
-//// 出力ファイル(`auth != None`):
-//// - `db/auth/auth.sql` (コア 12 表、冪等 DDL)
-//// - `db/auth/oauth.sql` (`clients != []` 時。`IdentityClient` 宣言時のみ `auth.access_code`、確定 Static は初期 UPSERT)
-//// - `db/auth/short_tokens.sql` (`short_tokens != None` 時。4 表、冪等 DDL)
-//// - `src/gen/auth/config.mjs` (flat snake_case texts + spec-05 正規化スキーマ)
-//// - `src/gen/auth/sql.mjs` (`auth_sql_{core,upstream,phone,oauth,tokens}` を結合)
-//// - `src/gen/auth/shell.mjs` (Workers 殻、`../../../yumemi/yumemi/...`、0.20.0 DB ドライバ追従 + `guardedDatabase`)
-//// - `src/gen/auth/shell.lambda.mjs` (`Lambda` 宣言時、0.20.0 Lambda DB ドライバ追従 + `guardedDatabase`)
-//// - `src/gen/auth/build.mjs` (`targets != None` 時)
-//// - `src/gen/auth/targets.json` (常時)
+//// Emitted files (`auth != None`):
+//// - `db/auth/auth.sql` (12 core tables, idempotent DDL)
+//// - `db/auth/oauth.sql` (when `clients != []`; `auth.access_code` only if `IdentityClient` is declared; initial UPSERT for Static clients)
+//// - `db/auth/short_tokens.sql` (when `short_tokens != None`; 4 tables, idempotent DDL)
+//// - `src/gen/auth/config.mjs` (flat snake_case texts + normalized config schema)
+//// - `src/gen/auth/sql.mjs` (combines `auth_sql_{core,upstream,phone,oauth,tokens}`)
+//// - `src/gen/auth/shell.mjs` (Workers shell using `../../../yumemi/yumemi/...`, DB driver wiring + `guardedDatabase`)
+//// - `src/gen/auth/shell.lambda.mjs` (when `Lambda` target is declared, Lambda DB driver wiring + `guardedDatabase`)
+//// - `src/gen/auth/build.mjs` (when `targets != None`)
+//// - `src/gen/auth/targets.json` (always)
 
 import gleam/int
 import gleam/list
@@ -35,7 +35,7 @@ import yumemi_gen/internal/targets
 @external(javascript, "../../gen_ffi.mjs", "json_string")
 fn json_string(text: String) -> String
 
-/// `src/gen/auth/*` は `src/gen/*` より 1 階層深いため、yumemi への相対道は `../` が 3 回。
+/// `src/gen/auth/*` sits one level deeper than `src/gen/*`, so yumemi is three `../` segments up.
 const server_root = "../../../yumemi/yumemi/server/"
 
 const auth_root = "../../../yumemi_auth/yumemi_auth/idp/"
@@ -166,7 +166,7 @@ fn lambda_enabled(app: App) -> Bool {
   }
 }
 
-// ── SQL DDL 出力 ─────────────────────────────────────────────────────────────
+// ── SQL DDL output ───────────────────────────────────────────────────────────
 
 fn generated_sql(name: String, body: String) -> String {
   "-- GENERATED from yumemi auth."
@@ -185,7 +185,7 @@ fn sql_text_array(items: List(String)) -> String {
   "ARRAY[" <> string.join(list.map(items, sql_literal), ", ") <> "]::text[]"
 }
 
-/// `db/auth/auth.sql` — コア 12 表(spec-01 / spec-03 完全一致)。
+/// `db/auth/auth.sql` — 12 core tables.
 pub fn auth_sql_ddl() -> String {
   generated_sql(
     "auth",
@@ -464,7 +464,7 @@ COMMENT ON TABLE auth.cron_lease IS 'Ensures each scheduled wake runs at most on
   )
 }
 
-/// `db/auth/oauth.sql` — 2〜3 表 + 確定 Static client 初期 UPSERT(spec-05 完全一致)。
+/// `db/auth/oauth.sql` — 2–3 tables plus initial UPSERT rows for Static clients.
 pub fn oauth_sql_ddl(clients: List(model.OAuthClient)) -> String {
   let has_identity =
     list.any(clients, fn(client) {
@@ -617,7 +617,7 @@ ON CONFLICT (id) DO UPDATE SET
 "
 }
 
-/// `db/auth/short_tokens.sql` — 4 表(spec-05 完全一致)。
+/// `db/auth/short_tokens.sql` — 4 tables for short-lived signed tokens.
 pub fn short_tokens_sql_ddl() -> String {
   generated_sql(
     "short_tokens",
@@ -704,7 +704,7 @@ CREATE INDEX IF NOT EXISTS auth_viewer_code_expires
   )
 }
 
-// ── JSON レンダラ ────────────────────────────────────────────────────────────
+// ── JSON renderer ────────────────────────────────────────────────────────────
 
 type Json {
   Text(String)

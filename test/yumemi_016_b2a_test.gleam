@@ -1,7 +1,7 @@
-//// 0.16.0 B2a ── 手書きの SQL の verb の口(`server.verbs` の `ManualVerb`)、第 63 条(口の宣言)・第 64 条(生成の
-//// key.gleam の名)、C1・B3 のゲート 2 の P1 の残り(`SECRET_HMAC` の短い鍵の警告・connector の log の `http_status`)。
-//// 生成・build・偽の要求は `yumemi_016_b2a_check.mjs`(1 行 1 件の ok / NG)。止めは `gen/fixtures/manual_verb` を
-//// `build/b2a/<case>/` に写して宣言を 1 か所ずつ替え、生成器の notes を見る。基点との全 fixture の 1 字比べは便の results。
+//// Hand-written SQL verb helpers (`ManualVerb` in `server.verbs`), article 63 (declaration checks), article 64 (generated key.gleam names),
+//// short `SECRET_HMAC` warnings, and connector failure `http_status` diagnostics.
+//// Generation, build, and fake requests run in `yumemi_016_b2a_check.mjs` (one ok/NG per line).
+//// Rejection cases copy `gen/fixtures/manual_verb` to `build/b2a/<case>/`, edit one declaration, and inspect generator notes.
 
 import gleam/list
 import gleam/string
@@ -52,7 +52,7 @@ pub fn undeclared_apps_unchanged_test() {
   all_ok(lines_with("unchanged: "), 3)
 }
 
-// ── 第 63 条・第 64 条 ────────────────────────────────────────────────────────
+// -- Articles 63 & 64 ----------------------------------------------------------
 
 const base = "build/b2a"
 
@@ -67,7 +67,7 @@ fn put(path: String, text: String) -> Nil {
   Nil
 }
 
-/// `gen/fixtures/manual_verb` の写しに `files`(道, 中身)を置いて生成し、notes を返す
+/// Copies `gen/fixtures/manual_verb`, writes `files` (path, content), runs codegen, and returns notes.
 fn generate(name: String, files: List(#(String, String))) -> List(Note) {
   let dir = base <> "/" <> name
   let _ = simplifile.delete(dir)
@@ -106,7 +106,7 @@ pub fn fixture_passes_test() {
   let notes = generate("pass", [])
   clause(notes, "63") |> should.equal([])
   clause(notes, "64") |> should.equal([])
-  // 同じ名 stamp が別の Service に在っても止まらない。B2a の待ちの行も出ない
+  // Same name `stamp` in another Service is allowed, with no pending-feature note.
   notes
   |> list.filter(fn(note) { string.contains(note.text, "B2") })
   |> should.equal([])
@@ -201,7 +201,7 @@ pub fn names_that_break_the_mouth_test() {
   ])
 }
 
-/// `lock`・`checks` は便 B2b で入り、待ちの行は出ない(SQL の無い `checks` の止めは第 63 条、`yumemi_016_b2b_test`)
+/// `lock` and `checks` are supported with no pending note (missing check SQL is rejected by article 63; see `yumemi_016_b2b_test`).
 pub fn lock_and_checks_no_longer_wait_test() {
   let notes =
     generate("lock", [

@@ -1,36 +1,35 @@
-//// 止まり方。20「差し戻しは『書けない』ことで、型・生成器・不在の3段で成立する」の
-//// exit code 表をそのまま持つ。**出力が不整合なら 0 で終わってはならない**(柏木 P2-2)。
+//// Exit-code taxonomy for generator stops. Inconsistent output must never exit 0.
 ////
-//// | exit | 分類 | 誰が直すか |
+//// | exit | Category | Who fixes it |
 //// |---|---|---|
-//// | 0 | 成功 | ── |
-//// | 1 | 生成器の内部エラー / 未実装 / 値の出所 | 生成器または入力元の担当 |
-//// | 2 | 構文が読めない | 生成器の作者 |
-//// | 3 | 宣言の不足 | 書き手(Agent) |
-//// | 4 | 宣言の矛盾 | 書き手(Agent) |
-//// | 5 | 語彙の不足 | framework 保守者 |
-//// | 6 | 不可逆な差分 | framework 保守者 |
+//// | 0 | Success | — |
+//// | 1 | Internal error / not implemented / missing value source | Generator or input-source owner |
+//// | 2 | Cannot parse syntax | Generator author |
+//// | 3 | Missing declaration | App author |
+//// | 4 | Contradictory declaration | App author |
+//// | 5 | Missing vocabulary | Framework maintainer |
+//// | 6 | Irreversible diff | Framework maintainer |
 
 import gleam/int
 import gleam/list
 import gleam/string
 
 pub type Class {
-  /// 0 ── 止めない。生成物はそのまま書く。
+  /// 0 — Non-fatal warning; generated output is still written.
   Warning
-  /// 1 ── 生成器がまだ書けない。★ からは導けるのに出せないものもここ。
+  /// 1 — Not yet supported by the generator, including things derivable from the app source.
   NotImplemented
-  /// 1 ── Page load に必要な値の出所がこの面に無い。
+  /// 1 — A value source required for page load is not available on this surface.
   ValueSource
-  /// 2 ── glance が parse できない。
+  /// 2 — Cannot be parsed by glance.
   Syntax
-  /// 3 ── 宣言が足りない(`key` が無い、`collection` が無い)。
+  /// 3 — Required declaration is missing (e.g. missing `key` or `collection`).
   Missing
-  /// 4 ── 宣言が矛盾している(from から到達できない列、`order` 無しの `Paged`、名前の衝突)。
+  /// 4 — Declarations contradict each other (unreachable column, `Paged` without `order`, name collision).
   Conflict
-  /// 5 ── 語彙が足りない。人へ上げる。
+  /// 5 — Missing vocabulary; escalate to framework maintainer.
   Vocabulary
-  /// 6 ── 情報を捨てる差分。人へ上げる。
+  /// 6 — Diff that drops information; escalate to framework maintainer.
   Irreversible
 }
 
@@ -64,7 +63,7 @@ pub fn label(class: Class) -> String {
   }
 }
 
-/// 1行の綴り。`_diagnostics.txt` と stderr の両方で同じ形を使う。
+/// Single-line formatting shared by `_diagnostics.txt` and stderr.
 pub fn line(note: Note) -> String {
   "[exit "
   <> int.to_string(code(note.class))
@@ -74,8 +73,8 @@ pub fn line(note: Note) -> String {
   <> note.text
 }
 
-/// 止まる理由が複数あるときは、**人へ上げる側を先に返す**(6 → 5 → 4 → 3 → 2 → 1)。
-/// CI は exit code だけを見て振り分けるので、一番遠くへ運ぶ理由を残す。
+/// When multiple stop reasons exist, return the highest-escalation code first (6 -> 5 -> 4 -> 3 -> 2 -> 1).
+/// CI routes strictly by exit code, so the most severe reason must win.
 pub fn worst(notes: List(Note)) -> Int {
   let codes = list.map(notes, fn(note) { code(note.class) })
   case list.contains(codes, 6) {

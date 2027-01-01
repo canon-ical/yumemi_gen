@@ -1,7 +1,7 @@
-//// yumemi-016-b11a(0.16.0 の便 B11a)── 媒体の置き場と認可(`blobs`・`BlobAccess(kind, service, fields)`)、Lambda の S3 の口と
-//// presign。生成器は fixture `gen/fixtures/blobs`(lambda_target に `blobs` と読みの Service `article_media` を足した app)の写しで
-//// 回し、置き場(S3 の偽の HTTP・R2 の偽の binding)・両方の指し先の Target・媒体の読みの認可・記録と付いた印・掃除は子の node の
-//// `yumemi_016_b11a_check.mjs` が回す。presign と S3 の署名の値は `yumemi_aws_test` が botocore の値で縛る。
+//// 0.16.0 blob storage and authorization (`blobs`, `BlobAccess(kind, service, fields)`), Lambda S3 client, and presigning.
+//// Generator tests copy `gen/fixtures/blobs` (`lambda_target` extended with `blobs` and `article_media`).
+//// Storage (fake S3 HTTP / R2 binding), target parity, media read authorization, attachment records, and cleanup run in
+//// `yumemi_016_b11a_check.mjs` (child Node). Presign and S3 signatures are verified against botocore in `yumemi_aws_test`.
 
 import gleam/list
 import gleam/string
@@ -24,7 +24,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b11a_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 診断の文, 書いた file の (道, 字))。
+/// Copy `from`, apply `edits`, and generate. Returns (exit_code, diagnostics, written (path, content) pairs).
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -58,7 +58,7 @@ fn clause_73(lines: List(String)) -> List(String) {
   list.filter(lines, fn(line) { string.contains(line, "(article 73)") })
 }
 
-/// 子の node の出力が 1 件以上の ok を持ち、NG を持たない。
+/// Assert child Node output has at least one `ok` and no `NG` lines.
 fn all_ok(which: String) {
   let text = check(which)
   #(which, string.contains(text, "ok ")) |> should.equal(#(which, True))
@@ -67,10 +67,10 @@ fn all_ok(which: String) {
   |> should.equal([])
 }
 
-// ── 生成 ──────────────────────────────────────────────────────────────────────
+// ── Generation ───────────────────────────────────────────────────────────────
 
-/// `blobs` を宣言した app:待ちの行(B11a)で止まらず(★ が `env.MEDIA` に触れる警告だけ)、`http_runtime.mjs` に宣言の表、
-/// 記録の表の DDL と SQL の既定 3 つ、env の表に置き場の名・endpoint・region・鍵。
+/// App declaring `blobs`: succeeds (only warning when app code accesses `env.MEDIA`), emits the declaration table
+/// in `http_runtime.mjs`, record-table DDL and 3 default SQL statements, and bucket/endpoint/region/key entries in env.
 pub fn blobs_are_generated_test() {
   let #(code, lines, files) = generated(fixture, [])
   code |> should.equal(0)
@@ -84,8 +84,8 @@ pub fn blobs_are_generated_test() {
   |> should.be_true
   string.contains(http, ",blobs});\n") |> should.be_true
   let sql = text_of(files, "src/gen/sql.mjs")
-  // 付いた印は書きの transaction の中の 1 文(B11a r2):FOR UPDATE で引き、全部の key が満たさなければ blob_not_found。
-  // record_party は同じ party の付いた key も通し、期限は付いていない key だけ・付いた時刻は最初のまま(B11a r3)
+  // Attachment marking is a single statement inside the write transaction: lock with FOR UPDATE, return blob_not_found if any key fails.
+  // With `record_party`, already-attached keys owned by the same party are allowed; expiry applies only to unattached keys and initial attached_at is kept.
   string.contains(
     sql,
     "WITH held AS (SELECT key FROM framework.blob WHERE key=ANY($1::text[]) AND party=$4::text AND (attached_at IS NOT NULL OR created_at>$3::timestamptz) FOR UPDATE), attached AS (UPDATE framework.blob SET attached_at=COALESCE(attached_at,$2::timestamptz) WHERE key IN (SELECT key FROM held) RETURNING key)\\nSELECT framework.require_rows(CASE WHEN count(*)=cardinality($1::text[]) THEN 1 ELSE 0 END,'blob_not_found') FROM attached;\\n",
@@ -96,7 +96,7 @@ pub fn blobs_are_generated_test() {
     "INSERT INTO framework.blob(key,party,created_at) VALUES($1,$2,$3::timestamptz);\\n",
   )
   |> should.be_true
-  // fixture の Tag は `Blob` の欄を持つ(B11b)ので、掃除は生きた参照の在る key を消さない(述語は `yumemi_016_b11b_test`)
+  // Because the fixture Tag has a `Blob` field, sweep skips keys with live references (predicate tested in `yumemi_016_b11b_test`).
   string.contains(
     sql,
     "DELETE FROM framework.blob WHERE key IN (SELECT key FROM framework.blob b WHERE attached_at IS NULL AND created_at<$1::timestamptz AND NOT (",
@@ -119,8 +119,8 @@ pub fn blobs_are_generated_test() {
   |> should.equal([])
 }
 
-/// `record_party: False` の app は付いた印の 1 文に party の条件を持たない(在る・付いていない・時間の内は見る)。付いた key は
-/// 持ち主を確かめられないので断ったまま(B11a r3)── 1 文は r2 と同じ字。
+/// With `record_party: False`, the attach statement omits the party predicate (checks existence, unattached, unexpired).
+/// Already-attached keys stay rejected because ownership cannot be verified.
 pub fn without_record_party_attach_has_no_party_test() {
   let #(code, _, files) =
     generated(fixture, [
@@ -146,7 +146,7 @@ pub fn without_record_party_attach_has_no_party_test() {
   |> should.be_true
 }
 
-/// commit した fixture の生成物は、生成し直した字と 1 字も違わない。
+/// Committed fixture output matches freshly regenerated output byte-for-byte.
 pub fn regenerated_fixture_matches_test() {
   list.each(
     [
@@ -162,7 +162,7 @@ pub fn regenerated_fixture_matches_test() {
   )
 }
 
-/// 宣言しない app(lambda_target):記録の表・SQL・宣言の表・env の行のどれも無く、生成物は commit した字と同じ。
+/// App without declarations (`lambda_target`): no record table, SQL, declaration table, or env entries; matches committed output.
 pub fn undeclared_app_has_no_blobs_test() {
   let dir = "gen/fixtures/lambda_target"
   let #(_, _, files) = generated(dir, [])
@@ -185,7 +185,7 @@ pub fn undeclared_app_has_no_blobs_test() {
   )
 }
 
-// ── 第 73 条 ──────────────────────────────────────────────────────────────────
+// ── Rule 73 ──────────────────────────────────────────────────────────────────
 
 const access =
   "    server.BlobAccess(kind: \"article\", service: \"article_media\", fields: [\n      \"images\",\n    ]),"
@@ -197,7 +197,7 @@ fn with_access(rows: String) -> List(String) {
   clause_73(lines)
 }
 
-/// 種類の名・重なり・Service の有無と効き・欄の有無と重なり・時間。どれも exit 4 の第 73 条。
+/// Kind name, duplicates, Service existence/effect, field existence/duplicates, and TTL all fail rule 73 with exit 4.
 pub fn clause_73_test() {
   with_access(
     "server.BlobAccess(kind: \"Article\", service: \"article_media\", fields: [\"images\"]),",
@@ -237,7 +237,7 @@ pub fn clause_73_test() {
   |> should.equal([
     "[exit 4 contradiction] server.gleam: blobs: access \"a\": fields is empty (article 73)",
   ])
-  // 欄の型(B11a r2 ── ゲート 2 の P1-5):字の欄は key の照らしにならない
+  // Field type validation: string fields cannot be used as blob key checks
   with_access(
     "server.BlobAccess(kind: \"a\", service: \"article_media\", fields: [\"images\", \"slug\"]),",
   )
@@ -256,8 +256,8 @@ pub fn clause_73_test() {
   )
 }
 
-/// 媒体の口は入口の口の Service を引くので、口を持たない(`Internal`)・allow が System だけの Service は止まる(B11a r3 ──
-/// ゲート 2 の 2 回目の P2-1)
+/// Media endpoints invoke an entry Service, so `Internal` Services and System-only allow clauses are rejected.
+/// (Rule 73 validation.)
 pub fn clause_73_routes_test() {
   let #(code, lines, _) =
     generated(fixture, [
@@ -289,7 +289,7 @@ pub fn clause_73_routes_test() {
   )
 }
 
-/// 欄の型は `Blob`・`List(Blob)`・`Option(Blob)` が通り(module を書いた形も)、`List(List(Blob))`・`Option(String)` は止まる。
+/// `Blob`, `List(Blob)`, and `Option(Blob)` (qualified or not) are allowed; `List(List(Blob))` and `Option(String)` are rejected.
 pub fn clause_73_field_types_test() {
   let out = "  Out(slug: Slug, images: List(Blob))"
   let wide =
@@ -316,7 +316,7 @@ pub fn clause_73_field_types_test() {
   )
 }
 
-// ── runtime(子の node)────────────────────────────────────────────────────────
+// ── Runtime (child Node) ─────────────────────────────────────────────────────
 
 pub fn s3_store_test() {
   all_ok("s3")
@@ -334,7 +334,7 @@ pub fn authorized_read_test() {
   all_ok("read")
 }
 
-/// 媒体の口は Service を直に呼ぶときと同じ門(申告・相・入口・★ の judge・allow・天井)を通る(B11a r2 ── ゲート 2 の P0-1)
+/// Media endpoints pass through the same gate as direct Service calls (declarations, phase, entry, app judge, allow, ceiling).
 pub fn media_read_gates_test() {
   all_ok("gates")
 }

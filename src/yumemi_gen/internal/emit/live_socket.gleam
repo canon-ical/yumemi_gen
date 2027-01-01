@@ -1,13 +1,13 @@
-//// 合図の接続の表(0.16.0、yumemi-016-c7)── framework が持つ表 `framework.live_socket` の DDL と SQL。`server.targets` に
-//// `Lambda` を宣言した app にだけ出す(宣言しない app の生成物は 1 字も変わらない)。設計の正典は tech
-//// `_drafts/yumemi-lambda/design.v0.md` の「契約の働き 6」。
+//// WebSocket connection registry — DDL and SQL for `framework.live_socket`.
+//// Emitted only when `server.targets` includes `Lambda` (output for apps without it is completely unchanged).
 ////
-//// - `db/framework/live_socket.sql` ── 表と索引の DDL。生成器が ▲ として吐き、app の DB に当てるのは DDL の便(鷹野専管)
-//// - SQL の既定 `framework/live_socket_{put,to,drop,expired}` ── `sql.mjs` に足す(app に ★ があれば勝つ)
+//// - `db/framework/live_socket.sql` — table and index DDL. Emitted by the generator and applied to
+////   the app database separately by the migration step.
+//// - Default SQL `framework/live_socket_{put,to,drop,expired}` — added to `sql.mjs` (overridable by app-provided SQL).
 ////
-//// Lambda の合図は API Gateway の WebSocket で、`$connect` で札を確かめた接続を 1 行入れ(`yumemi/server/live_socket.mjs`)、
-//// 合図は宛先の行を引いて `@connections` へ送る。`$disconnect`・Gone・期限の過ぎた行は消す。期限の過ぎた行は cron の起床が
-//// 接続を閉じてから消す。
+//// On Lambda, live signals use API Gateway WebSockets. `$connect` records each token-verified
+//// connection (`yumemi/server/live_socket.mjs`); signals look up destination rows and post to
+//// `@connections`. Rows are deleted on `$disconnect`, `Gone`, or expiration (closed by cron before deletion).
 
 import yumemi/schema
 import yumemi_gen/internal/digest
@@ -52,7 +52,7 @@ pub fn queries() -> List(#(String, String)) {
   ]
 }
 
-/// header の hash は DDL の本文から(app の入力に依らない、framework の版で変わる)。
+/// Header hash is computed from the DDL body (independent of app inputs; changes with framework version).
 pub fn ddl() -> String {
   let body = ddl_body()
   "-- GENERATED from yumemi framework.live_socket [sha256:"

@@ -13,15 +13,24 @@ export function yumemiDir(root) {
   return dir;
 }
 
+function yumemiVersion(dir) {
+  const toml = fs.readFileSync(path.join(dir, "gleam.toml"), "utf8");
+  const match = toml.match(/^version\s*=\s*"([^"]+)"/m);
+  if (!match) throw new Error(`no version in ${path.join(dir, "gleam.toml")}`);
+  return match[1];
+}
+
 /** `gleam.toml` and `manifest.toml` text of a fixture copy, with `yumemi` pointing at the local checkout. */
 export function localizeYumemi(text, root) {
-  const dir = JSON.stringify(yumemiDir(root));
+  const rawDir = yumemiDir(root);
+  const dir = JSON.stringify(rawDir);
+  const version = JSON.stringify(yumemiVersion(rawDir));
   return text
     .replaceAll('yumemi = ">= 1.0.0 and < 2.0.0"', `yumemi = { path = ${dir} }`)
     .replaceAll('yumemi = { version = ">= 1.0.0 and < 2.0.0" }', `yumemi = { path = ${dir} }`)
     .replace(
-      /^  \{ name = "yumemi", version = "1\.0\.0", build_tools = \["gleam"\], requirements = \[[^\]]*\], otp_app = "yumemi", source = "hex", outer_checksum = "[0-9A-F]+" \},$/m,
-      `  { name = "yumemi", version = "1.0.0", build_tools = ["gleam"], requirements = ["gleam_stdlib", "sketch"], source = "local", path = ${dir} },`,
+      /^  \{ name = "yumemi", version = "[^"]+", build_tools = \["gleam"\], requirements = \[[^\]]*\], otp_app = "yumemi", source = "hex", outer_checksum = "[0-9A-F]+" \},$/m,
+      `  { name = "yumemi", version = ${version}, build_tools = ["gleam"], requirements = ["gleam_stdlib", "sketch"], source = "local", path = ${dir} },`,
     );
 }
 

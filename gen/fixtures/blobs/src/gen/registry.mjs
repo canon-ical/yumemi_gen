@@ -50,4 +50,4 @@ export const live = {
   article_retract: ['article', 'id'],
 };
 
-for (const record of registry) if(record.module) validateWho([...record.module.service.allow]);
+for (const record of registry) if(record.module) validateWho(record.module.service.allow);

@@ -1,19 +1,15 @@
-// 0.19.0 Y2 ── `yumemi new <name>` を本物のコマンドの口(compile 済みの `yumemi/kit` の main)で打ち、作った app を
-// そのまま流す。1 行 1 件の ok / NG を返す(test が同じ 1 回の走りを見る)。
+// Exercises `yumemi new <name>` via the compiled `yumemi_gen/kit` CLI entry point and runs the generated app end-to-end.
+// Returns one ok/NG line per check from a single cached run.
 //
-// - 置き場は `build/new-test/home`。yumemi の lock は root の `gleam.toml` の版(要求の字は版から組む、版を上げても照らしを替えない)
-// - app は `build/new-test/apps` に作る。`GIT_CEILING_DIRECTORIES` で yumemi の作業木を見せず、git init が走る形を見る。
-//   作業木の中で打つ形は `build/new-test/repo`(先に git init した dir)で見る
-// - 作った後、両方の `gleam.toml` の `yumemi = "…"` を root の path に差し替え、root の lock から lock を書く(Hex を引かない)。
-//   面の lock は生成の後に書く(人の手と同じく、生成器は面の lock が無い所で走る)
-// - 生成器(`gleam run -m yumemi_gen -- . .`)が exit 0、root の `gleam build` が rc 0(`pages: AllPages`、K7)、
-//   面の `gleam test` が rc 0。`wrangler dev` は流さず、`wrangler.jsonc` の形を見る
-// - 0.19.0 Y2r2:`apps` には app の隣に面の `www/` と、`src/layout.gleam` を持つ Gleam の project `other/` を先に置く
-//   (人が project を並べる dir の形)。生成器は app の中の `www/` だけを取り、隣へ書かず、`other/` で止まらない。
-//   面の lock ができた後の 2 回目の生成も exit 0、面の test も rc 0(始め方の「生成器を流し直す」)
-// - 0.19.0 Y4:面の `gleam build` も rc 0。生成器の 2 回・root の build・面の build・面の test 2 回の出力に、app の file の
-//   Gleam の warning が無い(依存の warning は数えない)
-// - 全部 ok なら `build/new-test` を消す。NG が 1 つでもあれば、log(`build/new-test/NN-*.txt`)ごと残す
+// - Runs from `build/new-test/home`, deriving the `yumemi` version requirement from the root `gleam.toml`.
+// - Creates apps under `build/new-test/apps` with `GIT_CEILING_DIRECTORIES` hiding this repo so `git init` runs.
+//   The inside-a-git-repo case runs under `build/new-test/repo`.
+// - After scaffolding, rewrites `yumemi` to a local path dependency and writes a manifest without querying Hex.
+//   The face manifest is written after the first generator run, matching real usage.
+// - Pre-populates sibling `www/` and `other/` (with `src/layout.gleam`) next to the new app to verify the generator
+//   ignores neighboring projects and handles a second run after the face manifest exists.
+// - Verifies zero Gleam warnings in the app's own files across generator runs, root/face builds, and face tests.
+// - Removes `build/new-test` when every check passes; retains it with numbered logs on any failure.
 import fs from "node:fs";
 import { yumemiDir } from "./yumemi_fixture_deps.mjs";
 import path from "node:path";
@@ -76,11 +72,11 @@ function run() {
     log(name, text);
     return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", text };
   };
-  /** `yumemi <args>` を `cwd` で打った形(置き場で kit の main を呼ぶ)。 */
+  /** Invoke `yumemi <args>` with `cwd` by running the compiled `kit` main entry point. */
   const yumemi = (cwd, args, at = home) =>
     exec(process.execPath, [runner, cwd, ...args], at, `yumemi-${args.join("-").replace(/[^a-z0-9_-]/gi, "_") || "none"}`, 120000);
 
-  // ── 隣の dir(人が project を並べる dir に、面と Gleam の project が既にある形) ─────────────
+  // ── Sibling directories (simulating a workspace with existing face and Gleam projects) ──
   const neighbours = {
     "www/gleam.toml": 'name = "site_www"\nversion = "0.1.0"\ntarget = "javascript"\n',
     "www/src/layout.gleam": "// another repo's face\n",
@@ -107,7 +103,7 @@ function run() {
     );
   };
 
-  // ── 作る ───────────────────────────────────────────────────────────────────
+  // ── Create ─────────────────────────────────────────────────────────────────
   const made = yumemi(apps, ["new", "hello"]);
   const expected = [
     `Created hello (yumemi ${requirement})`,
@@ -183,7 +179,7 @@ function run() {
     JSON.stringify(wrangler),
   );
 
-  // ── 止める ─────────────────────────────────────────────────────────────────
+  // ── Error cases ────────────────────────────────────────────────────────────
   const again = yumemi(apps, ["new", "hello"]);
   check("stop: existing dir exit 1", again.status === 1 && again.stderr.includes(`${app} already exists`), again.text);
   for (const bad of ["Hello", "1app", "hello-world", "yumemi", "gleam", "gleam_x"]) {
@@ -200,7 +196,7 @@ function run() {
   const inner = yumemi(repo, ["new", "inner"]);
   check("new: inside a git work tree, no nested repo", inner.status === 0 && fs.existsSync(path.join(repo, "inner/gleam.toml")) && !fs.existsSync(path.join(repo, "inner/.git")), inner.text);
 
-  // ── 流す ───────────────────────────────────────────────────────────────────
+  // ── Generate, build, and test ──────────────────────────────────────────────
   const rootManifest = read(path.join(root, "manifest.toml"));
   const packageLines = rootManifest
     .split("\n")
@@ -260,8 +256,8 @@ function run() {
     check("run: second generator exit 0 with the face lock", regen.status === 0 && neighboursUntouched(), regen.text);
     const retest = exec("gleam", ["test"], path.join(app, "www"), "www-test-again");
     check("run: www gleam test again rc 0", retest.status === 0 && retest.text.includes("Running hello_www_test.main"), retest.text);
-    // 0.19.0 Y4:初めて触る人が最初に見る出力に、app の file(生成物と雛形)の Gleam の warning が無い。依存(yumemi・sketch・
-    // gleam_otp)の warning は初回の compile で出るが、app の file でないので数えない
+    // Verify there are no Gleam warnings in the app's own files (generated or scaffolded).
+    // Warnings from dependencies (`yumemi`, `sketch`, `gleam_otp`) are excluded.
     const ownModule = (name) =>
       ["src", "www/src", "www/test"].some((dir) => fs.existsSync(path.join(app, dir, `${name}.gleam`)));
     const ownWarnings = (text) =>

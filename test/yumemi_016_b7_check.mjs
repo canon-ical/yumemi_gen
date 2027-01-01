@@ -1,13 +1,13 @@
-// yumemi-016-b7(0.16.0)── 入口の前段(`before`)と、殻の export を指し先ごとに。`yumemi_016_b7_test_ffi.mjs` が子の node で走らせ、
-// 1 行 1 件の ok / NG を出す。
+// Pre-dispatch hooks (`before`) and target-specific shell exports. Run by `yumemi_016_b7_test_ffi.mjs`
+// in a child node process, printing one ok/NG per line.
 //
-// 1. 生成:`gen/fixtures/lambda_target` の写しに ★ `src/front.mjs`(前段 3 つ)・`hooks` の 3 行・`before`・B10 の入口・
-//    gear `eg` の DO(0.18.0、gear の `gleam.toml` の `[yumemi.targets.workers]` の `durable_objects`)を足して生成する
-// 2. Workers の殻(偽の `cloudflare:workers` と driver、framework は本物):前段の順、Request の差し替えが dispatch に届く、Response で
-//    閉じれば後の前段と dispatch を呼ばない、`x` は after・secret・vars だけ(after は waitUntil へ)、Request でも Response でもない
-//    返りは投げて dispatch を呼ばない、health と system の口は前段を通らない。export は default・AppSystem・YumemiLive・DO・入口
-// 3. Lambda の殻:同じ前段が同じ順で効く(Function URL の event)。after は応答の後に待たれる。export は handler だけ(DO・
-//    YumemiLive・WorkerEntrypoint は出ない、`cloudflare:workers` を import しない)
+// 1. Codegen: copies `gen/fixtures/lambda_target`, adds hand-written `src/front.mjs` (3 hooks), `hooks`, `before`,
+//    a system entrypoint, and a gear `eg` DO (configured via `[yumemi.targets.workers]` `durable_objects`).
+// 2. Workers shell (fake `cloudflare:workers` and driver, real framework): hook order, mutated Request reaches dispatch,
+//    returning Response short-circuits later hooks and dispatch, `x` exposes only after/secret/vars (`after` calls waitUntil),
+//    non-Request/Response throws without dispatching, health/system bypass hooks. Exports: default, AppSystem, YumemiLive, DO, entrypoint.
+// 3. Lambda shell: same hook order and behavior for Function URL events; `after` awaited after response.
+//    Exports only `handler` (no DO, YumemiLive, WorkerEntrypoint, or `cloudflare:workers` import).
 import fs from "node:fs";
 import path from "node:path";
 import { registerHooks } from "node:module";
@@ -19,7 +19,7 @@ const gleamBuild = path.join(root, "build/dev/javascript/yumemi/yumemi");
 const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
 
-// Workers の部品を import した module を数える(Lambda の殻が `cloudflare:workers` を引かないことを見る)
+// Tracks modules importing Workers APIs so we can assert the Lambda shell never pulls in `cloudflare:workers`.
 const cloudflareFrom = [];
 registerHooks({
   resolve(specifier, context, next) {
@@ -42,12 +42,12 @@ const log = console.log;
 console.error = (line) => logs.push(String(line));
 console.log = (line) => logs.push(String(line));
 
-// ── 1. 生成 ─────────────────────────────────────────────────────────────────────
+// -- 1. Generate ----------------------------------------------------------------
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const src = path.join(work, "src-app");
 fs.cpSync(path.join(root, "gen/fixtures/lambda_target"), src, { recursive: true });
-// ★ の前段。どれも呼ばれた順を globalThis.b7.calls に積む
+// Hand-written pre-dispatch hooks; each records its call order in `globalThis.b7.calls`.
 const front = `// ★ 入口の前段(yumemi-016-b7 の check)
 export async function stampFirst(request, x) {
   globalThis.b7.calls.push("stamp_first");
@@ -125,8 +125,8 @@ pub fn systems() -> List(server.System) {
   ]
 }
 `);
-// gear `eg`(Workers の module に DO の adapter、Lambda の module は空)を lock で足す(source は pkgs/eg)。殻は gear の
-// build の '../../eg/<道>.mjs' を引くので、下の木で build の形(work/eg/<道>.mjs)に写す
+// Adds gear `eg` (DO adapter in Workers module, empty Lambda module) via lock file (`source` = pkgs/eg).
+// The shell imports '../../eg/<path>.mjs', so we mirror that layout in the mock build tree (`work/eg/<path>.mjs`).
 const gearDir = path.join(work, "pkgs", "eg");
 fs.mkdirSync(path.join(gearDir, "src"), { recursive: true });
 fs.writeFileSync(path.join(gearDir, "gleam.toml"), `name = "eg"
@@ -149,14 +149,16 @@ fs.writeFileSync(path.join(gearDir, "src/egress_do.mjs"), "export class EgressAd
 fs.writeFileSync(path.join(gearDir, "src/egress_direct.mjs"), "export const direct = 1;\n");
 const manifestPath = path.join(src, "manifest.toml");
 fs.writeFileSync(manifestPath, fs.readFileSync(manifestPath, "utf8").replace("packages = [\n", `packages = [\n  { name = "eg", version = "0.1.0", build_tools = ["gleam"], requirements = [], source = "local", path = "../pkgs/eg" },\n`));
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/gleam.mjs")).href);
+const { arrayOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/codec.mjs")).href);
 const gen = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href);
 const made = gen.generate(src);
-const files = made.isOk() ? made[0][0].toArray() : [];
-const notes = made.isOk() ? made[0][1].toArray() : [];
+const files = Result$isOk(made) ? arrayOf(Result$Ok$0(made)[0]) : [];
+const notes = Result$isOk(made) ? arrayOf(Result$Ok$0(made)[1]) : [];
 const text = (p) => files.find((f) => f.path === p)?.text ?? "";
-check("generate:前段・入口・DO を足した写しが止まらず shell.mjs・shell.lambda.mjs を書く", made.isOk() && notes.every((n) => !/\(article 7[45]\)|B7/.test(JSON.stringify(n))) && text("src/gen/shell.mjs") !== "" && text("src/gen/shell.lambda.mjs") !== "", made.isOk() ? notes.map((n) => JSON.stringify(n)) : JSON.stringify(made[0]).slice(0, 500));
+check("generate:前段・入口・DO を足した写しが止まらず shell.mjs・shell.lambda.mjs を書く", Result$isOk(made) && notes.every((n) => !/\(article 7[45]\)|B7/.test(JSON.stringify(n))) && text("src/gen/shell.mjs") !== "" && text("src/gen/shell.lambda.mjs") !== "", Result$isOk(made) ? notes.map((n) => JSON.stringify(n)) : JSON.stringify(Result$Error$0(made)).slice(0, 500));
 
-// ── 木 ─────────────────────────────────────────────────────────────────────────
+// -- Mock build tree ------------------------------------------------------------
 const appdir = path.join(work, "app");
 const gendir = path.join(appdir, "gen");
 fs.mkdirSync(path.join(gendir, "entry"), { recursive: true });
@@ -164,24 +166,24 @@ fs.symlinkSync(path.join(root, "build/dev/javascript/yumemi"), path.join(work, "
 for (const name of ["shell.mjs", "shell.lambda.mjs", "build.mjs"]) fs.writeFileSync(path.join(gendir, name), text(`src/gen/${name}`));
 fs.writeFileSync(path.join(appdir, "front.mjs"), front);
 fs.cpSync(path.join(gearDir, "src"), path.join(work, "eg"), { recursive: true });
-// 偽の app の生成物。dispatch は受けた Request を積む
+// Stub generated app module; `dispatch` records received requests.
 fs.writeFileSync(path.join(gendir, "entry/http.mjs"), "export async function dispatch(s){globalThis.b7.dispatched.push({url:s.request.url,order:s.request.headers.get('x-order')});return new Response('dispatched');}\n");
 fs.writeFileSync(path.join(gendir, "cron_runtime.mjs"), "export async function listArticle(){}\n");
 fs.writeFileSync(path.join(gendir, "queue_runtime.mjs"), "export async function sweep(){return 0;}\nexport async function consume(){}\n");
 fs.writeFileSync(path.join(gendir, "registry.mjs"), "export const byName={};\n");
 fs.writeFileSync(path.join(gendir, "codec.mjs"), "export const tag=v=>v?.tag??null;\n");
-fs.writeFileSync(path.join(gendir, "http_runtime.mjs"), "export async function decode(s){return {isOk:()=>true,0:s};}\nexport const apiEncode=(name,value)=>value;\nexport const logicFailureStatus=()=>422;\n");
+fs.writeFileSync(path.join(gendir, "http_runtime.mjs"), "import { Result$Ok } from '../../yumemi/gleam.mjs';\nexport async function decode(s){return Result$Ok(s);}\nexport const apiEncode=(name,value)=>value;\nexport const logicFailureStatus=()=>422;\n");
 fs.writeFileSync(path.join(gendir, "runtime.mjs"), `import * as step from '../../yumemi/yumemi/step.mjs';
 export { step };
 export async function run(){return [];}
-export async function invoke(){return new step.Done({title:'t'});}
+export async function invoke(){return step.Outcome$Done({title:'t'});}
 export async function issueSession(){return null;}
 export async function resolveSession(){return null;}
 export async function revokeParty(){return 0;}
 `);
 const fresh = () => (globalThis.b7 = { calls: [], dispatched: [] });
 
-// ── 2. Workers の殻 ──────────────────────────────────────────────────────────────
+// -- 2. Workers shell -----------------------------------------------------------
 const shell = await import(pathToFileURL(path.join(gendir, "shell.mjs")).href);
 const workersFrom = cloudflareFrom.length;
 {
@@ -211,7 +213,7 @@ const workersFrom = cloudflareFrom.length;
   check("Workers:DO の export は gear の adapter の口を出す", (await new shell.EgressDo({}, env).get()) === "egress");
 }
 
-// ── 3. Lambda の殻 ──────────────────────────────────────────────────────────────
+// -- 3. Lambda shell ------------------------------------------------------------
 const ORIGIN = "o".repeat(32);
 const secretValues = { YUMEMI_ORIGIN_SECRET: ORIGIN, FRONT_SECRET: "s3cret" };
 Object.assign(process.env, { DATABASE_URL: "postgres://fake", FRONT_MODE: "strict", AWS_ACCESS_KEY_ID: "ASIAEXAMPLE", AWS_SECRET_ACCESS_KEY: "aws-secret-example", AWS_SESSION_TOKEN: "token-example", AWS_REGION: "ap-northeast-1" });
@@ -237,7 +239,7 @@ const event = (rawPath, method = "GET") => ({
   check("Lambda:前段が Response を返せばそこで閉じる(403・本文・header、後の前段と dispatch は呼ばない)", blocked.statusCode === 403 && blocked.body === "blocked" && blocked.headers["x-gate"] === "1" && globalThis.b7.calls.join() === "stamp_first,gate" && globalThis.b7.dispatched.length === 0, { blocked, b7: globalThis.b7 });
   fresh();
   const broken = await handler(event("/api/broken")).then((r) => r, (e) => e);
-  // 素の handler(test の node)は投げる。streamify の殻はその投げを 500 と lambda.failed の 1 行にする(`target/lambda.mjs` の頭の注、C4b の test)
+  // Raw handler throws in Node; the streamify wrapper converts that throw into 500 and a `lambda.failed` log entry.
   check("Lambda:Request でも Response でもない返りは投げ(前段の名を言う)、dispatch を呼ばない", broken instanceof TypeError && broken.message.includes("gate") && globalThis.b7.dispatched.length === 0, broken?.statusCode ?? broken?.message);
   fresh();
   const health = await handler(event("/api/_yumemi/health"));

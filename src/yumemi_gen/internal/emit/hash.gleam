@@ -1,13 +1,13 @@
-//// 入力ハッシュ。20 の規約① 「全ファイル先頭に `GENERATED from <入力>` と入力ハッシュを置く」。
-//// **どの入力がその束を決めるかを束ごとに固定する** ── `app gen --check` が「入力が変われば
-//// ハッシュが変わる / 変わらなければ変わらない」で判定できるようにするため。
+//// Input hashes. Every generated file starts with `GENERATED from <input>` and its input hash.
+//// Fixes the exact set of inputs that determine each bundle so `app gen --check` can tell
+//// whether outputs need regeneration.
 ////
-//// | 束 | 入力 |
+//// | Bundle | Inputs |
 //// |---|---|
 //// | 1 `src/gen/types/*` | `src/types.gleam` |
-//// | 2 `src/gen/query*` | `src/entity/*.gleam` 全部 |
-//// | 3 `src/gen/reads/<svc>` | その Service + `src/types.gleam` + `src/entity/*.gleam` 全部 |
-//// | 4 `db/queries/<svc>/*` | 束3 と同じ |
+//// | 2 `src/gen/query*` | all `src/entity/*.gleam` |
+//// | 3 `src/gen/reads/<svc>` | that Service + `src/types.gleam` + all `src/entity/*.gleam` |
+//// | 4 `db/queries/<svc>/*` | same as bundle 3 |
 
 import gleam/list
 import gleam/string
@@ -18,11 +18,11 @@ pub type Hashes {
   Hashes(
     types: String,
     entities: String,
-    /// Entity module 名 -> その Entity ファイルだけのハッシュ
+    /// Entity module name -> hash of that single Entity file
     entity_files: List(#(String, String)),
-    /// Service module 名 -> ハッシュ
+    /// Service module name -> hash
     services: List(#(String, String)),
-    /// entry.gleam と全 Service 宣言。入口の route 表を決める入力。
+    /// `entry.gleam` and all Service declarations (inputs determining the route table).
     entry: String,
   )
 }
@@ -48,7 +48,7 @@ pub fn of(units: List(Unit)) -> Hashes {
   )
 }
 
-/// Service 1つを決める入力のハッシュ。無い Service は Entity の分で代用する。
+/// Input hash for a single Service; falls back to the entities hash if missing.
 pub fn service(hashes: Hashes, module: String) -> String {
   case list.key_find(hashes.services, module) {
     Ok(value) -> value

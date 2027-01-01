@@ -1,11 +1,11 @@
-// 0.16.0 B1c ── 行の写しを生成器が書く読み(`server.reads` の `Read`、returns が組 `#(…)`)。`yumemi_016_b1c_test_ffi.mjs` が
-// `node test/yumemi_016_b1c_check.mjs` で走らせ、1 行 1 件の ok / NG を出す。
+// Generated row decoders for reads (`Read` in `server.reads` returning a tuple `#(...)`).
+// Run by `yumemi_016_b1c_test_ffi.mjs` via `node test/yumemi_016_b1c_check.mjs`, printing one ok/NG per line.
 //
-// 1. `gen/fixtures/typed_tuple` を生成・build・束ねて偽の要求を通す:組(字のまま `List(#(…))`・`#(…)`、別名
-//    `Option(pair.Labelled)`)は列の位置で写し、欄の型(値型・Int・Float・Bool・String・Option・List・Key・Date・
-//    Datetime・PartyId)を record の欄と同じ写しの表で写す。組の欄の `Option` の import は生成器が入れる
-// 2. 素の組の 0 行は 404、`Option(組)` の 0 行は None。組の大きさと行の列の数が違えば(`SELECT *` の読み)列を名指して落ちる
-// 3. NULL:Option でない欄の列・並びの要素の NULL は欄の位置を名指して 503、Option の欄の NULL は None
+// 1. Generates, builds, and bundles `gen/fixtures/typed_tuple` and sends fake requests: tuples (inline `List(#(...))` / `#(...)`
+//    and aliased `Option(pair.Labelled)`) decode positionally using the same field decoder table as records
+//    (value types, Int, Float, Bool, String, Option, List, Key, Date, Datetime, PartyId). Option imports are added automatically.
+// 2. Zero rows return 404 for a plain tuple and None for `Option(tuple)`. Mismatched column counts (`SELECT *`) fail naming the column.
+// 3. NULL handling: NULL in a non-Option field or list element returns 503 naming its position; NULL in an Option field becomes None.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -53,7 +53,7 @@ fs.cpSync(path.join(root, "gen/fixtures/typed_tuple"), app, { recursive: true })
 fs.writeFileSync(path.join(app, "gleam.toml"), absolute(fs.readFileSync(path.join(face, "gleam.toml"), "utf8")).replace('name = "public"', 'name = "typed_tuple"'));
 fs.writeFileSync(path.join(app, "manifest.toml"), absolute(fs.readFileSync(path.join(face, "manifest.toml"), "utf8")));
 
-// ── 1. 生成 ─────────────────────────────────────────────────────────────────────
+// -- 1. Generate ----------------------------------------------------------------
 const generated = run(process.execPath, [runner, app, app], root, "gen.txt");
 check("generate: the app with Read of tuples (written and aliased) generates (exit 0)", generated.status === 0, generated.text.slice(-600));
 const mouths = fs.readFileSync(path.join(app, "src/gen/reads/note_pairs.gleam"), "utf8");
@@ -110,7 +110,7 @@ const parse = (text) => { try { return JSON.parse(text); } catch { return null; 
 const errors = [];
 const original = console.error;
 console.error = (...args) => errors.push(args.map((arg) => arg instanceof Error ? `${arg.message} ${arg.cause?.message ?? ""}` : typeof arg === "string" ? arg : JSON.stringify(arg)).join(" "));
-// 行の object は列の順(PostgreSQL の driver と同じ)。組は位置で写すので列の名は見ない
+// Row objects follow column order (like the PostgreSQL driver); tuples decode positionally so column names are ignored.
 const base = () => ({
   "note_pairs/counts": [{ id: first, title: "one", count: "2" }, { id: second, title: "two", count: 1 }],
   "note_pairs/labelled": [{ "?column?": "it's", longest: 12, titles: ["one", "two"] }],
@@ -119,7 +119,7 @@ const base = () => ({
   "note_pairs/everything": [{ tag: "a", weight: 1 }],
 });
 try {
-  // ── 1. 要求 ─────────────────────────────────────────────────────────────────
+  // -- 1. Requests ---------------------------------------------------------------
   rows = base();
   const reply = await get(`/api/notes/${first}/pairs`);
   const body = parse(reply.body);
@@ -139,7 +139,7 @@ try {
   check("request: the holes follow args — None as NULL, no holes for no args",
     JSON.stringify(params["note_pairs/counts"]) === JSON.stringify([null]) && JSON.stringify(params["note_pairs/summary"]) === "[]", params);
 
-  // ── 2. 0 行・列の数 ────────────────────────────────────────────────────────────
+  // -- 2. Zero rows & column count -----------------------------------------------
   rows = { ...base(), "note_pairs/labelled": [] };
   const none = parse((await get(`/api/notes/${first}/pairs`)).body);
   check("none: Option(tuple) with no row is None", none !== null && none.labelled === null, none);

@@ -1,6 +1,6 @@
-//// yumemi-020-d1(0.20.0 の便 D1)── DB の口の宣言(`server.database`)と普通の Postgres の口(`yumemi/server/postgres.mjs`)。
-//// 生成器は fixture `gen/fixtures/notes`(`src/server.gleam` に宣言の無い app)と `gen/fixtures/lambda_target` の写しに宣言を
-//// 足して回す。口は子の node の `yumemi_020_d1_check.mjs` が、母艦の PostgreSQL と workerd(Hyperdrive の binding)で回す。
+//// Tests for `server.database` declarations and the standard Postgres connector (`yumemi/server/postgres.mjs`).
+//// Generator tests add declarations to copies of `gen/fixtures/notes` and `gen/fixtures/lambda_target`.
+//// Runtime behavior runs against a real PostgreSQL and workerd (Hyperdrive binding) via `yumemi_020_d1_check.mjs`.
 
 import gleam/list
 import gleam/string
@@ -25,7 +25,7 @@ const notes_head =
 
 const lambda_head = "pub const targets: List(server.Target) = ["
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 診断の文, 書いた file の (道, 字))。
+/// Copies `from`, applies `edits`, and generates. Returns `(exit_code, diagnostics, generated_files)`.
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -68,8 +68,8 @@ fn article_91(lines: List(String)) -> List(String) {
   list.filter(lines, fn(line) { string.contains(line, "(article 91)") })
 }
 
-/// `Postgres(env)` を宣言した app:止まらず、殻は `postgres.mjs` の `postgres(env)` で `database` を作り、`driver.mjs` を
-/// import しない(`@neondatabase/serverless` が束に入らない)。殻の他の行は宣言の無い app と同じ。
+/// App declaring `Postgres(env)`: succeeds, shell constructs `database` via `postgres.mjs` `postgres(env)`,
+/// and does not import `driver.mjs` (`@neondatabase/serverless` stays out of the bundle). Other lines are unchanged.
 pub fn postgres_shell_test() {
   let #(code, lines, files) =
     generated(
@@ -88,7 +88,7 @@ pub fn postgres_shell_test() {
   let neon = text_of(plain, "src/gen/shell.mjs")
   string.contains(neon, "import { database } from '") |> should.be_true
   string.contains(neon, "/server/driver.mjs';\n") |> should.be_true
-  // 違いは import の 1 行だけ(頭の入力の hash の行は宣言で変わる)
+  // Only the import line differs (the leading input hash line changes with the declaration).
   let rest = fn(text) {
     string.split(text, "\n")
     |> list.filter(fn(line) {
@@ -100,7 +100,7 @@ pub fn postgres_shell_test() {
   rest(shell) |> should.equal(rest(neon))
 }
 
-/// `NeonHttp` を書いた app は宣言の無い app と同じ殻。
+/// App declaring `NeonHttp` emits the same shell as an app with no declaration.
 pub fn neon_http_is_the_default_test() {
   let #(code, lines, files) =
     generated("gen/fixtures/notes", declared("server.NeonHttp"))
@@ -114,7 +114,7 @@ pub fn neon_http_is_the_default_test() {
   |> should.equal(strip(text_of(plain, "src/gen/shell.mjs")))
 }
 
-/// 第 91 条:env の名の形(exit 4、英語の 1 行で直し方まで)。
+/// Rejects invalid env var names (exit 4, single-line English diagnostic with fix guidance).
 pub fn env_name_is_stopped_test() {
   let #(code, lines, _) =
     generated(
@@ -128,7 +128,7 @@ pub fn env_name_is_stopped_test() {
   ])
 }
 
-/// `Lambda` の指し先と `NeonHttp` は止めない(`Postgres` と `Lambda` は D2 から一緒に宣言できる ── `yumemi_020_d2_test`)。
+/// `Lambda` with `NeonHttp` is allowed (`Postgres` and `Lambda` are supported together — see `yumemi_020_d2_test`).
 pub fn lambda_with_neon_http_test() {
   let #(neon_code, neon_lines, _) =
     generated("gen/fixtures/lambda_target", [
@@ -142,7 +142,7 @@ pub fn lambda_with_neon_http_test() {
   #(neon_code, article_91(neon_lines)) |> should.equal(#(0, []))
 }
 
-/// 読めない宣言は exit 4 で、直し方まで言う(reader の止め ── 生成しない)。
+/// Unparseable declarations fail in the reader with exit 4 and fix guidance (no generation).
 pub fn unreadable_database_is_stopped_test() {
   let dir = copy_app("gen/fixtures/notes")
   list.each(declared("server.Postgres(env: 1)"), fn(item) {
@@ -159,7 +159,7 @@ pub fn unreadable_database_is_stopped_test() {
   ))
 }
 
-/// 口の通し:行の形と穴、transaction、失敗の見分け、読みのやり直しと時間切れ、workerd の上の Hyperdrive の binding(計 38 件)。
+/// End-to-end connector checks: rows/params, transactions, error classification, read retries/timeouts, and Hyperdrive on workerd.
 pub fn postgres_connector_test() {
   let out = d1_check()
   string.split(out, "\n")

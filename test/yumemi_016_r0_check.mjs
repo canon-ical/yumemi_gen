@@ -1,12 +1,10 @@
-// 0.16.0 R0 ── codec と認可が型の名を `constructor.name` で読まない(束ね方に依らない)。
-// notes の fixture の写しに System の主体の Service(`note_sweep`、path 無し)を 1 本足して `yumemi/gen`(compile 済みの
-// `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)で生成し、back を Gleam の package として build して、生成の入口
-// `gen/entry/http.mjs` の `dispatch` を esbuild の `--bundle --minify`(`--keep-names` 無し)で束ねる。束を node で読み、
-// 偽の要求で読みの Service 1 本(200)と、System の Service を外す振り分け(知らない path が 404)を見る。
-// 直す前の runtime では System の判定(`c.tag(x.who)==='system'`)が改名された class で外れ、全要求が 503 だった。
-// 続けて codec の `typeName`:表に無い class は名の分かる字で投げる・`named` で足した class は引ける・Who の検め。
-// 1 行 1 件の ok / NG。写しは `build/r0-fx`(git の外)。
-// article / cms は entity `tag` と codec の `tag` が `gen/codec.mjs` で重なり back を node で読めないので、notes を使う。
+// Verifies codec and authorization do not rely on `constructor.name` (survives minification without keep-names).
+// Copies the notes fixture, adds a pathless System Service (`note_sweep`), generates with `yumemi_gen`, builds the backend
+// as a Gleam package, and bundles `gen/entry/http.mjs` with esbuild `--bundle --minify` (no `--keep-names`).
+// Runs the bundle in Node to verify a read Service (200) and routing exclusion of the System Service (unknown path -> 404).
+// Also checks `typeName` (readable error for unknown classes, `named()` registration, and `validateWho`).
+// Prints one ok / NG line per check. Working copy lives in `build/r0-fx` (gitignored).
+// Uses the `notes` fixture because `article`/`cms` have an entity named `tag` that collides with codec `tag`.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -72,7 +70,7 @@ fs.cpSync(path.join(root, "gen/fixtures/notes"), app, { recursive: true });
 fs.writeFileSync(path.join(app, "src/service/note_sweep.gleam"), sweep);
 fs.mkdirSync(path.join(app, "db/queries/note_sweep"), { recursive: true });
 fs.copyFileSync(path.join(app, "db/queries/note_delete/root.sql"), path.join(app, "db/queries/note_sweep/root.sql"));
-// back を 1 つの Gleam の package にする(依存と lock は article の面と同じ、yumemi は root を絶対 path で)
+// Turn the backend into a standalone Gleam package (same deps/lock as article/public, with an absolute path for yumemi).
 const face = path.join(root, "gen/fixtures/article/public");
 const absolute = (text) => localizeYumemi(text, root);
 fs.writeFileSync(path.join(app, "gleam.toml"), absolute(fs.readFileSync(path.join(face, "gleam.toml"), "utf8")).replace('name = "public"', 'name = "notes"'));
@@ -93,7 +91,7 @@ for (let attempt = 0; attempt < 5 && built.status !== 0 && /rate limit|Hex API/i
 }
 check("build: the back compiles as a Gleam package", built.status === 0, built.text.slice(-600));
 
-// ── 束ねる(--minify、--keep-names 無し)─────────────────────────────────────────
+// ── Bundle (--minify, no --keep-names) ───────────────────────────────────────
 const entry = path.join(work, "entry.mjs");
 fs.writeFileSync(entry, `export { dispatch } from ${JSON.stringify("./" + path.relative(work, path.join(app, "build/dev/javascript/notes/gen/entry/http.mjs")))};\n`);
 const esbuild = await import(pathToFileURL(path.join(root, "node_modules/esbuild/lib/main.js")).href);
@@ -131,9 +129,9 @@ try {
 }
 check("bundle: nothing logged as unavailable", !logged.some((line) => line.includes("request.unavailable")), logged);
 
-// ── `"sideEffects": false` を写した束(0.16.0 B3、R0 のゲート 2 の P1-1)───────────────────────────────────────────
-// app の package.json が side effect 無しと言うと、束ね手は「名を使わない import」を落とす。registry が `names.mjs` の
-// export の `modules` を使う形なら、型の名の表は落とされない。写し方:app の build の module を全部 `sideEffects: false` で解く。
+// ── Bundle simulating `"sideEffects": false` ─────────────────────────────────
+// When an app declares no side effects, bundlers drop bare imports. Referencing `modules` exported from `names.mjs` in
+// `registry` keeps the type name table alive. Simulated by marking all resolved modules with `sideEffects: false`.
 const pure = path.join(work, "bundle-pure.mjs");
 const warnings = [];
 const sideEffectsFalse = {
@@ -172,8 +170,8 @@ try {
   const { validateWho } = await import(pathToFileURL(path.join(gleamBuild, "server/contracts.mjs")).href);
   const effect = await import(pathToFileURL(path.join(gleamBuild, "effect.mjs")).href);
   const entryTypes = await import(pathToFileURL(path.join(gleamBuild, "entry.mjs")).href);
-  check("typeName: framework classes are named without being added", typeName(new effect.Read()) === "read" && typeName(new entryTypes.ReadOnly()) === "read_only");
-  // 欄の名は Gleam の値(prelude の CustomType)のときだけ(0.16.0 B13 ── B15b のゲート 2 P1-4)
+  check("typeName: framework classes are named without being added", typeName(effect.Effect$Read()) === "read" && typeName(entryTypes.Services$ReadOnly()) === "read_only");
+  // Include field names only for Gleam values (prelude `CustomType`).
   const { CustomType } = await import(pathToFileURL(path.join(gleamBuild, "../gleam.mjs")).href);
   class Mystery extends CustomType { constructor() { super(); this.slug = "x"; } }
   const thrown = caught(() => typeName(new Mystery()));
@@ -184,11 +182,11 @@ try {
   const empty = caught(() => typeName(null));
   check("typeName: null throws a readable error (not a TypeError on .constructor)", empty?.code === "unnamed_type" && empty.message.includes("null"), String(empty));
   class SystemCaller {}
-  named({ SystemCaller });
+  named({ Who$isSystemCaller: (value) => value instanceof SystemCaller });
   check("typeName: a class added with named() is the snake of its export name", typeName(new SystemCaller()) === "system_caller");
-  // Who の検め:class 自身の名(束ねると変わる)でなく、表の名で System を見分ける
+  // Who check: identifies System via the name table rather than minified class names.
   const Renamed1 = class {}, Renamed2 = class {};
-  named({ System: Renamed1, Anyone: Renamed2 });
+  named({ Who$isSystem: (value) => value instanceof Renamed1, Who$isAnyone: (value) => value instanceof Renamed2 });
   const mixed = caught(() => validateWho([{ who: new Renamed1() }, { who: new Renamed2() }]));
   check("validateWho: System mixed with another Who throws, read through the table", mixed?.message === "System must not be mixed with human Who", String(mixed));
   check("validateWho: System alone passes", caught(() => validateWho([{ who: new Renamed1() }])) === null);

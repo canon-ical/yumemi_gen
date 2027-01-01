@@ -1,19 +1,18 @@
-// yumemi-016-c7(0.16.0 C7)── 合図の Lambda の実装(API Gateway の WebSocket・表 `framework.live_socket`・期限の sweep)。
-// `yumemi_016_c7_test_ffi.mjs` が `node test/yumemi_016_c7_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。AWS にも DB にも
-// 触らない(偽の `@connections` と、表を module の中の Map に持つ偽の DB)。入口(`http.mjs` の検査)・runtime・Lambda の殻
-// (`lambda`・`lambdaApp`)・`live.mjs`・`live_socket.mjs` は framework の本物。合否は回数・順・状態で縛り、時刻を待たない
-// (期限は殻に渡す時計 `now` を進めて見る)。
-// `connect`:`$connect` は札(署名・期限・party・browser)と Origin と CloudFront の秘密の header を確かめた接続だけを表に入れる。
-//   他人の札・期限切れ・偽の札・別の鍵の札・Origin の外れ・秘密の外れは開かず(403)、表は変わらない。Function URL の socket の
-//   口は 426(socket を張れない)
-// `publish`:書きの後の合図は宛先の行の接続にだけ `1` を POST(SigV4、service `execute-api`)。他の宛先には送らない。Gone の行は
-//   消え、期限の過ぎた行には送らず DELETE で閉じて消す
-// `sweep`:cron の起床ごとに期限の過ぎた行を閉じて消す(起床の仕事が空でも、仕事が落ちても)。DELETE の落ちは行を残して投げる
-// `disconnect`:`$disconnect` で行が消える。`$default` は何もしない
-// `none`:endpoint か表の口が無ければ signal は null で、札を出さない(Workers の binding が無いのと同じ)。`$connect` も開かない
+// Tests the Lambda live-signal implementation (API Gateway WebSocket, `framework.live_socket` table, and expiry sweep).
+// Invoked by `yumemi_016_c7_test_ffi.mjs` as `node test/yumemi_016_c7_check.mjs <which>`, printing one ok / NG line per check.
+// Uses a fake `@connections` HTTP endpoint and an in-memory Map DB (no real AWS/DB calls). Exercises the real `http.mjs`, runtime,
+// `lambda`, `lambdaApp`, `live.mjs`, and `live_socket.mjs`. Expiry is tested by advancing the injected clock `now` (no sleeps).
+// `connect`: `$connect` inserts only connections whose token (signature, expiry, party/browser), Origin, and CloudFront secret match.
+//   Rejects mismatched party, expired, forged, wrong-key, wrong-Origin, and wrong-secret tokens with 403. Function URL upgrades return 426.
+// `publish`: writes POST `1` (SigV4, service `execute-api`) only to subscribed connections. Gone (410) rows are dropped;
+//   expired rows are closed via DELETE and dropped without posting.
+// `sweep`: every cron wake closes and drops expired rows even if scheduled work is empty or fails; DELETE errors keep the row and throw.
+// `disconnect`: `$disconnect` deletes the row; `$default` is a no-op.
+// `none`: without endpoint or sockets option, signal is null (no tokens issued) and `$connect` returns 403.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { runtime } = await import("../build/dev/javascript/yumemi/yumemi/server/runtime.mjs");
 const { lambda, lambdaApp } = await import("../build/dev/javascript/yumemi/yumemi/server/target/lambda.mjs");
@@ -28,14 +27,14 @@ const SECRET = "origin-secret-0123456789";
 const ENDPOINT = "https://abc123.execute-api.ap-northeast-1.amazonaws.com/live";
 const encoder = new TextEncoder();
 
-// ── 偽の app(note の 2 件。n1 は party-a と party-c、n2 は party-a だけ。party-b はどちらも読めない)──
+// ── Fake app (two notes: n1 visible to party-a and party-c, n2 to party-a only; party-b sees neither) ──
 
 const notes = new Map([
   ["n1", { id: "n1", title: "t1", owners: ["party-a", "party-c"] }],
   ["n2", { id: "n2", title: "t2", owners: ["party-a"] }],
 ]);
 const sessions = { sa: "party-a", sb: "party-b", sc: "party-c" };
-// 表 `framework.live_socket`(connection_id → {to, party, exp})と、SQL の呼びの名の順
+// In-memory `framework.live_socket` table (connection_id -> {to, party, exp}) and SQL call log.
 const sockets = new Map();
 const statements = [];
 function exec(key, params) {
@@ -68,14 +67,14 @@ const c = {
   time: { datetime: (value) => value }, party: { parse: (value) => value },
   scalar: {}, er: {}, toList: (x) => x,
 };
-class Root { constructor(at, seed) { this.at = at; this.seed = seed; } }
-class ReadArgs { constructor(id) { this.id = id; } }
-class EditArgs { constructor(id, title) { this.id = id; this.title = title; } }
+const Root$Root = (at, seed) => ({ at, seed });
+const readArgs = (id) => ({ id });
+const editArgs = (id, title) => ({ id, title });
 const allow = [{ who: tagged("party"), at: tagged("any_phase"), owner: tagged("no_owner") }];
-const service = (effect, Args, logic) => ({ effect: tagged(effect), service: { allow }, Args, logic, requires: [] });
+const service = (effect, Args$Args, logic) => ({ effect: tagged(effect), service: { allow }, Args$Args, logic, requires: [] });
 const registry = [
-  { name: "note_read", module: service("read", ReadArgs, (_a, _r, args) => step.done({ id: args.id })), root: { Root }, method: "GET", path: "/api/notes/:id", fields: ["id"], args: [["id", ["text"]]] },
-  { name: "note_edit", module: service("write", EditArgs, (_a, _r, args) => step.apply(verb.staged((ctx) => ctx.stage("edit_note", { id: args.id, title: args.title })), () => step.done({ id: args.id }))), root: { Root }, method: "PUT", path: "/api/notes/:id", fields: ["id", "title"], args: [["id", ["text"]], ["title", ["text"]]] },
+  { name: "note_read", module: service("read", readArgs, (_a, _r, args) => step.done({ id: args.id })), root: { Root$Root }, method: "GET", path: "/api/notes/:id", fields: ["id"], args: [["id", ["text"]]] },
+  { name: "note_edit", module: service("write", editArgs, (_a, _r, args) => step.apply(verb.staged((ctx) => ctx.stage("edit_note", { id: args.id, title: args.title })), () => step.done({ id: args.id }))), root: { Root$Root }, method: "PUT", path: "/api/notes/:id", fields: ["id", "title"], args: [["id", ["text"]], ["title", ["text"]]] },
 ];
 const live = { note_read: ["note", "id"], note_edit: ["note", "id"] };
 const roots = { note_read: { sql: "note/root", params: ["arg:id", "party"], values: [] }, note_edit: { sql: "note/root", params: ["arg:id", "party"], values: [] } };
@@ -85,9 +84,7 @@ const rt = runtime({
   verbs: { edit_note: { key: "verb/edit_note", params: [["f", "id", null], ["f", "title", null]] } }, drafts: {},
 });
 rt.resolveSession = async (_db, id) => (sessions[id] ? { id, party: sessions[id] } : null);
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
-const h = http({ c, registry, live, attached: [], Ok, Error: Er, hosts: { www: "WWW_HOST" }, runtime: rt, roles: {}, ports: {}, accepted: {},
+const h = http({ c, registry, live, attached: [], hosts: { www: "WWW_HOST" }, runtime: rt, roles: {}, ports: {}, accepted: {},
   args: {}, hooks: {}, phaseGates: {}, apiKeyPattern: "yk_[a-z]+",
   browserCookie: { cookie: "yb", binding: "BROWSER_KEY", maxAgeDays: 30, declarations: [] },
   entryCredential: () => tagged("session") });
@@ -95,15 +92,15 @@ const entries = [{ name: "www", hosts: ["WwwHost"], prefix: "/api", admit: tagge
 async function dispatch(input) {
   let result = await h.host(input, entries);
   for (const stage of [h.route, h.origin, h.browser, h.admit, h.resolve, h.subject, h.decode, h.judge]) {
-    if (result instanceof Er) return result[0];
-    result = await stage(result[0]);
+    if (!Result$isOk(result)) return Result$Error$0(result);
+    result = await stage(Result$Ok$0(result));
   }
-  if (result instanceof Er) return result[0];
-  return h.execute(result[0]);
+  if (!Result$isOk(result)) return Result$Error$0(result);
+  return h.execute(Result$Ok$0(result));
 }
 
-// ── 偽の API Gateway の `@connections` ──
-// 呼びを {method, id, body, service} で貯める。`goneIds` の接続は 410、`brokenDeletes` の接続の DELETE は 500
+// ── Fake API Gateway `@connections` endpoint ──
+// Records calls as {method, id, body, service}. IDs in `goneIds` return 410; DELETEs for `brokenDeletes` return 500.
 const calls = [];
 const goneIds = new Set();
 const brokenDeletes = new Set();
@@ -121,11 +118,11 @@ async function fakeFetch(input, init = {}) {
   return new Response(null, { status: 200 });
 }
 
-// 殻の時計(ms)。札の期限は http が実時間で作るので、時計を札の期限の後へ進めて「期限の過ぎた行」を作る
+// Shell clock (ms). Tokens are minted against real time, so advance the clock past expiry to test expired rows.
 let clock = Date.now();
 const env = (extra = {}) => ({ YUMEMI_LIVE_KEY: KEY, YUMEMI_ORIGIN_SECRET: SECRET, WWW_HOST: HOST, BROWSER_KEY: "test-browser-key-0123456789abcdef0123456789",
   YUMEMI_LIVE_ENDPOINT: ENDPOINT, AWS_REGION: "ap-northeast-1", AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret-example", DATABASE_URL: "postgres://fake", ...extra });
-// 生成の殻と同じ組み方(`lambdaApp` に部品、`lambda` に `sockets`)。`scheduled` は渡した関数
+// Wired like the generated shell (`lambdaApp` + `lambda` with `sockets`).
 function handlerOf({ extra = {}, withSockets = true, scheduled = async () => [] } = {}) {
   const app = lambdaApp({ dispatch, database, observe: () => {}, sweep: async () => 0, consume: async () => {}, scheduled });
   return lambda(app, { env: env(extra), fetch: fakeFetch, now: () => clock, awslambda: null, log: () => {}, ...(withSockets ? { sockets: (e) => ({ db: database(e), run }) } : {}) });
@@ -149,7 +146,7 @@ async function forge(value, key = KEY) {
 }
 const reset = () => { sockets.clear(); calls.length = 0; goneIds.clear(); brokenDeletes.clear(); clock = Date.now(); };
 const snapshot = () => JSON.stringify([...sockets].sort());
-// log の行(console.error)を受ける
+// Captures console.error lines.
 async function logged(fn) {
   const lines = [];
   const original = console.error;
@@ -209,13 +206,13 @@ async function publish() {
   check("publish: the POST is signed for execute-api (SigV4)", posts.length === 2 && posts.every((x) => x.service), calls);
   check("publish: the write's answer carries no token", written?.headers?.["x-yumemi-live"] === undefined, written?.headers);
 
-  // Gone の行は消え、残りには届く
+  // Gone rows are dropped; live connections still receive 1.
   calls.length = 0;
   goneIds.add("c1");
   await handler(fnUrl("PUT", "/api/notes/n1", { session: "sa", body: { title: "again" } }), {});
   check("publish: a Gone connection's row is dropped and the live one still gets 1", !sockets.has("c1") && sockets.has("a1") && calls.filter((x) => x.method === "POST").map((x) => x.id).sort().join() === "a1,c1" && calls.every((x) => x.method === "POST"), [calls, [...sockets.keys()]]);
 
-  // 期限の過ぎた行:時計を札の期限の後へ。送らず DELETE で閉じて消す(期限の内の行には送る)
+  // Expired rows: advance clock past token expiry. Close via DELETE and drop without posting (live rows still get 1).
   calls.length = 0;
   sockets.set("late", { to: "note:n1", party: "party-c", exp: Math.floor(clock / 1000) + 60 });
   sockets.get("a1").exp = Math.floor(clock / 1000) + 3600;
@@ -224,7 +221,7 @@ async function publish() {
   check("publish: an expired row gets no 1, is closed by DELETE and dropped (a live one gets 1)",
     calls.filter((x) => x.method === "POST").map((x) => x.id).join() === "a1" && calls.filter((x) => x.method === "DELETE").map((x) => x.id).join() === "late" && !sockets.has("late") && sockets.has("a1"), [calls, [...sockets.keys()]]);
 
-  // 期限の過ぎた行の DELETE が落ちたら行は残る(次の掃除が閉じ直す)。合図の落ちは応答を変えず 1 行
+  // Failed DELETE on an expired row keeps the row (retried on the next sweep), leaves the write response 200, and logs one line.
   calls.length = 0;
   sockets.set("stuck", { to: "note:n1", party: "party-c", exp: Math.floor(clock / 1000) - 1 });
   brokenDeletes.add("stuck");
@@ -248,21 +245,21 @@ async function sweep() {
   check("sweep: a cron wake closes every row past its expiry (DELETE; Gone counts as closed) and drops them", result === undefined && ran.length === 1 && calls.filter((x) => x.method === "DELETE").map((x) => x.id).sort().join() === "old1,old2" && [...sockets.keys()].join() === "new1", [calls, [...sockets.keys()]]);
   check("sweep: the row still within its expiry is neither closed nor sent", !calls.some((x) => x.id === "new1"), calls);
 
-  // 起床の鍵を取れなかった(仕事が空)起床でも掃く ── 鍵の外
+  // Still sweeps even when scheduled work is empty (e.g. lease held elsewhere).
   calls.length = 0;
   clock += 2000;
   const empty = handlerOf({ scheduled: async () => [] });
   await empty({ yumemi: "cron", cron: "0 * * * *", at: new Date(clock).toISOString() }, {});
   check("sweep: a wake whose work is empty (the lease went to the other target) still sweeps", calls.map((x) => x.method + ":" + x.id).join() === "DELETE:new1" && sockets.size === 0, calls);
 
-  // 起床の仕事が落ちても掃き、落ちは投げる
+  // Still sweeps when a scheduled job fails, then rethrows the job failure.
   sockets.set("old3", { to: "note:n1", party: "party-a", exp: Math.floor(clock / 1000) - 1 });
   calls.length = 0;
   let thrown = null;
   try { await handlerOf({ scheduled: async () => [Promise.reject(Object.assign(new Error("job down"), { code: "job" }))] })({ yumemi: "cron", cron: "0 * * * *", at: new Date(clock).toISOString() }, {}); } catch (error) { thrown = error; }
   check("sweep: a failing job still sweeps, and the job's failure is thrown", thrown?.code === "job" && calls.map((x) => x.id).join() === "old3" && sockets.size === 0, [thrown?.code, calls]);
 
-  // DELETE の落ち:行を残して投げる。閉じられた行は消す
+  // Failed DELETE keeps the row and throws; closed rows are dropped.
   sockets.set("bad", { to: "note:n1", party: "party-a", exp: Math.floor(clock / 1000) - 1 });
   sockets.set("ok", { to: "note:n1", party: "party-a", exp: Math.floor(clock / 1000) - 1 });
   brokenDeletes.add("bad");
@@ -270,7 +267,7 @@ async function sweep() {
   try { await handlerOf()({ yumemi: "cron", cron: "0 * * * *", at: new Date(clock).toISOString() }, {}); } catch (error) { thrown = error; }
   check("sweep: a failed DELETE keeps its row and throws; the closed row is dropped", thrown?.code === "http_500" && sockets.has("bad") && !sockets.has("ok"), [thrown?.code, [...sockets.keys()]]);
 
-  // 1 回の掃除は sweepLimit 行まで(残りは次の起床)
+  // Each wake sweeps at most sweepLimit rows (the rest run on the next wake).
   reset();
   for (let i = 0; i < sweepLimit + 3; i++) sockets.set("m" + i, { to: "note:n1", party: "party-a", exp: Math.floor(clock / 1000) - 1 - i });
   await handlerOf()({ yumemi: "cron", cron: "0 * * * *", at: new Date(clock).toISOString() }, {});
@@ -292,7 +289,7 @@ async function disconnect() {
   check("disconnect: $default answers 200 and touches neither the table nor @connections", message?.statusCode === 200 && statements.length === before && calls.length === 0, [message, statements.slice(before), calls]);
   await handler(fnUrl("PUT", "/api/notes/n1", { session: "sa", body: { title: "after-disconnect" } }), {});
   check("disconnect: a write after $disconnect reaches only the remaining socket", calls.filter((x) => x.method === "POST").map((x) => x.id).join() === "d2", calls);
-  // 表が落ちた $disconnect は 500 と値の無い 1 行
+  // Failing DB on $disconnect returns 500 and logs one line without the connection id.
   const original = sockets.delete;
   sockets.delete = () => { throw Object.assign(new Error("db down"), { code: "db" }); };
   const lines = [];

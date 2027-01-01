@@ -1,7 +1,7 @@
-//// yumemi-0122(0.12.2)── sample の形でない最小の app が、生成→起動→一覧まで通らない 4 つの穴。★ の書き方は変えない。
-//// 1 入口の host を入口の名で引く、2 `gen/verb.gleam` の FFI を生成物へ向ける、3 queue の kind・subject の Entity が
-//// 無い app の import が解ける、4 `Paged(size: Param(..))` の頁を要求ごとの size で切る。
-//// 題材は `gen/fixtures/notes`(Host `ApiHost` と入口 `api`、queue・subject なし、手書きの橋なし)。
+//// Regression tests for four 0.12.2 fixes allowing a minimal app to generate, boot, and list without changing app code:
+//// (1) look up entry hosts by entry name, (2) point `gen/verb.gleam` FFI to generated output,
+//// (3) resolve imports when queue kinds or subject Entities are absent, (4) slice `Paged(size: Param(..))` by per-request size.
+//// Uses `gen/fixtures/notes` (Host `ApiHost`, entry `api`, no queues/subjects, no hand-written bridges).
 
 import gleam/list
 import gleam/string
@@ -30,7 +30,7 @@ fn unresolved_imports(
   texts: List(String),
 ) -> String
 
-/// fixture の写しを `edits` で替えて生成し、(停止コード, 書いた file, 行き先の無い import)。
+/// Copy the fixture, apply `edits`, generate, and return (exit_code, written_files, missing_imports).
 fn generated(
   edits: List(#(String, String, String)),
 ) -> #(Int, List(#(String, String)), String) {
@@ -66,11 +66,11 @@ fn ok_lines(out: String, count: Int) -> Nil {
   string.split(out, "\n") |> list.length |> should.equal(count)
 }
 
-// ── 1 入口の host ────────────────────────────────────────────────────────
+// ── 1. Entry host lookup ─────────────────────────────────────────────────────
 
-/// 生成の `hosts` は入口の名 -> `<NAME>_HOST`。runtime はこの表を入口の名で引く。
-/// Host の variant の名(`ApiHost` -> `api_host`)で引くと、入口 `api` の app は全要求が 404 だった。
-/// variant を 1 つも持たない入口(`hosts: []`)は今までどおりどの host にも出ない。
+/// Generated `hosts` maps entry name -> `<NAME>_HOST`, and the runtime looks it up by entry name.
+/// Previously looking up by Host variant name (`ApiHost` -> `api_host`) returned 404 for every request on entry `api`.
+/// An entry with no host variants (`hosts: []`) still matches no host.
 pub fn entrance_host_follows_the_entry_name_test() {
   let #(code, files, _) = generated([])
   code |> should.equal(0)
@@ -80,10 +80,10 @@ pub fn entrance_host_follows_the_entry_name_test() {
   runtime_check("host") |> ok_lines(6)
 }
 
-// ── 2・3 生成物の import が解ける ─────────────────────────────────────────
+// ── 2 & 3. Generated import resolution ───────────────────────────────────────
 
-/// `src/gen/verb.gleam` の `stage` は生成の `src/gen/operations_ffi.mjs` から取る。
-/// `../operations_ffi.mjs`(src 直下の手書きの橋)を指していて、橋の無い app は bundle が止まった。
+/// `src/gen/verb.gleam`'s `stage` imports from the generated `src/gen/operations_ffi.mjs`.
+/// Previously it pointed to `../operations_ffi.mjs`, breaking bundles in apps without a hand-written bridge.
 pub fn verb_stage_comes_from_the_generated_ffi_test() {
   let #(_, files, _) = generated([])
   let verb = text_of(files, "src/gen/verb.gleam")
@@ -98,8 +98,8 @@ pub fn verb_stage_comes_from_the_generated_ffi_test() {
   |> should.be_true
 }
 
-/// queue の kind が無い app にも `src/gen/queue_runtime.mjs`(shell が `sweep` / `consume` を import する)。
-/// kind が無いので sweep は何も送らない。
+/// Emit `src/gen/queue_runtime.mjs` even without queue kinds (shell imports `sweep` / `consume`).
+/// Without any kinds, `sweep` sends nothing.
 pub fn no_queue_kind_still_writes_the_queue_runtime_test() {
   let #(_, files, _) = generated([])
   text_of(files, "src/gen/shell.mjs")
@@ -109,13 +109,13 @@ pub fn no_queue_kind_still_writes_the_queue_runtime_test() {
   string.contains(queue, "export const registeredKinds=[];") |> should.be_true
   string.contains(queue, "export const sweep=") |> should.be_true
   string.contains(queue, "export const consume=") |> should.be_true
-  // outbox の SQL も runtime も読まない(kind の無い app に framework の outbox の表を求めない)
+  // Also skip outbox SQL and runtime reads (do not require framework outbox tables when there are no kinds)
   string.contains(queue, "outbox.mjs") |> should.be_false
   string.contains(queue, "import") |> should.be_false
 }
 
-/// subject の Entity が無い app の `runtime.mjs` は `./subject.mjs` を import しない(`gen/subject.gleam` が無い)。
-/// subject の Entity があれば今までどおり import し、`gen/subject.gleam` も吐く。
+/// Without a subject Entity, `runtime.mjs` does not import `./subject.mjs` (`gen/subject.gleam` is absent).
+/// With a subject Entity, it imports `./subject.mjs` and emits `gen/subject.gleam` as before.
 pub fn subject_import_follows_the_subject_file_test() {
   let #(_, files, _) = generated([])
   has(files, "src/gen/subject.gleam") |> should.be_false
@@ -137,7 +137,7 @@ pub fn subject_import_follows_the_subject_file_test() {
   missing |> should.equal("")
 }
 
-/// 生成物の相対の import と `@external` の行き先が、生成物か app の ★ に全部ある(手書きの橋の無い app)。
+/// Every relative import and `@external` target in generated output exists in generated files or app code (no hand-written bridges).
 pub fn every_generated_import_resolves_test() {
   let #(code, _, missing) = generated([])
   code |> should.equal(0)
@@ -146,8 +146,8 @@ pub fn every_generated_import_resolves_test() {
 
 // ── 4 Paged(size: Param(..)) ────────────────────────────────────────────
 
-/// size が穴の頁は keyset に穴の位置(`sizeArg`、args の番号)を添え、runtime は SQL の `LIMIT $n + 1` に
-/// 渡したのと同じ値で切る。固定の 20 で切っていたので、limit≠20 で limit+1 件返り next が null だった。
+/// Parameterized pages store the parameter position (`sizeArg`) in keyset and slice using the same value passed to `LIMIT $n + 1`.
+/// Previously a hardcoded 20 caused limit != 20 to return limit+1 rows with `next: null`.
 pub fn page_size_hole_cuts_the_page_test() {
   let #(_, files, _) = generated([])
   let runtime = text_of(files, "src/gen/runtime.mjs")
@@ -162,7 +162,7 @@ pub fn page_size_hole_cuts_the_page_test() {
   runtime_check("page") |> ok_lines(10)
 }
 
-/// size が定数の頁(`Paged(size: Num(5), ..)`)は今までどおり:keyset の size で切り、`sizeArg` は無い。
+/// Constant-size pages (`Paged(size: Num(5), ..)`) keep existing behavior: slice by keyset size with no `sizeArg`.
 pub fn constant_page_size_is_unchanged_test() {
   let #(code, files, _) =
     generated([

@@ -1,6 +1,6 @@
-//// `src/server.gleam` の宣言を読む(`yumemi/server` の構成子)。WGy で、手書きの
-//// `api/src/gen/http_runtime.mjs` を入力として読むのをやめ、attached と HTTP の上書きをここから取る。
-//// 読めない形は `Error(<名指し>)` で返し、reader が exit 4 にする ── 黙って落とすと口が消える。
+//// Reads declarations from `src/server.gleam` (`yumemi/server` constructors), providing attached
+//// endpoints and HTTP overrides instead of parsing hand-written `http_runtime.mjs`.
+//// Unreadable shapes return `Error(<reason>)` (exit 4) so endpoints are never silently dropped.
 
 import glance
 import gleam/bool
@@ -123,7 +123,8 @@ pub fn read(units: List(Unit)) -> Result(Read, String) {
   }
 }
 
-/// `items` と同じ読みで、const が無いことと空の List を分ける(`targets` ── 無ければ `[Workers]` と読み、空は第 58 条)。
+/// Like `items`, but distinguishes an absent constant from an empty list (e.g. `targets`:
+/// absent defaults to `[Workers]`, empty fails article 58).
 fn declared_items(
   module: glance.Module,
   name: String,
@@ -155,7 +156,7 @@ fn items(
   }
 }
 
-/// 1 つの値の const(`pub const challenge: Challenge` など)。無ければ None。
+/// Single-value constant (e.g. `pub const challenge: Challenge`), or `None`.
 fn single(
   module: glance.Module,
   name: String,
@@ -291,7 +292,7 @@ fn attached_role_of(
   Ok(model.AttachedRole(attached: attached, role: role, kind: kind))
 }
 
-/// `pub const browser: BrowserCookie`(1 つ)。無ければ None。
+/// `pub const browser: BrowserCookie` (at most one), or `None`.
 fn browser_of(
   module: glance.Module,
 ) -> Result(option.Option(model.BrowserCookie), String) {
@@ -305,8 +306,8 @@ fn browser_of(
             text(value, label) |> result.map_error(fn(e) { "browser: " <> e })
           }
           use cookie <- result.try(named("cookie"))
-          // 門と shell は session の読みの `Set-Cookie` をこの名で絞って頁へ通す(016-f2)── session の cookie と同じ名だと
-          // session の延長・消去の行まで頁に載る
+          // Gates and shells filter session-read `Set-Cookie` headers by this name; reusing the
+          // session cookie name would forward session refresh/clear headers to pages.
           use <- bool.guard(
             cookie == "session",
             Error(
@@ -372,7 +373,7 @@ fn declaration_of(
   }
 }
 
-/// `pub const media: Media`(1 つ、0.12)。無ければ None。
+/// `pub const media: Media` (at most one), or `None`.
 fn media_of(
   module: glance.Module,
 ) -> Result(option.Option(model.Media), String) {
@@ -537,8 +538,8 @@ fn hook_of(expression: glance.Expression) -> Result(model.Hook, String) {
   }
 }
 
-/// `connectors()` に `auth_connectors()` の口を足す。同じ名の connector は 1 つにして口を後ろへ継ぐ
-/// (migrate が名前つきの connector を 2 つの関数へ分けるので、同名が両方に出る。出力の file は名ごとに 1 つ)。
+/// Appends `auth_connectors()` ports onto `connectors()`, merging connectors with the same name
+/// (migration splits named connectors across the two functions, while output has one file per name).
 fn merge_connectors(
   connectors: List(model.Connector),
   auth_connectors: List(model.Connector),
@@ -720,7 +721,7 @@ fn root_shape_of(
   }
 }
 
-/// `reads` の 1 項。`ManualRead`(行の写しは ★)と `Read`(行の写しを生成器が書く、B1)が並ぶ。
+/// Entry in `reads`: either a hand-written `ManualRead` or a generator-mapped `Read`.
 type ReadRow {
   HandRead(model.ManualRead)
   TypedRead(model.Read)
@@ -766,7 +767,7 @@ fn manual_read_of(expression: glance.Expression) -> Result(ReadRow, String) {
   }
 }
 
-// ── 0.20.0 の語(便 D1)──────────────────────────────────────────────────────
+// ── Database declaration ────────────────────────────────────────────────────
 
 fn database_of(
   expression: glance.Expression,
@@ -784,7 +785,7 @@ fn database_of(
   })
 }
 
-// ── Auth 宣言(F1) ───────────────────────────────────────────────────────────
+// ── Auth declaration ────────────────────────────────────────────────────────
 
 fn auth_call_method_of(
   expression: glance.Expression,
@@ -847,7 +848,7 @@ fn auth_of_module(module: glance.Module) -> Result(Option(model.Auth), String) {
   }
 }
 
-/// 同ファイル内の `const` 参照を指定深さ(最大 2)まで解決する。
+/// Resolves same-file `const` references up to depth 2.
 fn resolve_auth_expr(
   module: glance.Module,
   expression: glance.Expression,
@@ -1015,7 +1016,7 @@ fn auth_of(
   expression: glance.Expression,
 ) -> Result(model.Auth, String) {
   let err = fn(detail) { "auth: " <> detail }
-  // 必須選択 same_email の優先検査(Article 93 [=旧 92])。欠けていれば flag を立てて読み進める。
+  // Check required `same_email` choice first (article 93); set flag if missing and continue reading.
   let #(same_email, same_email_missing) = case
     auth_field_opt(expression, "same_email", 3)
   {
@@ -1829,7 +1830,7 @@ fn auth_reasons_value(
   }
 }
 
-// ── 0.16.0 の語(便 D0)──────────────────────────────────────────────────────
+// ── Deployment target and server feature declarations ───────────────────────
 
 fn target_of(expression: glance.Expression) -> Result(model.Target, String) {
   case g.ctor_name(expression) {
@@ -2229,7 +2230,7 @@ fn boolean(
   }
 }
 
-/// 名が Service / attached に無い行、同じ Service の上書きが 2 行ある、を exit 4 で名指しする。
+/// Reports unknown Services/attached names and duplicate Service overrides with exit 4.
 pub fn notes(app: model.App) -> List(stop.Note) {
   let services = list.map(app.services, fn(service) { service.module })
   let attached = list.map(app.attached, fn(route) { naming.snake(route.name) })
@@ -2277,7 +2278,7 @@ pub fn notes(app: model.App) -> List(stop.Note) {
             Some(service),
             Some(hook),
           )
-          // 鍵の替えは Service を呼ばない。`seal` の照合は第 84 条(`emit/seals.gleam`)
+          // Key rotation does not invoke a Service; `seal` is validated under article 84 (`emit/seals.gleam`).
           model.RekeyJob(..) -> #(None, None)
         }
         case service {
@@ -2383,10 +2384,9 @@ pub fn notes(app: model.App) -> List(stop.Note) {
   |> list.append(pending_notes(app))
 }
 
-/// 第 67 条 面は数える口の Service を呼ばない(exit 4、0.16.0 B9 ── B13 のゲート 2 の P1-2):どこかの面の門の `pageview` が
-/// `ToService` で指す Service を、面(`faces` の名と、その面の Page・Layout・Block・Widget・Component が使う Service の名)が読み・書きで
-/// 呼んでいる。数える口の Service は受け口(`<prefix>/_yumemi/pageviews`)だけが呼び、runtime の route の表に無い ── 面の api の
-/// route は生成を通っても実行時に 404 になる。route の宣言の側は第 66 条(`emit/http.gleam`)が止める。
+/// Article 67 (exit 4): frontends must not call a Service targeted by a gate `pageview` `ToService`
+/// sink. Those Services are only invoked by `<prefix>/_yumemi/pageviews` and have no runtime route,
+/// so calling them from a face would 404 at runtime. Route declarations are checked by article 66 (`emit/http.gleam`).
 pub fn counted_call_notes(
   app: model.App,
   faces: List(#(String, List(String))),
@@ -2420,11 +2420,10 @@ pub fn counted_call_notes(
   |> list.unique
 }
 
-/// 0.16.0 の語のうち、宣言の型と読みだけが入り、生成がまだ入っていないもの(便 D0)。宣言したアプリは exit 1 で止め、
-/// 語と、生成が入る便の名(design.v0「便の割り ── yumemi 0.16.0 の便」)を名指しする ── 黙って通すと、宣言が何も起こさない。
-/// 語の便が生成を入れたら、その語の行をここから外す。
+/// Placeholder for features whose declarations are parsed but whose codegen is not yet wired up.
+/// Returns exit 1 notes naming any such declared feature so declarations never fail silently.
 pub fn pending_notes(_app: model.App) -> List(stop.Note) {
-  // 0.16.0 の語は全部生成に入った(最後は B12b の Rekey と C8 の FaceEntry)。次の版で生成しない語を足すときの置き場
+  // No pending features remain; keep as an extension point for future releases.
   []
   |> list.filter_map(fn(row) {
     let #(declared, word, flight) = row
@@ -2435,7 +2434,7 @@ pub fn pending_notes(_app: model.App) -> List(stop.Note) {
   })
 }
 
-/// 「生成器の不足:0.16.0 の便 <名> で入る」の 1 行(exit 1)。`where` は宣言の置き場と語。要件の `Challenged` も使う。
+/// Formats an exit 1 note indicating a feature is not yet implemented in the generator.
 pub fn pending_note(where: String, flight: String) -> stop.Note {
   stop.Note(
     class: stop.NotImplemented,
@@ -2445,17 +2444,15 @@ pub fn pending_note(where: String, flight: String) -> stop.Note {
   )
 }
 
-/// `InSchema`・`Derived`(0.14.5)と `ReadFrom`(0.14.6)の宣言の食い違い。名の無い Entity / Property は `unknown_storage` が言うので、
-/// ここは在る Entity だけを見る。
+/// Validates `InSchema`, `Derived`, and `ReadFrom` declarations on existing entities
+/// (unknown entities/properties are reported by `unknown_storage`).
 ///
-/// - `InSchema`:schema の名が SQL の素の識別子(`[a-z_][a-z0-9_]*`)でない・`framework`(framework の持ち物)・
-///   同じ Entity に 2 つ
-/// - `Derived`:同じ Property に `Column` / `Text` / `Split` / `Array` / `Derived` を重ねる・
-///   関係の Property(列 `<prop>_id` を生成の読みが辿る)・key / auto_key / put の鍵 / 並びの列 / `version` /
-///   Lifecycle の相・verb の宣言(`Update` の欄、`DeleteWhere` の欄)で書く Property
-/// - `ReadFrom`(0.14.6):relation の名が SQL の素の識別子でない・同じ Entity に 2 つ
-///
-/// `InObject` は 0.18.0 で消えた(0.16.0 B4 から reader が止めていた)。
+/// - `InSchema`: schema name must be a plain SQL identifier (`[a-z_][a-z0-9_]*`), not `framework`,
+///   and unique per entity.
+/// - `Derived`: cannot overlap `Column` / `Text` / `Split` / `Array` / `Derived` on the same
+///   property, relation properties, keys / `auto_key` / `put` keys / order columns / `version` /
+///   lifecycle phases, or properties written by `Update` / `DeleteWhere` verb rules.
+/// - `ReadFrom`: relation name must be a plain SQL identifier and unique per entity.
 fn storage_notes(app: model.App) -> List(String) {
   let rows = app.server.storage
   list.flat_map(app.entities, fn(entity) {
@@ -2624,7 +2621,7 @@ fn storage_notes(app: model.App) -> List(String) {
   })
 }
 
-/// SQL の素の識別子(引用符の要らない小文字の名)。
+/// Plain lowercase SQL identifier that needs no quoting.
 fn plain_identifier(name: String) -> Bool {
   case string.to_graphemes(name) {
     [] -> False

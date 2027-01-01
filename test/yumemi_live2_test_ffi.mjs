@@ -1,4 +1,4 @@
-// yumemi-live-2 ── client の runtime(Playwright)と生成した shell の断片の口(node)を子の node で回す。
+// Runs the client runtime Playwright checks and generated shell fragment checks in child Node processes.
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -7,12 +7,12 @@ function child(file, timeout) {
   return `${result.stdout}${result.stderr ? `\nSTDERR ${result.stderr}` : ""}`.trim();
 }
 
-/// `test/yumemi_live2_check.mjs` の出力(1 行 1 件の ok / NG)。
+/// Returns the line-by-line ok/NG output of `test/yumemi_live2_check.mjs`.
 export function browser_check() {
   return child("test/yumemi_live2_check.mjs", 300000);
 }
 
-/// `test/yumemi_live2_shell_check.mjs` の出力。
+/// Returns the output of `test/yumemi_live2_shell_check.mjs`.
 export function shell_check() {
   return child("test/yumemi_live2_shell_check.mjs", 600000);
 }

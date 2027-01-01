@@ -1,5 +1,5 @@
-// standard-failure(0.19.0)── 標準のページの runtime(`yumemi/front/standard_failure.mjs`)の見えと、fixture の生成し直し・
-// 生成した面の配り(node と Chromium)を子の node で回す。どれも 1 行 1 件の ok / NG を返す。
+// Runs standard failure page runtime checks (`yumemi/front/standard_failure.mjs`), fixture regeneration,
+// and Node/Chromium serving checks in child Node processes. Each returns one ok/NG line per check.
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { standardFailurePage } from "../yumemi/yumemi/front/standard_failure.mjs";
@@ -9,12 +9,12 @@ function child(file) {
   return `${result.stdout}`.trim() + (result.status === 0 ? "" : `\nNG exit ${result.status} ${`${result.stderr}`.slice(-600)}`);
 }
 
-/// `test/yumemi_standard_failure_check.mjs`(fixture の生成し直しと 0.18 との差、T4)。
+/// Runs `test/yumemi_standard_failure_check.mjs` (fixture regeneration and `plain_area` check).
 export function regenerate_check() {
   return child("test/yumemi_standard_failure_check.mjs");
 }
 
-/// `test/yumemi_standard_failure_serve_check.mjs`(生成した面を node と Chromium で)。
+/// Runs `test/yumemi_standard_failure_serve_check.mjs` (serves the generated face in Node and Chromium).
 export function serve_check() {
   return child("test/yumemi_standard_failure_serve_check.mjs");
 }
@@ -25,8 +25,8 @@ const messages = {
   not_found: "This page could not be found.",
 };
 
-/// status ごとの標準のページ:元の status・header・title・見出し・種類の文言・ロゴ、外の資源の口が無いこと。
-/// `Response.text()` を待つので Promise を返し、NG の行(か件数の違い)があれば reject する(gleeunit が待って落とす)。
+/// Verifies status, headers, title, heading, message, logo, and absence of external resources for each status code.
+/// Returns a Promise (since `Response.text()` is async) that rejects on any NG line or count mismatch.
 export async function page_check() {
   const out = [];
   const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${detail}`}`);
@@ -65,7 +65,7 @@ export async function page_check() {
       `${response.status} ${JSON.stringify(headers)} ${html.slice(0, 200)}`,
     );
   }
-  // SVG の名前空間の宣言(`xmlns="http://www.w3.org/2000/svg"`)は読みでないので除いて見る
+  // Strip the SVG namespace declaration (`xmlns="http://www.w3.org/2000/svg"`) since it is not a network fetch.
   const html = (await standardFailurePage(404).text()).replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
   const external = ["<link", "<script", "src=", "href=", "@import", "http:", "https:", "//"].filter((part) => html.includes(part));
   const urls = html.match(/url\([^)]*\)/g) ?? [];

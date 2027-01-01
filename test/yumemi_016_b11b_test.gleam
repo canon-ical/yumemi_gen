@@ -1,8 +1,8 @@
-//// yumemi-016-b11b(0.16.0 の便 B11b)── 大きな上げ(multipart・presign)、presign の PUT の記録、外れた媒体の掃除。生成器は
-//// fixture `gen/fixtures/blobs`(B11b で Tag に `Blob`・`List(Blob)`・`Option(Blob)` の欄を足した)の写しで回し、置き場(S3 の
-//// 偽の HTTP・R2 の偽の binding)の multipart・部分の口・presign の PUT・掃除の順は子の node の `yumemi_016_b11b_check.mjs` が
-//// 回す。生成の掃除の文を本物の PostgreSQL で流す `sweep_pg` は手で回す(PG が要る)。部分の URL の値は `yumemi_aws_test` が
-//// botocore の値で縛る。
+//// 0.16.0 large uploads (multipart and presign), presigned PUT recording, and detached blob cleanup.
+//// Generator tests copy `gen/fixtures/blobs` (where Tag has `Blob`, `List(Blob)`, and `Option(Blob)` fields).
+//// Multipart, part endpoints, presigned PUT, and sweep order run in `yumemi_016_b11b_check.mjs` (fake S3 HTTP / R2 binding).
+//// `sweep_pg` runs the generated sweep SQL against real PostgreSQL (manual run). Part URLs are verified against botocore
+//// in `yumemi_aws_test`.
 
 import gleam/list
 import gleam/string
@@ -24,7 +24,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b11b_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 書いた file の (道, 字))。
+/// Copy `from`, apply `edits`, and generate. Returns (exit_code, written (path, content) pairs).
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -46,7 +46,7 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   }
 }
 
-/// 子の node の出力が `count` 件の ok で、NG を持たない。
+/// Assert child Node output has exactly `count` `ok` lines and no `NG` lines.
 fn all_ok(which: String, count: Int) {
   let lines = string.split(check(which), "\n")
   list.filter(lines, fn(line) { !string.starts_with(line, "ok ") })
@@ -54,7 +54,7 @@ fn all_ok(which: String, count: Int) {
   #(which, list.length(lines)) |> should.equal(#(which, count))
 }
 
-/// r2:record の欄(同じ module の record は text の列に JSON の字)・`List(record)`(jsonb)・alias(text の列)も述語に入る
+/// Record fields (same-module records stored as JSON text), `List(record)` (jsonb), and aliases (text) also contribute to the predicate.
 const live =
   "EXISTS(SELECT 1 FROM app.tag t WHERE t.\\\"icon\\\"=b.key) OR EXISTS(SELECT 1 FROM app.tag t WHERE t.\\\"gallery\\\" @> jsonb_build_array(b.key)) OR EXISTS(SELECT 1 FROM app.tag t WHERE t.\\\"thumb\\\"=b.key) OR EXISTS(SELECT 1 FROM app.tag t WHERE t.\\\"cover\\\"::jsonb @> jsonb_build_object('image',b.key)) OR EXISTS(SELECT 1 FROM app.tag t WHERE t.\\\"covers\\\" @> jsonb_build_array(jsonb_build_object('image',b.key))) OR EXISTS(SELECT 1 FROM app.tag t WHERE t.\\\"banner\\\"=b.key)"
 
@@ -81,10 +81,10 @@ pub type Banner =
   Blob
 "
 
-// ── 生成 ──────────────────────────────────────────────────────────────────────
+// ── Generation ───────────────────────────────────────────────────────────────
 
-/// Entity の `Blob`(text の列は `=`)・`List(Blob)`(jsonb の配列は `@>`)・`Option(Blob)` の欄から生きた参照の述語を組み、
-/// 外れた印を戻す文と、掃除の「参照の無い」に使う。宣言の表は `detach:true`。終え・やめの行の引き(`blob_pending`)も出る。
+/// Build the live-reference predicate from Entity `Blob` (text `=`), `List(Blob)` (jsonb `@>`), and `Option(Blob)` fields
+/// for detaching and sweeping unreferenced blobs. Declaration table sets `detach:true`; `blob_pending` SQL is also emitted.
 pub fn live_references_come_from_entity_blob_fields_test() {
   let #(code, files) = generated(fixture, [])
   code |> should.equal(0)
@@ -115,7 +115,7 @@ pub fn live_references_come_from_entity_blob_fields_test() {
   |> should.be_true
 }
 
-/// `Blob` の欄の無い app は述語も戻しの文も出さず、掃除の文は B11a の字のまま(Entity の外の ★ の表の参照を消さない)。
+/// Apps without `Blob` fields emit neither the predicate nor detach SQL, keeping the simpler sweep SQL (preserving non-Entity app references).
 pub fn without_entity_blob_fields_the_sweep_is_unchanged_test() {
   let #(code, files) =
     generated(fixture, [
@@ -144,8 +144,8 @@ pub fn without_entity_blob_fields_the_sweep_is_unchanged_test() {
   |> should.be_true
 }
 
-/// 宣言しない app(`reclaim: False`、B11b r2 ── 鷹野の裁定、柏木の P1-1):`Blob` の欄があっても述語も戻しの文も出さず、
-/// 掃除は B11a の字(付いた媒体は戻さない・消さない ── ★ の表だけが指す媒体を守る)。宣言の表に `detach` が無い
+/// Apps with `reclaim: False` emit neither the predicate nor detach SQL even when `Blob` fields exist;
+/// sweep never detaches or deletes attached blobs (protecting blobs referenced only by app tables), and `detach` is omitted.
 pub fn without_reclaim_attached_media_are_not_detached_test() {
   let #(code, files) =
     generated(fixture, [
@@ -164,8 +164,8 @@ pub fn without_reclaim_attached_media_are_not_detached_test() {
   |> should.be_false
 }
 
-/// 入れ子:別の module の record・record の中の `List(record)`・`Option`・alias、欄が `key` 1 つの record(codec が中の値に
-/// 潰す)、JavaScript が `$` で避ける欄の名
+/// Nested cases: records from another module, `List(record)`/`Option`/aliases inside records, single-field `key` records
+/// (unwrapped by codec), and field names escaped with `$` in JS.
 pub fn nested_records_build_json_templates_test() {
   let #(code, files) =
     generated(fixture, [
@@ -205,7 +205,7 @@ pub fn nested_records_build_json_templates_test() {
   )
 }
 
-/// 第 78 条:述語にできない形(印は立つのに掃除が見ない)は生成を止める。宣言しない app は止めない
+/// Rule 78: shapes that cannot form a live-reference predicate fail generation. Ignored when reclamation is disabled.
 pub fn unreadable_blob_places_stop_generation_test() {
   let stops = fn(edits, needle) {
     let dir = copy_app(fixture)
@@ -225,7 +225,7 @@ pub fn unreadable_blob_places_stop_generation_test() {
     )
     |> should.equal(#(needle, 4, True))
   }
-  // alias の `List(Blob)` は text の列に SQL の配列の字で入る
+  // Aliased `List(Blob)` stored as a SQL array literal in a text column
   stops(
     [
       #(
@@ -236,7 +236,7 @@ pub fn unreadable_blob_places_stop_generation_test() {
     ],
     "entity/tag field banner: a Blob that goes into a text column as neither a key string nor a JSON object",
   )
-  // 構成子が 2 つ以上の型の中
+  // Inside a type with two or more constructors
   stops(
     [
       #(
@@ -247,7 +247,7 @@ pub fn unreadable_blob_places_stop_generation_test() {
     ],
     "entity/tag field cover",
   )
-  // 組の中
+  // Inside a tuple
   stops(
     [
       #(
@@ -258,7 +258,7 @@ pub fn unreadable_blob_places_stop_generation_test() {
     ],
     "entity/tag field cover: a Blob inside a tuple",
   )
-  // 宣言しない app は同じ形でも止めない(戻さないので述語が要らない)
+  // Allowed when reclamation is disabled (no predicate needed because blobs are not detached)
   let #(code, _) =
     generated(fixture, [
       #("src/server.gleam", "reclaim: True", "reclaim: False"),
@@ -271,7 +271,7 @@ pub fn unreadable_blob_places_stop_generation_test() {
   code |> should.equal(0)
 }
 
-/// `record_party: False` の終え・やめの行の引きは party を見ない。
+/// With `record_party: False`, pending upload lookups omit the party filter.
 pub fn without_record_party_pending_has_no_party_test() {
   let #(code, files) =
     generated(fixture, [
@@ -285,19 +285,19 @@ pub fn without_record_party_pending_has_no_party_test() {
   |> should.be_true
 }
 
-// ── runtime(子の node)────────────────────────────────────────────────────────
+// ── Runtime (child Node) ─────────────────────────────────────────────────────
 
-/// Lambda(S3):部分は presign の URL へ直に、大きさ・key・番号を替えると通らない、終え・やめは自分の付いていない行だけ
+/// Lambda (S3): parts go straight to presigned URLs; mismatched size/key/number fail; complete/abort allow only own unattached rows.
 pub fn s3_multipart_test() {
   all_ok("s3", 15)
 }
 
-/// Workers(R2):部分は入口の口へ札で、札の大きさちょうどだけ、改ざん・期限切れ・別の大きさは断る
+/// Workers (R2): parts hit the entry endpoint with a signed token matching exact size; tampered/expired/wrong-size requests fail.
 pub fn r2_multipart_test() {
   all_ok("r2", 9)
 }
 
-/// presign の PUT は key を作って記録してから URL を返し、別の key・大きさ・型では通らない(B11a のゲート 2 の P1-3)
+/// Presigned PUT creates and records the key before returning the URL; mismatched key, size, or content type fail.
 pub fn presign_put_records_its_key_test() {
   all_ok("presign", 7)
 }

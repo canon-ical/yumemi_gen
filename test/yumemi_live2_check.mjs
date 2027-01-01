@@ -1,8 +1,8 @@
-// yumemi-live-2(0.14)── `Live` の Block の client の runtime(`src/yumemi/front/live_block.mjs`)を Playwright で回す。
-// 試験の server(この process の node の HTTP)は、shell の形の頁(`<yumemi-live name edge token>` で包んだ Block)・
-// 断片の口(`x-yumemi-block`)・socket の口(札・Origin を見て `1` を流す、手で書いた WebSocket)・書きの口を持つ。
-// 頁の client は src の `interactive.mjs` と `live_block.mjs` をそのまま読む。1 行 1 件の ok / NG を出す。
-// 生成した shell の断片の口そのものは `yumemi_live2_shell_check.mjs` が見る。
+// Playwright test suite for the `Live` block client runtime (`src/yumemi/front/live_block.mjs`).
+// An in-process Node HTTP server serves shell-shaped pages (`<yumemi-live name edge token>`),
+// the fragment endpoint (`x-yumemi-block`), a hand-rolled WebSocket endpoint, and a write endpoint.
+// Pages load `interactive.mjs` and `live_block.mjs` directly and report one ok/NG line per check.
+// The generated shell's fragment endpoint is covered by `yumemi_live2_shell_check.mjs`.
 import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -27,7 +27,7 @@ async function until(fn, ms = 5000) {
   return false;
 }
 
-// ── 試験の server ──────────────────────────────────────────────────────────────
+// ── Test server ────────────────────────────────────────────────────────────────
 
 const state = {
   lines: [],
@@ -72,12 +72,12 @@ function reset(count = 5) {
   state.holding = false;
   state.held = [];
 }
-/// 止めておいた断片の要求を放す
+/// Release held fragment requests.
 function release() {
   state.holding = false;
   for (const resolve of state.held.splice(0)) resolve();
 }
-/// 止めておいた socket の張りを放す
+/// Release held WebSocket upgrade requests.
 function releaseUpgrades() {
   state.holdingUpgrade = false;
   for (const resolve of state.heldUpgrades.splice(0)) resolve();
@@ -104,7 +104,7 @@ function blockHtml(edge, token) {
     `<li class="c-line${line.fresh ? " c-new" : ""}" data-yumemi-key="${line.id}"><p>${escapeHtml(line.body)}</p>`
     + `<details data-r="${line.id}"><summary>通報</summary><report-file data-yumemi-island data-yumemi-args="${escapeHtml(JSON.stringify({ report_file: { message: line.id } }))}"><form method="dialog"><fieldset><textarea name="report_file.reason"></textarea></fieldset></form></report-file></details></li>`).join("");
   const nameArgs = escapeHtml(JSON.stringify({ name_edit: { name: state.title } }));
-  // banner:条件で出る `<p>`(後ろにも `<p class="c-foot">` がある)。sibling:鍵の無い同じ tag の兄弟が前に入る
+  // `banner`: conditional `<p>` (with another `<p class="c-foot">` after it). `sibling`: keyless sibling sharing the same tag.
   return `<yumemi-live name="thread" token="${token}" edge="${edge}"><section class="c-shell"><h1 class="c-title">${escapeHtml(state.title)}</h1>`
     + (state.banner ? `<p class="c-banner">相手が退会しました</p>` : "")
     + `<name-edit data-yumemi-island data-yumemi-args="${nameArgs}"><form method="dialog"><fieldset><input id="name" name="name_edit.name" value="${escapeHtml(state.title)}"></fieldset></form></name-edit>`
@@ -118,7 +118,7 @@ function blockHtml(edge, token) {
     + `<a href="/chat/1">新着を読み込む</a><p class="c-foot">foot</p></section></yumemi-live>`;
 }
 
-// 頁の `<style>`(頁を描いた間に使った class だけ)。`.c-new` の規則は新着の行がある断片にしか無い
+// Page `<style>` contains only classes rendered initially; `.c-new` exists only in fragments with fresh rows.
 const pageCss = ".c-line{min-height:120px;margin:0}.c-fresh{position:sticky;bottom:0}yumemi-live{display:contents}[data-yumemi-fresh][hidden]{display:none!important}";
 const fragmentCss = (edge) => (state.lines.some((line) => line.fresh) ? ".c-new{color:rgb(255, 0, 0)}" : "") + ".c-line{min-height:120px;margin:0}" + (edge ? "" : "");
 
@@ -248,9 +248,9 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const port = server.address().port;
 const base = `http://127.0.0.1:${port}`;
 
-// ── 頁の道具 ───────────────────────────────────────────────────────────────────
+// ── Page helpers ───────────────────────────────────────────────────────────────
 
-/// 頁を開き、socket が開いて最初の取り直し(繋がったら毎回 1 回)が当たるまで待つ。
+/// Open the page and wait for the WebSocket and its initial post-open refresh to complete.
 async function open(browser, { edge = "bottom", viewport = { width: 420, height: 520 }, js = true, init = null } = {}) {
   const context = await browser.newContext({ viewport, javaScriptEnabled: js });
   if (js) {
@@ -271,7 +271,7 @@ async function open(browser, { edge = "bottom", viewport = { width: 420, height:
   }
   return { context, page, errors };
 }
-/// 次の当て(`yumemi-live-applied`)を待つ約束を頁に置く
+/// Arm a promise on the page resolving on the next `yumemi-live-applied` event.
 async function armApplied(page) {
   await page.evaluate(() => {
     globalThis.__applied = new Promise((resolve) => {
@@ -282,8 +282,7 @@ async function armApplied(page) {
 async function applied(page) {
   return page.evaluate(() => Promise.race([globalThis.__applied, new Promise((resolve) => setTimeout(() => resolve("timeout"), 5000))]));
 }
-/// `<yumemi-live>` が静まった:socket は開いていて、揺らぎの待ち・取りの最中・張り直しの待ち・取り直しの待ちが無い。
-/// この形なら、外から合図や事件が来ない限り、この後に取りも張り直しも起きない(時間で待たずに「起きない」を見るための印)
+/// True when `<yumemi-live>` is idle: socket open with no pending jitter, fetch, retry, or refetch timers.
 const quiet = (page, selector = "yumemi-live") => page.evaluate((selector) => {
   const el = document.querySelector(selector);
   return el !== null && el.yumemiWaiting === null && el.yumemiFetching === null && el.yumemiRetry === null && el.yumemiRefetch === null && el.yumemiSocket?.readyState === 1;
@@ -300,7 +299,7 @@ async function push(page, body, options = {}) {
 
 const chrome = await chromium.launch();
 try {
-  // 1. 2 者:相手が送ると、変換中のまま最新が見える(CDP の IME)
+  // 1. Two parties: incoming messages appear while composing with IME (via CDP).
   reset();
   {
     const a = await open(chrome);
@@ -342,7 +341,7 @@ try {
     await b.context.close();
   }
 
-  // 2. details の開閉と通報の書きかけ・前に行が入っても同じ発言の行
+  // 2. `<details>` state and report draft stay pinned to the same message even when new lines are prepended.
   reset();
   {
     const a = await open(chrome);
@@ -365,7 +364,7 @@ try {
     await a.context.close();
   }
 
-  // 3. edge: bottom ── 端にいれば追う、上なら留まって印、印を押すと端へ
+  // 3. `edge: bottom`: follow when at the bottom, stay and show `el.fresh` when scrolled up, jump down on click.
   reset();
   {
     const a = await open(chrome);
@@ -388,7 +387,7 @@ try {
     await a.context.close();
   }
 
-  // 4. edge: top ── 新しい行は頭に入る。読んでいれば見えている行が動かない、頭にいれば頭のまま
+  // 4. `edge: top`: new rows prepend; keep the visible row anchored when scrolled down, stay at top when at top.
   reset(8);
   {
     const a = await open(chrome, { edge: "top" });
@@ -404,7 +403,7 @@ try {
     await a.context.close();
   }
 
-  // 5. edge: anywhere ── 留まる、印は出さない
+  // 5. `edge: anywhere`: hold position without showing `el.fresh`.
   reset(8);
   {
     const a = await open(chrome, { edge: "anywhere" });
@@ -416,7 +415,7 @@ try {
     await applied(a.page);
     const after = await a.page.evaluate((key) => document.querySelector(`li[data-yumemi-key="${key}"]`).getBoundingClientRect().top, before.key);
     check("anywhere: a line inserted above keeps the visible line and shows no el.fresh", Math.abs(after - before.top) <= 1 && !(await freshShown(a.page)), JSON.stringify({ before, after }));
-    // browser の scroll anchoring の無いとき(`overflow-anchor: none`)も、当てる前の見えていた行の位置に戻す
+    // Even without browser scroll anchoring (`overflow-anchor: none`), restore the previously visible row.
     await a.page.evaluate(() => { document.documentElement.style.overflowAnchor = "none"; document.body.style.overflowAnchor = "none"; window.scrollTo(0, 400); });
     const before2 = await a.page.evaluate(() => { const el = document.elementFromPoint(100, 60).closest("li"); return { key: el.dataset.yumemiKey, top: el.getBoundingClientRect().top }; });
     await armApplied(a.page);
@@ -428,7 +427,7 @@ try {
     await a.context.close();
   }
 
-  // 6. 断片の CSS:頁に無い規則を足す、2 回当てても 1 本
+  // 6. Fragment CSS: adds missing rules and deduplicates repeated applications.
   reset();
   {
     const a = await open(chrome);
@@ -445,7 +444,7 @@ try {
     await a.context.close();
   }
 
-  // 7. Args が替わる Component:素のままなら差し替え、書きかけなら残して :state(stale)
+  // 7. Component with changed `Args`: replace if pristine, keep and set `:state(stale)` if dirty.
   reset();
   {
     const a = await open(chrome);
@@ -466,7 +465,7 @@ try {
     await a.context.close();
   }
 
-  // 8. 門が頁を返さない(302・404)なら頁ごと取り直す
+  // 8. Reload the whole page when the gate stops returning a page (302 or 404).
   for (const gate of ["redirect", "notfound"]) {
     reset();
     const a = await open(chrome);
@@ -479,7 +478,7 @@ try {
     await a.context.close();
   }
 
-  // 9. JS 無しは今のまま:頁は読め、el.fresh は出ず、socket は張らない
+  // 9. Without JS: page remains readable, `el.fresh` stays hidden, and no socket opens.
   reset();
   {
     const before = state.opened.length;
@@ -487,12 +486,12 @@ try {
     const lines = await a.page.locator(".c-line").count();
     const freshVisible = await a.page.locator("[data-yumemi-fresh]").isVisible();
     const link = await a.page.locator("a[href='/chat/1']").isVisible();
-    // JS を切った頁は script を走らせないので、load の後に socket を張る手は無い(待たずに見る)
+    // With JS disabled, no script runs to open a socket after load.
     check("no js: the page renders, el.fresh stays hidden, the reload link is there, no socket", lines === 5 && !freshVisible && link && state.opened.length === before, JSON.stringify({ lines, freshVisible, link, opened: state.opened.length - before }));
     await a.context.close();
   }
 
-  // 10. 繋ぎ直し:切れたら張り直して 1 回取り直す。期限(4001)は先に取り直して新しい札で張る
+  // 10. Reconnect: reopen and refresh once on drop; on expiry (4001), refresh first to get a fresh token.
   reset();
   {
     const a = await open(chrome);
@@ -501,7 +500,7 @@ try {
     const opened = state.opened.length;
     closeAll(1001);
     const again = await until(() => state.opened.length > opened, 4000);
-    // 張り直した socket が開き、開いた後の取り直しが終わって静まるまで待つ。静まった後は何も起きないので数は決まる
+    // Wait until the reopened socket's post-open refresh finishes and the element goes quiet.
     const settled = await until(() => quiet(a.page), 4000);
     check("reconnect: a dropped socket is reopened and the Block is refreshed once", again && settled && state.fragments - fragments === 1, JSON.stringify({ again, settled, fragments: state.fragments - fragments }));
     check("reconnect: a refresh with a new token does not reopen a live socket", settled && state.opened.length === opened + 1, String(state.opened.length - opened));
@@ -512,28 +511,28 @@ try {
     const again2 = await until(() => state.opened.length > opened2, 8000);
     const settled2 = await until(() => quiet(a.page), 4000);
     const code = await a.page.evaluate(() => document.querySelector("yumemi-live").yumemiLastClose);
-    // 4001:先に 1 回取り直して札を替え、張った後に 1 回取り直す
+    // Close 4001: refresh once to renew the token, then refresh once more after reopening.
     check("reconnect: a 4001 close refreshes first and reopens with a new token", again2 && settled2 && state.fragments - fragments2 === 2 && state.opened.length === opened2 + 1 && state.opened.at(-1) !== lastToken && code === 4001, JSON.stringify({ again2, settled2, code, fragments: state.fragments - fragments2, opened: state.opened.length - opened2, same: state.opened.at(-1) === lastToken }));
-    // 張れない(server が札を忘れた)→ 取り直して来た札で張る(開いた後の取り直しが札を出し終えて静まってから)
+    // Refused socket (forgotten token) triggers a refresh and reopens with the new token.
     state.tokens.clear();
     const refusals = state.refusals;
     const opened3 = state.opened.length;
     closeAll(1001);
     const again3 = await until(() => state.opened.length > opened3, 16000);
     check("reconnect: a refused socket refreshes the Block and opens with the new token", again3 && state.refusals > refusals, JSON.stringify({ again3, refusals: state.refusals - refusals }));
-    // 頁が見えるようになった:静まってから visibilitychange を送り、それで起きた取り直しだけを数える
+    // Wait until quiet, dispatch `visibilitychange`, and count only the resulting refresh.
     const settled4 = await until(() => quiet(a.page), 4000);
     const fragments4 = state.fragments;
     await a.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     const visible = await until(async () => state.fragments > fragments4 && await quiet(a.page), 3000);
     check("visibilitychange: becoming visible refreshes the Block", settled4 && visible && state.fragments - fragments4 === 1, JSON.stringify({ settled4, visible, fragments: state.fragments - fragments4 }));
-    // 畳み(揺らぎの待ちの間):同じ task で 6 回合図しても、揺らぎの待ちは 1 つで取りは 1 本
+    // Coalescing during jitter wait: six signals in one task trigger a single fetch.
     const fragments5 = state.fragments;
     await a.page.evaluate(() => { const el = document.querySelector("yumemi-live"); for (let i = 0; i < 6; i += 1) el.signal(); });
     const settled5 = await until(async () => state.fragments > fragments5 && await quiet(a.page), 3000);
     check("coalesce: six signals while waiting for the jitter make one fetch", settled5 && state.fragments - fragments5 === 1, JSON.stringify({ settled5, fragments: state.fragments - fragments5 }));
-    // 畳み(取りの最中):断片の要求を server で止めておき、その間に socket から 6 回の合図を届ける。頁が 6 通を受けた
-    // のを数えてから放すと、取りの後の「もう 1 回」は 1 本だけ(合わせて 2 本)
+    // Coalescing during an in-flight fetch: hold the fragment response, send six signals, wait until all six arrive,
+    // then release and confirm exactly one follow-up fetch runs (two total).
     state.holding = true;
     const fragments6 = state.fragments;
     await a.page.evaluate(() => {
@@ -553,7 +552,7 @@ try {
     await a.context.close();
   }
 
-  // 11. 札の期限の前:期限が 1 分を切った札では張らず、先に取り直して来た札で張る
+  // 11. Near-expiry token (< 1 min left) is renewed via refresh before opening the socket.
   reset();
   {
     state.pageTtl = 30;
@@ -570,7 +569,7 @@ try {
     await context.close();
   }
 
-  // 12. 逃げ道の口 yumemi.block
+  // 12. Escape hatch API `yumemi.block`.
   reset();
   {
     const a = await open(chrome);
@@ -591,23 +590,21 @@ try {
     await a.context.close();
   }
 
-  // ── r2(柏木 ゲート 2 の P2・P1)──────────────────────────────────────────────
+  // ── Edge cases: clock skew, backoff, error retries, CSS re-insertion, morph safety, URL retention, open refresh, jitter ──
 
-  // P2-2:client の時計が 2 時間進んでいても、取り直しが輪にならない(取り直して来た札は期限を見ずに張る)
+  // A client clock 2h ahead must not cause a refresh loop (tokens returned by refreshes are used without local expiry checks).
   reset();
   {
     const opened = state.opened.length;
     const a = await open(chrome, { init: () => { const real = Date.now.bind(Date); Date.now = () => real() + 2 * 3600 * 1000; } });
-    // 頁の札は期限を過ぎて見えるので 1 回取り直して張り、開いた後に 1 回取り直す(合わせて 2 本)。静まった後は
-    // 期限の前の取り直しの timer も無い(取り直して来た札は期限を見ない)ので、この後に取りは起きない
+    // Page token appears expired -> refresh and open (1), then post-open refresh (1) = 2 total, with no renewal timer left.
     const settled = await until(() => quiet(a.page), 8000);
     const renew = await a.page.evaluate(() => document.querySelector("yumemi-live").yumemiRenew);
     check("clock ahead (P2-2): a client clock 2h ahead opens the socket and stops refreshing", settled && renew === null && state.opened.length === opened + 1 && state.fragments === 2 && state.sockets.size >= 1, JSON.stringify({ settled, renew, opened: state.opened.length - opened, fragments: state.fragments, sockets: state.sockets.size }));
     await a.context.close();
   }
 
-  // P2-2:開いてすぐ閉じられる socket(4001)の輪も倍々で待つ。張り直しを決めるたびの待ちの元(`yumemiDelay`)を
-  // 要素の上で記録し、時間の幅ではなく元の値の並びで見る(揺らぎはこの元の半分〜全部。P1-3 が見る)
+  // Immediately closed 4001 sockets back off exponentially; record `yumemiDelay` bases rather than wall-clock durations.
   reset();
   {
     const a = await open(chrome);
@@ -632,7 +629,7 @@ try {
     await a.context.close();
   }
 
-  // P2-3:断片の 5xx と通信の失敗は頁ごとにせず、倍々の待ちで取り直す(書きかけは残る)
+  // Fragment 5xx and network drops retry with exponential backoff without reloading the page (preserving drafts).
   for (const gate of ["unavailable", "drop"]) {
     reset();
     const a = await open(chrome);
@@ -652,7 +649,7 @@ try {
     await a.context.close();
   }
 
-  // P2-4:client 遷移で頁の `<style>` が外れたら、断片の規則を足し直す(在る規則の表を頁をまたいで持たない)
+  // Re-add fragment CSS rules if the page's `<style>` disappears during client navigation.
   reset();
   {
     const a = await open(chrome);
@@ -663,7 +660,7 @@ try {
     await a.context.close();
   }
 
-  // P2-5:前へ探す照合が、focus と書きかけのある節を消さない
+  // Forward-scanning morph matching must preserve focused and dirty nodes.
   for (const shape of ["banner", "sibling"]) {
     reset();
     const a = await open(chrome);
@@ -687,7 +684,7 @@ try {
     await a.context.close();
   }
 
-  // P2-6:`yumemi.block` が別の URL から返した要素は、置かれた後もその URL から取り直す
+  // Elements returned by `yumemi.block` for another URL keep refreshing from that URL after being inserted.
   reset();
   {
     const a = await open(chrome);
@@ -697,7 +694,7 @@ try {
       document.querySelector("yumemi-live").replaceWith(element);
     });
     const href = await a.page.evaluate(() => globalThis.__placed.getAttribute("href"));
-    // 置いた要素が張って、開いた後の取り直しを終えて静まってから数える
+    // Wait for the placed element to connect, complete its post-open refresh, and go quiet.
     const placedReady = await until(async () => (await a.page.evaluate(() => globalThis.__appliedCount > 1)) && await quiet(a.page));
     const log = state.fragmentLog.length;
     addLine("別の日の発言");
@@ -713,8 +710,8 @@ try {
     await a.context.close();
   }
 
-  // P1-2:頁を描いてから socket が開くまでの書きを、開いたときの取り直しで拾う(最初も、張り直しも)。
-  // 順序は時間で作らない:server が張りの要求を止めておき、届いたのを数えてから書き、書いた後で放す
+  // Every socket open (initial and reopen) triggers a refresh to catch writes committed before connecting.
+  // Ordered deterministically by holding the upgrade request until after the write.
   reset();
   {
     state.holdingUpgrade = true;
@@ -731,18 +728,17 @@ try {
     const opened2 = state.opened.length;
     closeAll(4001);
     await until(() => state.opened.length > opened2, 8000);
-    // 4001 の後:先に取り直して札を替え(1 本)、開いた後に取り直す(1 本)。静まった後の数で見る
+    // After 4001: one refresh to renew the token, plus one refresh after reopening (2 total).
     const settled = await until(async () => state.fragments >= fragments + 2 && await quiet(page), 3000);
     check("open (P1-2): every open refreshes once, the first one and the reopen after 4001", first && settled && state.fragments - fragments === 2, JSON.stringify({ first, settled, fragments: state.fragments - fragments }));
     await context.close();
   }
 
-  // P1-3:繋ぎ直しの待ちと開いた後の取り直しに揺らぎ。Math.random を 0 と 0.999 にした 2 枚で、要素が setTimeout に
-  // 渡した待ちの長さを記録して見る(壁時計の幅では見ない)。繋ぎ直しの待ちは元 1000ms の半分 + 揺らぎ × 半分、
-  // 開いた後の取り直しの待ちは 揺らぎ × 500ms
+  // Reconnect waits and post-open refreshes include jitter.
+  // Verify exact `setTimeout` arguments with `Math.random` stubbed to `0` and `0.999` (no wall-clock assertions).
   reset();
   {
-    // init script は頁で字として走るので、揺らぎの値は字に埋める(閉包の変数は頁に届かない)
+    // Inline the stub value because init scripts run as source strings in the page context.
     const recordTimeouts = (random) => `(() => {
       Math.random = () => ${random};
       const real = globalThis.setTimeout;
@@ -769,7 +765,7 @@ try {
   await chrome.close();
 }
 
-// 13. WebKit:IME の CDP は無い。値・focus・選択範囲が当てをまたいで残るか
+// 13. WebKit (no IME CDP): verify value, focus, and selection range survive morphing.
 const wk = await webkit.launch();
 try {
   reset();

@@ -1,19 +1,16 @@
-// y-mcp-a(0.15.0)── HTTP の入口を MCP にも写す。`yumemi_mcp_test_ffi.mjs` が `node test/yumemi_mcp_check.mjs` で走らせ、
-// 1 行 1 件の ok / NG を出す。写しは `build/mcp-fx`(git の外)。
+// Tests exposing HTTP entries over MCP. Invoked by `yumemi_mcp_test_ffi.mjs` as `node test/yumemi_mcp_check.mjs`,
+// printing one ok / NG line per check. Working copies live in `build/mcp-fx` (gitignored).
 //
-// 1. 生成:article の fixture の写しの admin だけを `HttpApi(.., credential: SessionMcp, pages: AllPages)` に書き換え
-//    (ほかの入口の宣言は 1 字も変えない)、compile 済みの生成器(`build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)で生成する。
-//    ★ の `framework/grant_resolve` が無ければ exit 4、在れば exit 0。HTTP の route の表は SessionMcp でも Session と同じ字。
-// 2. 一致:生成の registry・args・mcp_tools をそのまま入口(`yumemi/server/http.mjs`)に渡し、admin の route の候補の全 Service ×
-//    主体の種類 × Args を HTTP と MCP で打って、正規化した `{class, code, body}` が一致する。違ってよいのは「誰でもない」の
-//    HTTP 403 / MCP 401 だけ。期待値は HTTP の結果から作らず、両方を同じ表と突き合わせる(どちらを壊しても落ちる)。
-//    Service の Logic は fixture の宣言(effect・allow の句)を読んだ偽物で、root の行と相の絞りを持つ。
-// 3. 集合:`tools/list` の名前の集合 = 生成の route の表(`gen/entry/http.gleam`)の admin の Service の集合 = mcp-tools.json。
-//    System の Service が無い。
-// 4. 壊して落ちる:口の検査 9 を飛ばした http.mjs と、`routesFor` を MCP だけ別に書いた http.mjs で 2・3 が落ちる。
-// 5. 口:Bearer 無し・形の外れ・失効・取り消し・期限・credential_floor・別の入口の grant は 401 + resource_metadata、
-//    cookie を読まない、GET は 405、metadata、initialize・ping・通知、framework の tool、`_idempotency_key`、audit の列、
-//    grant の発行・回転・取り消し。
+// 1. Generation: copies the article fixture, switches only `admin` to `HttpApi(..., credential: SessionMcp, pages: AllPages)`,
+//    and runs `yumemi_gen`. Verifies exit 4 without `framework/grant_resolve` or `grant_subjects`, exit 0 with both,
+//    and that the HTTP route table matches `Session`.
+// 2. Parity: drives all admin Services x subject kinds x Args over both HTTP and MCP using the generated registry, args, and
+//    mcp_tools; checks normalized `{class, code, body}` matches a fixed expectation table (only "nobody" differs: 403 vs 401).
+// 3. Tool sets: `tools/list` matches the generated admin routes and `mcp-tools.json`, excluding System Services.
+// 4. Mutations: confirms skipping authorization or using separate route discovery fails parity/set checks.
+// 5. Wire & grants: Bearer auth (missing, malformed, expired, revoked, floor, wrong entry -> 401 + resource_metadata),
+//    cookies ignored, GET 405, metadata, initialize/ping/notifications, framework tools, `_idempotency_key`, audit columns,
+//    and grant issue / refresh / reuse detection / revoke.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -24,13 +21,13 @@ const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const work = path.join(root, "build", "mcp-fx");
 const built = path.join(root, "build/dev/javascript/yumemi");
 const out = [];
-// 入口と runtime の log の行(`mcp.read`・`request.unavailable` ほか)は数えて捨てる。結果の行だけを出す
+// Capture and discard runtime logs (`mcp.read`, `request.unavailable`, etc.) so only check results print to stdout.
 const logged = [];
 console.log = (...args) => logged.push(args.map(String).join(" "));
 console.error = (...args) => logged.push(args.map(String).join(" "));
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
 
-// ── 1. 生成 ─────────────────────────────────────────────────────────────────
+// ── 1. Generation ───────────────────────────────────────────────────────────
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const runner = path.join(work, "gen-run.mjs");
@@ -56,7 +53,7 @@ function generate(app, tag) {
   return result;
 }
 const entrySource = fs.readFileSync(path.join(root, "test/fixtures_legacy/article/src/entry.gleam.txt"), "utf8");
-// admin の宣言だけを書き換える(public の宣言の字は変えない)
+// Rewrite only the admin entry declaration (leave public untouched).
 const mcpEntrySource = entrySource
   .replace("Authenticated, Http, ReadOnly,", "AllPages, Authenticated, Http, HttpApi, ReadOnly, SessionMcp,")
   .replace('  Http(\n    name: "admin",', '  HttpApi(\n    name: "admin",')
@@ -98,7 +95,7 @@ fs.writeFileSync(path.join(app, "db/queries/framework/grant_subjects.sql"), subj
 const mcpRun = generate(app, "mcp");
 check("generator: the fixture with admin = SessionMcp generates with exit 0", mcpRun.status === 0 && plainRun.status === 0, `${mcpRun.status} ${plainRun.status} ${(mcpRun.stdout + mcpRun.stderr).slice(-300)}`);
 const read = (dir, file) => fs.readFileSync(path.join(dir, file), "utf8");
-// 頭の行(入力の hash。entry.gleam の字が変わるので変わる)を除いた本文
+// File body excluding the first line (input hash header).
 const bodyOf = (dir, file) => read(dir, file).split("\n").slice(1).join("\n");
 const exists = (dir, file) => fs.existsSync(path.join(dir, file));
 check("generator: the HTTP route table (gen/entry/http.gleam) of SessionMcp is the same text as of Session (but the input hash)", bodyOf(app, "src/gen/entry/http.gleam") === bodyOf(plainApp, "src/gen/entry/http.gleam"));
@@ -115,7 +112,7 @@ check("generator: http_runtime passes mcpTools, runtime exports the grant functi
   && read(app, "src/gen/runtime.mjs").includes("grantHmac,resolveGrant,grantSubjects,issueGrant,refreshGrant,revokeGrant,")
   && read(app, "src/gen/shell.mjs").includes("appSystem({database,observe,issueSession,revokeParty,resolveSession,run,grantSubjects,issueGrant,refreshGrant,revokeGrant,mcpEntries})"));
 
-// 生成物の表を読む
+// Read generated tables.
 const toolsJson = JSON.parse(read(app, "src/gen/mcp-tools.json"));
 const mcpTools = await import(pathToFileURL(path.join(app, "src/gen/mcp_tools.mjs")).href);
 const argsTable = Function(`return ${/const args=(\{[\s\S]*?\n\});/.exec(read(app, "src/gen/http_runtime.mjs"))[1]}`)();
@@ -140,20 +137,22 @@ check("generated: outputSchema is the local Out record (object with its fields),
   def("article_create").outputSchema?.type === "object" && JSON.stringify(Object.keys(def("article_create").outputSchema.properties)) === '["slug","phase"]' && def("article_publish").outputSchema === undefined, def("article_create").outputSchema);
 check("generated: mcpEntries is admin -> [staff]", JSON.stringify(mcpTools.entries) === '{"admin":["staff"]}', mcpTools.entries);
 
-// ── 2. 一致 ─────────────────────────────────────────────────────────────────
-const prelude = await import(pathToFileURL(path.join(built, "gleam.mjs")).href);
+// ── 2. Parity ───────────────────────────────────────────────────────────────
+const { Result$isOk, Result$Ok$0, Result$Error$0, List$isEmpty, List$isNonEmpty } = await import(pathToFileURL(path.join(built, "gleam.mjs")).href);
+const { Option$isNone, Option$isSome, Option$Some$0 } = await import(pathToFileURL(path.join(root, "build/dev/javascript/gleam_stdlib/gleam/option.mjs")).href);
+const { Outcome$Fail, Outcome$Accepted, Outcome$Done } = await import(pathToFileURL(path.join(built, "yumemi/step.mjs")).href);
+const { named, listOf, arrayOf } = await import(pathToFileURL(path.join(built, "yumemi/server/codec.mjs")).href);
 const E = await import(pathToFileURL(path.join(built, "yumemi/entry.mjs")).href);
 const { runtime: makeRuntime } = await import(pathToFileURL(path.join(built, "yumemi/server/runtime.mjs")).href);
 
-class None_ {}
-class Some_ { constructor(value) { this[0] = value; } }
 const invalid = (field) => Object.assign(new Error("invalid_argument"), { status: 400, field });
 const c = {
   tag: (value) => value.constructor.name.replace(/_$/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase(),
   encode(value) {
     if (value == null || typeof value !== "object") return value;
-    if (value instanceof None_) return null;
-    if (value instanceof Some_) return c.encode(value[0]);
+    if (Option$isNone(value)) return null;
+    if (Option$isSome(value)) return c.encode(Option$Some$0(value));
+    if (List$isEmpty(value) || List$isNonEmpty(value)) return arrayOf(value).map(c.encode);
     if (Array.isArray(value)) return value.map(c.encode);
     if (!Object.keys(value).length) return c.tag(value);
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, c.encode(v)]));
@@ -165,8 +164,7 @@ const c = {
     return raw;
   },
   checked(result, field = "value") { if (!result.ok) throw invalid(field); return result.value; },
-  toList: (items) => items,
-  None: None_, Some: Some_,
+  toList: listOf,
   text: (value) => (value == null ? null : value),
   unwrap: (value) => value,
   er: { key: (raw) => raw },
@@ -183,20 +181,21 @@ class AnyPhase {}
 class Only { constructor(list) { this[0] = list; } }
 class Published {}
 class NoOwner {}
-// fixture の宣言(effect・allow の句)を Service の source から読む
+named({ At$isOnly: (v) => v instanceof Only, At$Only$0: (v) => v[0] });
+// Read effect and allow clauses from the fixture Service source.
 function moduleOf(service) {
   const text = read(app, `src/service/${service}.gleam`);
   const allow = [];
   if (/allow\.staff/.test(text)) allow.push({ who: new Staff(), at: new AnyPhase(), owner: new NoOwner() });
-  if (/who: allow\.Anyone,\s*at: allow\.Only\(\[article\.Published\]\)/.test(text)) allow.push({ who: new Anyone(), at: new Only([new Published()]), owner: new NoOwner() });
+  if (/who: allow\.Anyone,\s*at: allow\.Only\(\[article\.Published\]\)/.test(text)) allow.push({ who: new Anyone(), at: new Only(listOf([new Published()])), owner: new NoOwner() });
   const fields = argsTable[service].map(([key]) => key);
-  class Args { constructor(...values) { fields.forEach((key, i) => { this[key] = values[i]; }); } }
-  return { effect: /Effect = Write/.test(text) ? new Write() : new Read(), service: { allow }, Args, root: /Args\(slug: Slug\)/.test(text) };
+  const Args$Args = (...values) => Object.fromEntries(fields.map((key, i) => [key, values[i]]));
+  return { effect: /Effect = Write/.test(text) ? new Write() : new Read(), service: { allow }, Args$Args, root: /Args\(slug: Slug\)/.test(text) };
 }
 const modules = Object.fromEntries(adminServices.concat(["article_blob_save", "article_title"]).map((name) => [name, moduleOf(name)]));
 check("fixture: every admin Service has an allow clause and an effect read from its source", adminServices.every((name) => modules[name].service.allow.length > 0));
-// 生成の registry の行に fixture の Service の宣言を差す。System だけの Service を 1 本足す(検査 2 の候補から外れる形)
-const sweep = { effect: new Write(), service: { allow: [{ who: new System(), at: new AnyPhase(), owner: new NoOwner() }] }, Args: class { constructor() {} }, root: false };
+// Overlay fixture Service declarations onto generated registry rows and add one System-only Service (must be excluded).
+const sweep = { effect: new Write(), service: { allow: [{ who: new System(), at: new AnyPhase(), owner: new NoOwner() }] }, Args$Args: () => ({}), root: false };
 const registry = registryRows.map((row) => ({ ...row, module: modules[row.target ?? row.name] ?? modules[row.module], fields: argsTable[row.target ?? row.name]?.map(([k]) => k) ?? [] }))
   .concat([{ name: "article_sweep", module: sweep, method: "POST", path: "/api/admin/articles/sweep", fields: [] }]);
 check("fixture: the generated registry rows are read (13 rows)", registryRows.length === 13, registryRows.length);
@@ -205,16 +204,11 @@ const attached = [
   { name: "blob_copy", method: "POST", path: "/api/blobs", who: "party" },
 ];
 
-class Fail { constructor(error) { this[0] = error; } }
-class Accepted {}
-class Done { constructor(value) { this[0] = value; } }
 class AlreadyPublished {}
 class NotPublished {}
 class SlugTaken {}
-class Ok { constructor(value) { this[0] = value; } }
-class Err { constructor(value) { this[0] = value; } }
 const articles = new Map([["draft-one", "draft"], ["pub-one", "published"]]);
-// root の行(slug)と句の相の絞り(runtime の root の 1 文が持つもの)、Logic の分かれ
+// Root rows (by slug), clause phase filtering, and stubbed Service logic.
 const seen = [];
 async function invoke(s) {
   const name = s.record.name;
@@ -226,13 +220,13 @@ async function invoke(s) {
     if (!phase || !s.clauses.some((clause) => clause.phases === null || clause.phases.includes(phase))) throw Object.assign(new Error("not_found"), { status: 404 });
   }
   switch (name) {
-    case "article_create": return articles.has(slug) ? new Fail(new SlugTaken()) : new Done({ slug, phase: "draft" });
-    case "article_publish": return phase === "draft" ? new Done({ slug, phase: "published" }) : new Fail(new AlreadyPublished());
-    case "article_retract": return phase === "published" ? new Accepted() : new Fail(new NotPublished());
-    case "article_read": return new Done({ slug, phase, title: "T" });
-    case "article_list": return new Done({ page: { items: [...articles.keys()], limit: s.args.limit }, counts: [] });
-    case "widget_list": return new Done([{ slug: "pub-one" }]);
-    case "article_sweep": return new Done({ swept: 0 });
+    case "article_create": return articles.has(slug) ? Outcome$Fail(new SlugTaken()) : Outcome$Done({ slug, phase: "draft" });
+    case "article_publish": return phase === "draft" ? Outcome$Done({ slug, phase: "published" }) : Outcome$Fail(new AlreadyPublished());
+    case "article_retract": return phase === "published" ? Outcome$Accepted() : Outcome$Fail(new NotPublished());
+    case "article_read": return Outcome$Done({ slug, phase, title: "T" });
+    case "article_list": return Outcome$Done({ page: { items: [...articles.keys()], limit: s.args.limit }, counts: [] });
+    case "widget_list": return Outcome$Done([{ slug: "pub-one" }]);
+    case "article_sweep": return Outcome$Done({ swept: 0 });
   }
   throw new Error("unexpected service " + name);
 }
@@ -240,7 +234,7 @@ async function invoke(s) {
 const HMAC = "test-secret-hmac-0123456789abcdef0123456789";
 const env = { PUBLIC_HOST: "public.test", ADMIN_HOST: "admin.test", COOKIE_DOMAIN: "test", SECRET_HMAC: { get: async () => HMAC } };
 const at = "2026-11-01T12:00:00.000Z";
-// 主体の射影(session の 1 文と grant の 1 文が同じものを返す)
+// Principal projections (shared shape between session and grant queries).
 const principals = {
   party: { party: "p-party", subject_kind: null, subject_id: null, suspended: false, consents: [] },
   staff: { party: "p-staff", subject_kind: "staff", subject_id: "s-1", suspended: false, consents: [] },
@@ -262,11 +256,11 @@ const db = {
     switch (key) {
       case "framework/session_resolve_staff": return sessions.has(params[0]) ? [sessions.get(params[0])] : [];
       case "framework/grant_resolve": {
-        // ★ の 1 文の写し。わざと条件を掛けない ── 機関が行の欄で確かめ直すのを見る
+        // Deliberately unfiltered stub to verify the runtime re-checks every column.
         const row = [...grants.values()].find((g) => g.access_hash === params[0]);
         return row ? [{ subject_party: row.party, ...row, grant_id: row.id, credential_floor: floors.get(row.party) ?? 0 }] : [];
       }
-      // ★ の 1 文の写し。わざと party で絞らない ── 機関が行の party で落とすのを見る
+      // Deliberately unfiltered by party to verify the runtime checks row party ownership.
       case "framework/grant_subjects": return subjectRows;
       case "framework/grant_issue": {
         if ((floors.get(params[1]) ?? 0) > params[6]) return [];
@@ -300,12 +294,12 @@ const db = {
 };
 const principalOf = (kind, party) => Object.values(principals).find((p) => p.subject_kind === kind && p.party === party) ?? { party, subject_kind: kind, suspended: false, consents: [] };
 const real = makeRuntime({ SQL: { "framework/grant_resolve": "-", "framework/grant_subjects": "-", "framework/grant_issue": "-", "framework/grant_refresh": "-", "framework/grant_refresh_reuse": "-", "framework/grant_revoke": "-", "framework/session_resolve_staff": "-", "framework/audit": "-", "framework/audit_entry": "-", k: "-" }, c });
-const rt = { ...real, invoke, step: { Fail, Accepted } };
+const rt = { ...real, invoke };
 const entries = [
-  E.with_services(E.with_subjects(E.with_admit(E.http("public", prelude.toList(["PublicHost"]), "/api"), new E.Anonymous()), new E.AnySubject()), new E.All()),
-  E.with_services(E.with_subjects(E.with_admit(E.http_api("admin", prelude.toList(["AdminHost"]), "/api/admin", new E.SessionMcp()), new E.Authenticated()), new E.Subjects(prelude.toList([new Staff()]))), new E.All()),
+  E.with_services(E.with_subjects(E.with_admit(E.http("public", listOf(["PublicHost"]), "/api"), E.Admit$Anonymous()), E.Subjects$AnySubject()), E.Services$All()),
+  E.with_services(E.with_subjects(E.with_admit(E.http_api("admin", listOf(["AdminHost"]), "/api/admin", E.Credential$SessionMcp()), E.Admit$Authenticated()), E.Subjects$Subjects(listOf([new Staff()]))), E.Services$All()),
 ];
-// grant の行は test が直に入れる(主体ごと、入口 admin)
+// Seed grant rows directly (per subject kind, for entry `admin`).
 const tokens = {};
 async function putGrant(kind, extra = {}) {
   const token = "yma_" + Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
@@ -318,18 +312,18 @@ for (const kind of Object.keys(principals)) tokens[kind] = await putGrant(kind);
 
 async function loadHttp(file) {
   const { http } = await import(pathToFileURL(file).href + "?" + Math.random());
-  return http({ Ok, Error: Err, registry, attached, c, runtime: rt, hosts: { public: "PUBLIC_HOST", admin: "ADMIN_HOST" }, args: argsTable, modules: {}, phaseGates: {}, accepted: acceptedTable,
+  return http({ registry, attached, c, runtime: rt, hosts: { public: "PUBLIC_HOST", admin: "ADMIN_HOST" }, args: argsTable, modules: {}, phaseGates: {}, accepted: acceptedTable,
     ports: {}, hooks: { raw_body: (_s, type) => type === "image/png" }, subjects: ["staff", "muse"], roles: { fixture_session: ["read_session"] }, browserCookie: null, pageviews: {}, subjectFree: [], apiKeyPattern: "[0-9a-f]{64}", mcpTools: mcpTools.tools });
 }
-// 生成の `gen/entry/http.gleam` の dispatch と同じ段の並び
+// Same stage sequence as generated `gen/entry/http.gleam` dispatch.
 async function dispatch(h, request) {
-  let state = await h.host({ request, env, db, at, execution: { waitUntil() {} } }, prelude.toList(entries));
+  let state = await h.host({ request, env, db, at, execution: { waitUntil() {} } }, listOf(entries));
   for (const stage of [h.route, h.origin, h.browser, h.admit, h.resolve, h.subject, h.decode, h.judge]) {
-    if (state instanceof Err) return state[0];
-    state = await stage(state[0]);
+    if (!Result$isOk(state)) return Result$Error$0(state);
+    state = await stage(Result$Ok$0(state));
   }
-  if (state instanceof Err) return state[0];
-  return h.execute(state[0]);
+  if (!Result$isOk(state)) return Result$Error$0(state);
+  return h.execute(Result$Ok$0(state));
 }
 const routeOf = (service) => routeRows.find((r) => r.face === "admin" && r.service === service);
 function httpRequest(service, args, kind) {
@@ -370,13 +364,13 @@ async function normalMcp(h, service, args, kind) {
   if (response.status !== 200) return { class: "refused", status: response.status, code: body?.code ?? null, body };
   const result = body.result;
   const status = result._meta?.["yumemi/status"];
-  // body は content の JSON(HTTP の body と同じ値)。structuredContent は object ならそれ自身、でなければ {value} に包む
+  // `content[0].text` holds the JSON body; `structuredContent` is the object directly or wrapped as `{value}`.
   const body2 = JSON.parse(result.content[0].text);
   const wrapped = body2 && typeof body2 === "object" && !Array.isArray(body2) ? body2 : { value: body2 };
   if (JSON.stringify(wrapped) !== JSON.stringify(result.structuredContent)) return { class: "broken", status, code: null, body: result };
   return { class: result.isError ? "refused" : classOf(status), status, code: result.structuredContent?.code ?? null, body: body2 };
 }
-// Args の組:正しい・Spec に外れる・root の無い鍵(Service ごと)
+// Arg combinations per Service: valid, invalid spec, and missing root key.
 const argCases = {
   article_create: { ok: { slug: "new-one", title: "T", body: "B", category: "c1", tags: ["t1"] }, spec: { slug: "BAD SLUG", title: "T", body: "B", category: "c1", tags: [] }, taken: { slug: "pub-one", title: "T", body: "B", category: "c1", tags: [] } },
   article_list: { ok: { limit: 10 }, spec: { limit: "ten" }, cursor: { limit: 10, cursor: "abc=" } },
@@ -386,11 +380,11 @@ const argCases = {
   widget_list: { ok: {}, widget: { widget: "w", slug: "pub-one" } },
 };
 const kinds = ["none", "party", "staff", "suspended", "muse"];
-// 表の期待(HTTP からは作らない)。主体と Args から class・code を決める
+// Independent expectation table (not derived from HTTP responses).
 function expected(service, caseName, kind) {
-  if (kind === "none") return null; // 「誰でもない」は媒体の差の 1 行(下で別に縛る)
+  if (kind === "none") return null; // "nobody" differs by transport (asserted separately below).
   const write = ["article_create", "article_publish", "article_retract"].includes(service);
-  if (kind === "muse") return ["refused", "forbidden"]; // 検査 7:入口の subject の集合の外
+  if (kind === "muse") return ["refused", "forbidden"]; // Outside the entry's subject set.
   if (caseName === "spec") return ["refused", "invalid_argument"];
   const staff = kind === "staff" || kind === "suspended";
   const anyoneRead = ["article_list", "article_read", "widget_list"].includes(service);
@@ -421,12 +415,12 @@ async function parity(h) {
   });
   return { rows, bad };
 }
-// 集合:tools/list(絞りの前 = 名で呼べる集合)と生成の route の表の admin の Service
+// Tool sets: `tools/list` vs callable tools matching generated admin routes.
 async function toolSets(h) {
   const listed = (await rpc(h, "tools/list", {}, { token: tokens.staff })).body.result.tools.map((t) => t.name).filter((n) => !["upload_file", "current_subject"].includes(n)).sort();
   const callable = [];
   for (const name of [...new Set(registry.map((r) => r.target ?? r.name))]) {
-    // {} は root を引く前に Args で落ちる(読みの widget_list は通る)ので、not_found は「その名の tool が無い」だけ
+    // `{}` fails Args validation before root lookup (except read-only `widget_list`), so `not_found` means the tool does not exist.
     const { body } = await rpc(h, "tools/call", { name, arguments: {} }, { token: tokens.staff });
     if (body.result.structuredContent?.code !== "not_found") callable.push(name);
   }
@@ -447,7 +441,7 @@ check("set: the System Service is HTTP 404 too", sweepHttp.status === 404, sweep
 const partyList = (await rpc(h, "tools/list", {}, { token: tokens.party })).body.result.tools.map((t) => t.name).sort();
 check("set: tools/list is decided by the entry's subject set, not by who calls", JSON.stringify(partyList.filter((n) => adminServices.includes(n))) === JSON.stringify(adminServices), partyList);
 
-// ── 4. 壊して落ちる ─────────────────────────────────────────────────────────
+// ── 4. Mutations ────────────────────────────────────────────────────────────
 const source = fs.readFileSync(path.join(built, "yumemi/server/http.mjs"), "utf8");
 async function mutant(tag, from, to) {
   if (!source.includes(from)) return null;
@@ -458,7 +452,7 @@ async function mutant(tag, from, to) {
 const noJudge = await mutant("judge", "for(const stage of [subject,decode,judge])", "for(const stage of [subject,decode])");
 const noJudgeResult = noJudge ? await parity(noJudge) : null;
 check("mutation: an MCP endpoint that skips check 9 fails the parity", noJudgeResult !== null && noJudgeResult.bad.length > 0, noJudgeResult?.bad.length);
-// 共有の検査 9 を壊すと HTTP も MCP も同じに通る ── 期待は HTTP から作っていないので表で落ちる
+// Breaking shared authorization passes on both HTTP and MCP, so the independent expectation table catches it.
 const openJudge = await mutant("shared", "if(!matched.length) fail('forbidden',403);", "");
 const openJudgeResult = openJudge ? await parity(openJudge) : null;
 check("mutation: a shared check 9 that lets everyone through fails against the table (expectations are not taken from HTTP)", openJudgeResult !== null && openJudgeResult.bad.length > 0, openJudgeResult?.bad.length);
@@ -468,7 +462,7 @@ const ownParity = ownRoutes ? await parity(ownRoutes) : null;
 check("mutation: an MCP endpoint with its own route candidates (not routesFor) fails the set check",
   ownSets !== null && (JSON.stringify(ownSets.listed) !== JSON.stringify(adminServices) || JSON.stringify(ownSets.callable) !== JSON.stringify(adminServices)), { ownSets, parity: ownParity?.bad.length });
 
-// ── 5. 口 ───────────────────────────────────────────────────────────────────
+// ── 5. Wire protocol ────────────────────────────────────────────────────────
 const challenge = (response) => response.status === 401 && response.headers.get("www-authenticate") === 'Bearer resource_metadata="https://admin.test/api/admin/_yumemi/mcp/metadata"';
 check("wire: no Bearer is 401 with WWW-Authenticate resource_metadata", challenge((await rpc(h, "tools/list", {})).response));
 check("wire: a session cookie is not read (cookie without Bearer is 401)", challenge((await rpc(h, "tools/list", {}, { cookie: "session=sess-staff" })).response));
@@ -507,18 +501,18 @@ check("wire: _idempotency_key is taken out of the Args and goes the header's way
 const textContent = (await rpc(h, "tools/call", { name: "article_read", arguments: { slug: "pub-one" } }, { token: tokens.staff })).body.result;
 check("wire: content carries the same JSON as text", JSON.parse(textContent.content[0].text).slug === "pub-one" && textContent.structuredContent.slug === "pub-one");
 
-// framework の tool(prefix `/api` の MCP の入口で、付属の `/api/session` と `/api/blobs` を写す)
-const frameworkEntries = [E.with_services(E.with_subjects(E.with_admit(E.http_api("admin", prelude.toList(["AdminHost"]), "/api", new E.SessionMcp()), new E.Authenticated()), new E.Subjects(prelude.toList([new Staff()]))), new E.All())];
+// Framework tools (attached `/api/session` and `/api/blobs` on an MCP entry with prefix `/api`).
+const frameworkEntries = [E.with_services(E.with_subjects(E.with_admit(E.http_api("admin", listOf(["AdminHost"]), "/api", E.Credential$SessionMcp()), E.Admit$Authenticated()), E.Subjects$Subjects(listOf([new Staff()]))), E.Services$All())];
 let uploaded = null;
 const { http: httpFactory } = await import(pathToFileURL(path.join(built, "yumemi/server/http.mjs")).href);
-const hf = httpFactory({ Ok, Error: Err, registry: [], attached: [{ name: "session_read", method: "GET", path: "/api/session", who: "anyone" }, { name: "blob_put", method: "POST", path: "/api/blobs", who: "party" }], c, runtime: rt,
+const hf = httpFactory({ registry: [], attached: [{ name: "session_read", method: "GET", path: "/api/session", who: "anyone" }, { name: "blob_put", method: "POST", path: "/api/blobs", who: "party" }], c, runtime: rt,
   hosts: { admin: "ADMIN_HOST" }, args: {}, modules: {}, phaseGates: {}, accepted: {}, hooks: { raw_body: (_s, type) => type === "image/png" }, subjects: ["staff"], roles: { session_read: ["read_session"] }, browserCookie: null, pageviews: {}, subjectFree: [], apiKeyPattern: "[0-9a-f]{64}",
   ports: { blob_put: async (s, x) => { uploaded = { bytes: new Uint8Array(s.blobRaw), type: s.blobContentType, party: s.resolved.party }; return x.response(s, { key: "post/k.png" }); } } });
 async function frameworkRpc(method, params) {
   const request = new Request("https://admin.test/api/_yumemi/mcp", { method: "POST", headers: { authorization: "Bearer " + tokens.staff, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-  let state = await hf.host({ request, env, db, at }, prelude.toList(frameworkEntries));
-  state = await hf.route(state[0]);
-  return (await state[0].json()).result;
+  let state = await hf.host({ request, env, db, at }, listOf(frameworkEntries));
+  state = await hf.route(Result$Ok$0(state));
+  return (await Result$Error$0(state).json()).result;
 }
 const frameworkList = (await frameworkRpc("tools/list", {})).tools.map((t) => t.name).sort();
 check("framework tools: upload_file and current_subject are listed when their attached routes are candidates", JSON.stringify(frameworkList) === '["current_subject","upload_file"]', frameworkList);
@@ -530,7 +524,7 @@ const upBad = await frameworkRpc("tools/call", { name: "upload_file", arguments:
 const upType = await frameworkRpc("tools/call", { name: "upload_file", arguments: { content: "AQID", content_type: "text/html" } });
 check("framework tools: bad base64 and a refused content type are invalid_argument", upBad.structuredContent.field === "content" && upType.structuredContent.field === "content_type", { upBad, upType });
 
-// audit の列(runtime の finish)
+// Audit columns (runtime `finish`).
 audits.length = 0;
 const context = rt.makeContext({ record: { name: "article_publish" }, db, at, seed: "seed-1", resolved: { party: "p-staff" }, entry: { name: "admin" }, medium: "mcp", client: "client-1", env });
 context.pending.push({ key: "k", sql: "-", params: [] });
@@ -548,7 +542,7 @@ await dispatch(h, httpRequest("article_publish", { slug: "draft-one" }, "staff")
 await rpc(h, "tools/call", { name: "article_publish", arguments: { slug: "draft-one" } }, { token: tokens.staff });
 check("audit: the state the runtime gets names the medium (HTTP session / MCP mcp + client)", JSON.stringify(seen) === JSON.stringify([{ service: "article_publish", medium: "session", entry: "admin", client: null }, { service: "article_publish", medium: "mcp", entry: "admin", client: "client-1" }]), seen);
 
-// grant の発行・回転・取り消し(runtime の口、AppSystem が呼ぶ)
+// Grant issue / refresh / revoke (runtime API called by AppSystem).
 const issued = await real.issueGrant(db, env, { party: "p-staff", entry: "admin", subject_kind: "staff", subject_id: "s-1", client: "client-9", credential_version: 1, expires_at: "2026-12-01T12:00:00.000Z" }, at);
 check("grant: issue answers access / refresh tokens and an access expiry of 1 hour", /^yma_[A-Za-z0-9_-]{43}$/.test(issued.access_token) && /^ymr_[A-Za-z0-9_-]{43}$/.test(issued.refresh_token) && issued.access_expires_at === "2026-11-01T13:00:00.000Z", issued);
 const row = grants.get(issued.grant);
@@ -558,7 +552,7 @@ const rotated = await real.refreshGrant(db, env, issued.refresh_token, "2026-12-
 check("grant: refresh rotates both tokens and extends the grant", rotated && rotated.grant === issued.grant && rotated.access_token !== issued.access_token && grants.get(issued.grant).expires_at === "2026-12-15T12:00:00.000Z", rotated);
 check("grant: the old access token no longer opens the endpoint", challenge((await rpc(h, "tools/list", {}, { token: issued.access_token })).response));
 check("grant: revoke by the refresh token answers the grant id, then the access token is 401", (await real.revokeGrant(db, env, rotated.refresh_token, at)) === issued.grant && challenge((await rpc(h, "tools/list", {}, { token: rotated.access_token })).response));
-// 再利用の検知(柏木 ゲート 2 P1-4):回した refresh がもう一度来たら grant ごと取り消す。知らない refresh は何も取り消さない
+// Reuse detection: presenting a rotated refresh token revokes the entire grant; unknown tokens revoke nothing.
 const stolen = await real.issueGrant(db, env, { party: "p-staff", entry: "admin", subject_kind: "staff", subject_id: "s-1", client: "client-8", credential_version: 1, expires_at: "2026-12-01T12:00:00.000Z" }, at);
 const legit = await real.refreshGrant(db, env, stolen.refresh_token, "2026-12-15T12:00:00.000Z", at);
 check("grant: an unknown refresh token answers null and revokes nothing", (await real.refreshGrant(db, env, "ymr_" + "A".repeat(43), "2026-12-15T12:00:00.000Z", at)) === null && grants.get(stolen.grant).revoked_at === null && (await rpc(h, "tools/list", {}, { token: legit.access_token })).response.status === 200);
@@ -568,7 +562,7 @@ check("grant: a spent refresh token presented again answers null and revokes the
   && (await real.refreshGrant(db, env, legit.refresh_token, "2026-12-15T12:00:00.000Z", at)) === null, { replayed, row: grants.get(stolen.grant) });
 floors.set("p-low", 3);
 check("grant: issue below credential_floor answers null", (await real.issueGrant(db, env, { party: "p-low", entry: "admin", subject_kind: "staff", subject_id: "7", client: "c", credential_version: 2, expires_at: "2026-12-01T12:00:00.000Z" }, at)) === null);
-// 主体の照合(柏木 ゲート 2 P1-2):★ grant_subjects の行の party がこの party で、kind・id が合う主体だけを発行する
+// Subject check: only issue grants for rows from `grant_subjects` matching party, kind, and id.
 const throws = async (call) => { try { await call(); return false; } catch { return true; } };
 check("grant: issue refuses a subject of another party, of another kind, and a row without the party column (throws, nothing issued)",
   await throws(() => real.issueGrant(db, env, { party: "p-staff", entry: "admin", subject_kind: "staff", subject_id: "s-2", client: "c", credential_version: 1, expires_at: "2026-12-01T12:00:00.000Z" }, at))
@@ -576,8 +570,8 @@ check("grant: issue refuses a subject of another party, of another kind, and a r
   && await throws(() => real.issueGrant(db, env, { party: "p-staff", entry: "admin", subject_kind: "staff", subject_id: "s-x", client: "c", credential_version: 1, expires_at: "2026-12-01T12:00:00.000Z" }, at))
   && ![...grants.values()].some((g) => g.subject_id === "s-2" && g.party === "p-staff" || g.subject_id === "s-x"));
 
-// AppSystem の grant の RPC(IdP が service binding で呼ぶ口)。入口と kind を mcpEntries で照らす
-// RPC は今の時刻で発行する(期限は今から)
+// AppSystem grant RPCs (called by IdP via service binding), validated against `mcpEntries`.
+// RPCs issue with the current timestamp.
 const later = new Date(Date.now() + 30 * 86400e3).toISOString();
 const later2 = new Date(Date.now() + 40 * 86400e3).toISOString();
 const { registerHooks } = await import("node:module");

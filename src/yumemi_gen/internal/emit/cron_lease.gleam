@@ -1,13 +1,14 @@
-//// 起床の鍵(0.16.0、yumemi-016-c5)── framework が持つ表 `framework.cron_lease` の DDL と SQL。`server.targets` に `Lambda` を
-//// 宣言した app にだけ出す(宣言しない app の生成物は 1 字も変わらない)。設計の正典は tech `_drafts/yumemi-lambda/design.v0.md`
-//// の「契約の働き 4」。
+//// Cron execution leases — DDL and SQL for `framework.cron_lease`.
+//// Emitted only when `server.targets` includes `Lambda` (output for apps without it is completely unchanged).
 ////
-//// - `db/framework/cron_lease.sql` ── 表と索引の DDL。生成器が ▲ として吐き、app の DB に当てるのは DDL の便(鷹野専管)
-//// - SQL の既定 `framework/cron_lease_{take,sweep}` ── `sql.mjs` に足す(app に ★ があれば勝つ)
+//// - `db/framework/cron_lease.sql` — table and index DDL. Emitted by the generator and applied to the
+////   app database separately by the migration step.
+//// - Default SQL `framework/cron_lease_{take,sweep}` — added to `sql.mjs` (overridable by app-provided SQL).
 ////
-//// Workers と Lambda の cron は同じ式で両方とも起きる。生成の scheduled は起床の頭で (式, 予定の時刻) の 1 行を入れ
-//// (`yumemi/server/cron.mjs` の `takeLease`)、入れられた指し先だけが仕事を走らせる。古い行は冪等キーの掃除と同じ起床で
-//// 消す(`sweepLeases`、予定の時刻の 7 日より前)。
+//// Workers and Lambda share the same cron schedule expressions and both fire on schedule. The
+//// generated `scheduled` handler inserts `(expression, scheduled_time)` at startup via
+//// `yumemi/server/cron.mjs`'s `takeLease`, and only the winner executes the job. Rows older than
+//// 7 days before their scheduled time are purged alongside idempotency keys by `sweepLeases`.
 
 import yumemi/schema
 import yumemi_gen/internal/digest
@@ -37,7 +38,7 @@ pub fn queries() -> List(#(String, String)) {
   ]
 }
 
-/// header の hash は DDL の本文から(app の入力に依らない、framework の版で変わる)。
+/// Header hash is computed from the DDL body (independent of app inputs; changes with framework version).
 pub fn ddl() -> String {
   let body = ddl_body()
   "-- GENERATED from yumemi framework.cron_lease [sha256:"

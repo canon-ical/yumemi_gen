@@ -1,4 +1,4 @@
-//// 0.11.3(yumemi-fix-0113)── commit の後に続きを持つ Service の live は 202 Accepted を成功として読む(H4)。
+//// Tests that Services with post-commit continuations treat `202 Accepted` as success in generated live modules.
 
 import glance
 import gleam/list
@@ -35,8 +35,8 @@ fn publish_source() -> String {
   text
 }
 
-/// fixture の `article_publish` を、commit の後に続きを持つ形にする(runtime の commit は outbox を書いて
-/// `False` を返すので、HTTP は 202 Accepted で終わる)。
+/// Modifies fixture `article_publish` to have a post-commit continuation (runtime `commit` writes outbox
+/// and returns `False`, so HTTP completes with `202 Accepted`).
 fn committing_source() -> String {
   publish_source()
   |> string.replace(
@@ -45,13 +45,13 @@ fn committing_source() -> String {
   )
 }
 
-/// like_button(`article_publish` を呼ぶ)を、送った後に頁を読み直す形にする。
+/// Modifies `like_button` (which calls `article_publish`) to reload the page after submission.
 fn reloading_component() -> String {
   let assert Ok(text) =
     simplifile.read(
       "gen/fixtures/article/public/src/components/like_button.gleam",
     )
-  // 0.12 段 C:書きの送りの成功の後は頁の読み直し(After の組)
+  // Reload the page after a successful write submission (`After` tuple).
   string.replace(
     text,
     "live.After(ok: live.Stay, error: live.Stay)",
@@ -88,9 +88,9 @@ fn live_text(publish: String) -> String {
     list.find(files, fn(file) {
       file.path == "public/src/gen/live/article_publish.gleam"
     })
-  // 生成物は gleam の構文として読める
+  // Generated output parses as valid Gleam syntax.
   let assert Ok(_) = glance.module(file.text)
-  // 0.12 段 C:202 の扱いは runtime の表(client.mjs)に移ったので、live と表を並べて返す
+  // 202 handling lives in the runtime table (`client.mjs`), so return both live module and table.
   let assert Ok(client) =
     list.find(files, fn(file) {
       file.path == "public/priv/static/_yumemi/client.mjs"
@@ -98,7 +98,7 @@ fn live_text(publish: String) -> String {
   file.text <> "\n----\n" <> client.text
 }
 
-/// 宣言から決める:`step.commit(` を持つ Service は 202 を返す、持たない Service は返さない。
+/// Determined from the declaration: Services containing `step.commit(` return 202; others do not.
 pub fn accepts_follows_commit_test() {
   let assert Ok(units) = source.load("gen/fixtures/article")
   let assert Ok(app) = reader.read(units)
@@ -112,16 +112,16 @@ pub fn accepts_follows_commit_test() {
   let assert Ok(publish) =
     list.find(app.services, fn(service) { service.module == "article_publish" })
   accepted.accepts(app, units, publish) |> should.be_true
-  // 他の Service は変わらない
+  // Other Services are unchanged.
   app.services
   |> list.filter(fn(service) { accepted.accepts(app, units, service) })
   |> list.map(fn(service) { service.module })
   |> should.equal(["article_publish"])
 }
 
-/// H4:commit の後に続きを持つ Service は 202 と 1 欄の本文(`{<root>: id}`)を成功として読み、after_send の
-/// 読み直しへ進む。0.12 段 C:読み方は runtime(ok の応答を Out として out と GoTo の穴に使う)で、表が
-/// `"accepted": true` を持ち、GoTo の穴の検査(第 15 条)を外す。期待を live の Reply 型から表の行に替えた。
+/// Services with post-commit continuations treat 202 with a single-field body (`{<root>: id}`) as success
+/// and proceed to `after_send` reload. The runtime table sets `"accepted": true` and skips the `GoTo`
+/// parameter completeness check for accepted responses.
 pub fn live_reads_accepted_as_success_test() {
   let text = live_text(committing_source())
   string.contains(text, "pub type Reply") |> should.be_false
@@ -137,8 +137,8 @@ pub fn live_reads_accepted_as_success_test() {
   |> should.be_true
 }
 
-/// 202 を返さない Service の live は 0.11.2 と同じ(Out を持ち、Out の decoder だけ)。
-/// 0.12 段 C:表の `"accepted": false`(期待を替えた)。
+/// Services that do not return 202 keep only `Out` and its decoder,
+/// with `"accepted": false` in the runtime table.
 pub fn live_without_commit_keeps_out_test() {
   let text = live_text(publish_source())
   string.contains(text, "Reply") |> should.be_false

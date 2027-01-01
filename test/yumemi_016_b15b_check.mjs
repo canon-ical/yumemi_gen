@@ -1,29 +1,26 @@
-// yumemi-016-b15b(0.16.0 B15b)── 入口の検査を子の node で回す。`yumemi_016_b15b_test_ffi.mjs` が
-// `node test/yumemi_016_b15b_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。
-// `idempotent`:`idempotencyOff` に名の在る Service は冪等の記録を引かず書かない(宣言の無い Service は今までどおり)。
-// `target`:env を渡さず Target だけを渡しても入口が引ける(host・COOKIE_DOMAIN・ISOLATE_MARKER・MCP の metadata・MCP の Bearer)。
-// `keys`:browser の鍵は 32 字より短ければ無いのと同じ(署名は投げ、確かめは印なし)。
-// `origins`:`Origins` を宣言した入口の書きは env の origin の並びだけを通す(socket の口の Origin も)。
-// `pageview`:数える受け口は path に `?`・`#` を持つ event を数えない。
-// `log`:`unnamed_type` の失敗は log に message を出す。
-// `live`:画面の GET の送りが JSON の欄(record・List(record))を JSON の 1 欄に載せ、空の List は `[]` を送る。
+// Tests HTTP entry checks in a child Node process. Invoked by `yumemi_016_b15b_test_ffi.mjs` as
+// `node test/yumemi_016_b15b_check.mjs <which>`, printing one ok / NG line per check.
+// `idempotent`: Services listed in `idempotencyOff` neither read nor write idempotency records.
+// `target`: entry helpers work when passed only a Target (no raw env) for hosts, COOKIE_DOMAIN, ISOLATE_MARKER, MCP metadata, and MCP Bearer auth.
+// `keys`: browser signing keys shorter than 32 characters are treated as missing (signing throws, verification returns null).
+// `origins`: entries declaring `Origins` allow writes only from the configured origins list (including WebSocket upgrades).
+// `pageview`: the pageview receiver ignores events whose path contains `?` or `#`.
+// `log`: `unnamed_type` failures include the error message in the log.
+// `live`: GET requests encode record / List(record) fields as a single JSON query parameter and send `[]` for empty lists.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { target, isTarget } = await import("../build/dev/javascript/yumemi/yumemi/server/target.mjs");
 
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
-class Fail { constructor(value) { this[0] = value; } }
-class Accepted {}
-class Args { constructor(...fields) { this.fields = fields; } }
+const Args$Args = (...fields) => ({ fields });
 const c = {
-  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), None: class {}, Some: class {}, toList: (items) => items,
+  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), toList: (items) => items,
   checked: (value) => value, scalar: {}, parse: (_scalar, value) => value, encode: (value) => value ?? null,
 };
 const longKey = "k".repeat(32);
-// vars と秘密を持つ Target(env は渡さない)
+// Target holding vars and secrets (no raw env passed).
 const targetWith = (vars = {}, secrets = {}) => target({
   after: null,
   secret: async (name) => secrets[name] ?? null,
@@ -32,12 +29,11 @@ const targetWith = (vars = {}, secrets = {}) => target({
 }, undefined);
 const write = { tag: "write" };
 const allow = [{ who: { tag: "anyone" }, at: { tag: "any_phase" }, owner: { tag: "no_owner" } }];
-const record = (name, effect = write) => ({ name, method: "POST", path: "/api/" + name, module: { Args, effect, service: { allow } } });
+const record = (name, effect = write) => ({ name, method: "POST", path: "/api/" + name, module: { Args$Args, effect, service: { allow } } });
 const entry = (name, extra = {}) => ({ name, prefix: "", hosts: ["H"], admit: { tag: "anonymous" }, subject: { tag: "any_subject" }, services: { tag: "all" }, ...extra });
 
 function build(extra = {}, calls = []) {
   const runtime = {
-    step: { Fail, Accepted },
     run: async (_db, key) => { calls.push(key); return []; },
     invoke: async () => { calls.push("invoke"); return [{ done: true }]; },
     grantHmac: async (t) => { calls.push(["grantHmac", t]); return "digest"; },
@@ -45,20 +41,20 @@ function build(extra = {}, calls = []) {
     resolveSession: async () => null,
   };
   return http({
-    c, registry: [], attached: [], Ok, Error: Er, hosts: { api: "API_HOST", admin: "ADMIN_HOST" }, runtime, roles: {}, ports: {},
+    c, registry: [], attached: [], hosts: { api: "API_HOST", admin: "ADMIN_HOST" }, runtime, roles: {}, ports: {},
     accepted: {}, args: {}, modules: {}, phaseGates: {}, ...extra,
   });
 }
 const stateOf = (request, t, more = {}) => ({ request, url: new URL(request.url), target: t, trace: [], setCookies: [], pathArgs: {}, ...more });
 
 async function idempotent() {
-  // 鍵の不足の log(`idempotency.key_missing`)は本便の見る所でないので黙らせる
+  // Silence unrelated `idempotency.key_missing` logs in this test.
   console.error = () => {};
   const run = async (off, headers, secrets = { IDEMPOTENCY_HASH_KEY: longKey }) => {
     const calls = [];
     const h = build(off ? { idempotencyOff: ["key_issue"] } : {}, calls);
     const request = new Request("https://api.test/api/key_issue", { method: "POST", headers });
-    const s = stateOf(request, targetWith({}, secrets), { record: record("key_issue"), rawArgs: {}, args: new Args() });
+    const s = stateOf(request, targetWith({}, secrets), { record: record("key_issue"), rawArgs: {}, args: Args$Args() });
     const response = await h.execute(s);
     return { status: response.status, calls, idempotency: s.idempotency };
   };
@@ -81,30 +77,30 @@ async function targetOnly() {
   const t = targetWith({ API_HOST: "api.test", ADMIN_HOST: "admin.test", COOKIE_DOMAIN: "example.test", ISOLATE_MARKER: "1", MCP_AUTHORIZATION_SERVER: "https://idp.test" });
   const entries = [entry("api"), entry("admin")];
   let passed = await h.host({ request: new Request("https://admin.test/x"), target: t }, entries);
-  check("host: an entry is found from t.vars without env", passed instanceof Ok && passed[0].entry.name === "admin", passed[0]?.status);
+  check("host: an entry is found from t.vars without env", Result$isOk(passed) && Result$Ok$0(passed).entry.name === "admin", Result$isOk(passed) ? null : Result$Error$0(passed)?.status);
   passed = await h.host({ request: new Request("https://other.test/x"), target: t }, entries);
-  check("host: an unknown host is still 404", passed instanceof Er && passed[0].status === 404, passed[0]?.status);
-  check("host: a 404 carries the isolate marker from t.vars", passed instanceof Er && passed[0].headers.get("x-isolate-marker") === "1", null);
+  check("host: an unknown host is still 404", !Result$isOk(passed) && Result$Error$0(passed).status === 404, !Result$isOk(passed) ? Result$Error$0(passed)?.status : null);
+  check("host: a 404 carries the isolate marker from t.vars", !Result$isOk(passed) && Result$Error$0(passed).headers.get("x-isolate-marker") === "1", null);
   check("sessionCookie: the domain is t.vars COOKIE_DOMAIN", h.sessionCookie("abc", t).includes("Domain=example.test;"), h.sessionCookie("abc", t));
   check("sessionCookie: an env still works (★ passes env)", h.sessionCookie("abc", { COOKIE_DOMAIN: "env.test" }).includes("Domain=env.test;"), null);
-  // MCP の metadata は t.vars の認可サーバー
-  const s = (await h.host({ request: new Request("https://api.test/_yumemi/mcp/metadata"), target: t }, entries))[0];
+  // MCP metadata reads the authorization server from t.vars.
+  const s = Result$Ok$0(await h.host({ request: new Request("https://api.test/_yumemi/mcp/metadata"), target: t }, entries));
   const routed = await h.route(s);
-  const body = routed instanceof Er ? await routed[0].json() : null;
+  const body = !Result$isOk(routed) ? await Result$Error$0(routed).json() : null;
   check("MCP metadata: the authorization server is t.vars", body?.authorization_servers?.[0] === "https://idp.test", body);
-  // MCP の Bearer は Target で HMAC を取る
+  // MCP Bearer auth computes HMAC using the Target.
   const calls = [];
   const hm = build({ entryMcp: () => true }, calls);
   const bearer = "Bearer yma_" + "a".repeat(43);
-  const sm = (await hm.host({ request: new Request("https://api.test/_yumemi/mcp", { method: "POST", headers: { authorization: bearer }, body: "{}" }), target: t }, entries))[0];
+  const sm = Result$Ok$0(await hm.host({ request: new Request("https://api.test/_yumemi/mcp", { method: "POST", headers: { authorization: bearer }, body: "{}" }), target: t }, entries));
   const answered = await hm.route(sm);
   const hmac = calls.find((call) => Array.isArray(call) && call[0] === "grantHmac");
   check("MCP Bearer: grantHmac gets the Target, not env", Boolean(hmac) && isTarget(hmac[1]) && hmac[1] === t, calls.map(String));
-  check("MCP Bearer: an unknown grant is 401", answered instanceof Er && answered[0].status === 401, answered[0]?.status);
+  check("MCP Bearer: an unknown grant is 401", !Result$isOk(answered) && Result$Error$0(answered).status === 401, !Result$isOk(answered) ? Result$Error$0(answered)?.status : null);
 }
 
 async function keys() {
-  // 署名できない鍵の 1 行(`browser.key_missing`、B13)は `yumemi_016_b13_check.mjs` が見るので黙らせる
+  // Silence `browser.key_missing` logs (covered by `yumemi_016_b13_check.mjs`).
   console.error = () => {};
   const h = build({ browserCookie: { cookie: "b", binding: "BROWSER_KEY", maxAgeDays: 30, declarations: [] } });
   const short = targetWith({}, { BROWSER_KEY: "k".repeat(31) });
@@ -121,15 +117,15 @@ async function keys() {
 }
 
 async function origins() {
-  // 外れた origin の 1 行(`origin.refused`、B13)は `yumemi_016_b13_check.mjs` が見るので黙らせる
+  // Silence `origin.refused` logs (covered by `yumemi_016_b13_check.mjs`).
   console.error = () => {};
   const t = (value) => targetWith({ API_HOST: "api.test", ADMIN_HOST: "admin.test", ...(value === undefined ? {} : { ADMIN_ORIGINS: value }) });
   const entries = [entry("api"), entry("admin")];
   const run = async (declared, value, origin, method = "POST", url = "https://admin.test/x") => {
     const h = build(declared ? { origins: { admin: "ADMIN_ORIGINS" } } : {});
-    const s = (await h.host({ request: new Request(url, { method, headers: origin ? { origin } : {} }), target: t(value) }, entries))[0];
+    const s = Result$Ok$0(await h.host({ request: new Request(url, { method, headers: origin ? { origin } : {} }), target: t(value) }, entries));
     const outcome = await h.origin(s);
-    return outcome instanceof Ok ? 200 : outcome[0].status;
+    return Result$isOk(outcome) ? 200 : Result$Error$0(outcome).status;
   };
   check("undeclared: an app host origin passes", await run(false, undefined, "https://api.test") === 200, null);
   check("declared: an origin in the env list passes", await run(true, "admin.test", "https://admin.test") === 200, null);
@@ -138,7 +134,7 @@ async function origins() {
   check("declared: an empty env refuses every write", await run(true, "", "https://admin.test") === 403 && await run(true, undefined, "https://admin.test") === 403, null);
   check("declared: GET is not checked", await run(true, "admin.test", "https://api.test", "GET") === 200, null);
   check("declared on admin: the api entry keeps the app hosts", await run(true, "admin.test", "https://admin.test", "POST", "https://api.test/x") === 200, null);
-  // socket の口の Origin も同じ表
+  // WebSocket upgrade endpoint uses the same Origin table.
   const socket = async (declared, origin) => {
     const logs = [];
     const before = console.error;
@@ -148,7 +144,7 @@ async function origins() {
       const live = target({ after: null, secret: async (name) => name === "YUMEMI_LIVE_KEY" ? longKey : null,
         vars: (name) => ({ API_HOST: "api.test", ADMIN_HOST: "admin.test", ADMIN_ORIGINS: "https://face.test" })[name],
         outbox: null, limit: async () => true, signal: { publish: async () => 0, accept: async () => new Response(null) }, app: null, assets: null }, undefined);
-      const s = (await h.host({ request: new Request("https://admin.test/_yumemi/live", { headers: { upgrade: "websocket", origin } }), target: live }, entries))[0];
+      const s = Result$Ok$0(await h.host({ request: new Request("https://admin.test/_yumemi/live", { headers: { upgrade: "websocket", origin } }), target: live }, entries));
       s.live = true; s.resolved = null; s.browser = null; s.at = new Date().toISOString();
       const response = await h.execute(s);
       return { status: response.status, reason: logs.map((line) => { try { return JSON.parse(line).reason; } catch { return line; } })[0] };

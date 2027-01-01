@@ -1,8 +1,8 @@
-// yumemi-0131(0.13.1)── 内部の失敗の log を子の node で回す。`yumemi_0131_test_ffi.mjs` が `node test/yumemi_0131_check.mjs <which>`
-// で走らせ、1 行 1 件の ok / NG を出す。
-// `unavailable`:入口(http の execute)と runtime を偽の DB で回し、書きの transaction が一意の制約(23505)で落ちたときに
-// 制約の名の付いた 1 行が log に出るか、応答は今までどおり 503 unavailable か、log を出さない形(★ の db_error が拾う・
-// 業務の失敗・DB の外の失敗)を見る。
+// Verifies internal failure logging in a child Node process. Invoked by `yumemi_0131_test_ffi.mjs` as
+// `node test/yumemi_0131_check.mjs <which>`, printing one ok / NG line per check.
+// `unavailable`: runs http execute and runtime with a mock DB; checks that a unique-constraint failure (23505) in a write transaction
+// logs one line with the constraint name while returning 503 unavailable, and that cases handled by the app's db_error hook,
+// business errors, or non-DB failures do not emit that log line.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
@@ -12,7 +12,7 @@ async function unavailable() {
   const step = await import("../build/dev/javascript/yumemi/yumemi/step.mjs");
   const verb = await import("../build/dev/javascript/yumemi/yumemi/verb.mjs");
 
-  // 書きの transaction が投げるもの(要求ごとに替える)
+  // Error factory thrown by the write transaction (swapped per request).
   let failure = null;
   const database = () => ({
     async query() { return []; },
@@ -27,9 +27,9 @@ async function unavailable() {
   const outage = () => Object.assign(new Error("fetch failed"), { connector: "neon", status: 503 });
   const thrown = () => new TypeError("cannot read properties of undefined");
 
-  class NoteCreated { constructor(id, title) { this.id = id; this.title = title; } }
-  class Root { constructor(at, seed) { this.at = at; this.seed = seed; } }
-  class Args { constructor(title) { this.title = title; } }
+  const NoteCreated$NoteCreated = (id, title) => ({ id, title });
+  const Root$Root = (at, seed) => ({ at, seed });
+  const Args$Args = (title) => ({ title });
   const tagged = (tag) => ({ tag });
   const c = {
     tag: (value) => value?.tag,
@@ -40,23 +40,21 @@ async function unavailable() {
   const SQL = Object.fromEntries(["verb/create_note", "framework/audit"].map((key) => [key, "-- " + key]));
   const logic = (_actor, _root, args) =>
     step.apply(verb.staged((ctx) => ctx.stage("create_note", { title: args.title })), (created) => step.done(created));
-  const record = { name: "note_create", module: { effect: tagged("write"), service: { allow: [] }, Args, logic }, root: { Root } };
+  const record = { name: "note_create", module: { effect: tagged("write"), service: { allow: [] }, Args$Args, logic }, root: { Root$Root } };
   const rt = runtime({
     SQL, c, roots: {}, actors: {}, manualVerbs: { names: new Set() }, connectors: {}, connectorNames: {}, folds: {}, enqueues: {},
     boundaries: new Set(), relationDecoders: {}, phaseModules: {}, encoders: {}, carried: {}, reads: {}, subjects: [],
     verbs: { create_note: { key: "verb/create_note", params: [["id"], ["f", "title", null]], created: ["note", "NoteCreated", ["id", "title"], "note_id"] } },
-    drafts: { note: { NoteCreated } },
+    drafts: { note: { NoteCreated$NoteCreated } },
   });
-  class Ok { constructor(value) { this[0] = value; } }
-  class Er { constructor(value) { this[0] = value; } }
-  // ★ の db_error は `picked` の制約だけを拾う
+  // The app's db_error hook only intercepts the `picked` constraint.
   const hooks = {
     db_error(s, error, x) {
       if (error.constraint !== "picked") return undefined;
       return x.response(s, { code: "conflict" }, 409);
     },
   };
-  const h = http({ c, registry: [], attached: [], Ok, Error: Er, hosts: {}, runtime: rt, roles: {}, ports: {}, accepted: {}, args: {}, hooks });
+  const h = http({ c, registry: [], attached: [], hosts: {}, runtime: rt, roles: {}, ports: {}, accepted: {}, args: {}, hooks });
 
   let seeds = 0;
   async function post(make) {
@@ -66,7 +64,7 @@ async function unavailable() {
     console.error = (...args) => lines.push(args.map(String).join(" "));
     try {
       const request = new Request("https://api.test/api/notes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "t" }) });
-      const s = { request, env: {}, db: database(), trace: [], setCookies: [], record, args: new Args("t"), rawArgs: { title: "t" },
+      const s = { request, env: {}, db: database(), trace: [], setCookies: [], record, args: Args$Args("t"), rawArgs: { title: "t" },
         resolved: { party: "party-a" }, clauses: [], at: "2026-10-13T00:00:00.000Z", seed: "seed-" + ++seeds };
       const response = await h.execute(s);
       return { status: response.status, body: await response.text(), lines };
@@ -90,7 +88,7 @@ async function unavailable() {
   const oddLine = odd.lines.map((x) => { try { return JSON.parse(x); } catch { return null; } }).find((x) => x?.yumemi === "request.unavailable");
   check("thrown: a plain exception is 503 with its name and no message in the log", odd.status === 503 && oddLine?.name === "TypeError" && oddLine?.message === null && oddLine?.code === null, odd);
 
-  // r2(柏木 ゲート 2 の P1-3):22 の類の文言は入力の値を含む。JS の例外も入力の切れ端を含むことがある
+  // Class 22 SQLSTATE messages can embed input values, and JS exceptions (e.g. JSON.parse) may include fragments of the input.
   const malformed = await post(() => Object.assign(new Error('invalid input syntax for type uuid: "秘密の鍵"'), { code: "22P02", name: "error" }));
   const malformedLine = malformed.lines.map((x) => { try { return JSON.parse(x); } catch { return null; } }).find((x) => x?.yumemi === "request.unavailable");
   check("data: a 22 class error logs its SQLSTATE but not the message with the value", malformed.status === 503 && malformedLine?.code === "22P02" && malformedLine?.message === null && !malformed.lines.join("\n").includes("秘密の鍵"), malformed.lines);

@@ -1,5 +1,5 @@
-//// 面の束 ── route / blocks / widgets / API / Service / Out の写し。
-//// 面側へ back の module を再輸出せず、面 package が単独で型を持てる形にする。
+//// Frontend generated bundle — routes, blocks, widgets, API, Service, and Out codecs.
+//// Avoids re-exporting backend modules so each face package compiles independently.
 
 import glance
 import gleam/int
@@ -162,10 +162,10 @@ pub fn emit(
     ]
   }
   let all_live_files = list.append(live_files, interactive_files)
-  // 0.12:数える口の送り手。門が `pageview` を宣言した面は、Component が無くても client.mjs を出す
+  // Emit `client.mjs` for pageview tracking even when the face has no Components.
   let pageview_client = pageview_client_text(app, back_units, package, model_)
   let escapes = escape_names(package)
-  // 0.16.0:面が依存する kit の逃げ道を全部束ねる(DOM の名は `<kit>.<name>`)
+  // Bundle escapes from all kit dependencies (DOM names are `<kit>.<name>`).
   let kit_escapes = kit_escape_points(package)
   let live_client = live_client_text(app, package, model_)
   let island_files = case
@@ -208,7 +208,7 @@ pub fn emit(
       list.map(model_.pages, fn(page) {
         load_page_file(app, type_units, package, model_, page)
       })
-        // 0.14.3:失敗の頁の loader(`gen/load/failure.gleam`)。断片の口は持たない
+        // Failure page loader (`gen/load/failure.gleam`); has no fragment endpoint.
         |> list.append(case model_.failure {
           Some(page) -> [
             load_page_file(app, type_units, package, model_, page),
@@ -1386,9 +1386,9 @@ fn default_named_value(
   }
 }
 
-/// attached の口が body に載せる欄(0.11.4、H6)。framework の役が本文の形を決める口だけが持つ:
-/// `SwitchSubject` は `{kind, id}`(`server/http.mjs` の switch_subject が `s.args.kind` / `s.args.id` を読む)。
-/// 役の無い口・本文を読まない役の口は空(body は今までどおり null)。
+/// Request body fields sent by an attached endpoint whose framework role defines the payload:
+/// `SwitchSubject` sends `{kind, id}` (`server/http.mjs` reads `s.args.kind` / `s.args.id`).
+/// Other attached endpoints leave the body null.
 fn attached_body_fields(
   app: model.App,
   route: model.AttachedRoute,
@@ -1417,12 +1417,10 @@ fn service_for(
   }
 }
 
-/// client で差し替えてよい Page の route(0.11.4、H9)。面の Page の route を全部出し、門の `csp` の当たる Page は
-/// 応答に持つ CSP の header の値を `csp` に route ごとに出す(0.11.15、0.12 で門の `csp` から)。
-/// client は今の document を読み込んだ Page と CSP が同じ行き先だけを取り、違えば頁の読み込み(CSP の header は
-/// 頁の読み込みにしか効かない)。CSP を持つ Page の無い面は 0.11.14 と同じ字。
-/// pageview の Page も入る ── 門が client 遷移の fetch に数える印を差し、navigate は差し替えで印を来た頁のものに
-/// 替えるだけ(0.12。送るのは client 側の送り手)。
+/// Page routes eligible for client-side navigation.
+/// Pages covered by a gate `csp` rule include their CSP header value so the client performs
+/// a full reload when navigating between different CSP policies (headers only apply on document loads).
+/// Pageview-tracked pages remain eligible; the gate injects tracking metadata on fragment fetches.
 fn navigation(
   app: model.App,
   back_units: List(Unit),
@@ -1444,7 +1442,7 @@ fn navigation(
   #(routes, csp)
 }
 
-/// 面が依存する kit の逃げ道の (kit, 名)。
+/// `(kit, name)` pairs for kit escapes imported by the face.
 fn kit_escape_points(package: face.Package) -> List(#(String, String)) {
   kit_lock.kit_escapes(package.path)
   |> list.flat_map(fn(pair) { list.map(pair.1, fn(name) { #(pair.0, name) }) })
@@ -1460,7 +1458,7 @@ fn client_text(
   navigation: #(List(String), String),
 ) -> String {
   let #(routes, options) = navigation
-  // 書いた後の読み直しと GoTo・reloads の一覧:route 表があれば navigate の `reload` / `go`(client 遷移)
+  // Post-write reloads and `GoTo` navigation: attach `navigate` helpers when a route table exists.
   let #(navigate_import, navigate_start, hooks) = case routes {
     [] -> #("", "", "go: null, reload: null")
     _ -> #(
@@ -1489,7 +1487,7 @@ fn client_text(
   )
   <> "\n"
   <> "import { start as startInteractive } from \"__YUMEMI_BUILD__/yumemi/yumemi/front/interactive.mjs\";\n"
-  // 0.16.0:逃げ道のある面だけ、上げ口 `yumemi.upload` を runtime から読む(逃げ道の無い面の字は変えない)
+  // Import `yumemi.upload` only for faces that declare escapes.
   <> case escape_upload(escapes, kit_escapes) {
     True ->
       "import { upload as yumemiUpload } from \"__YUMEMI_BUILD__/yumemi/yumemi/front/interactive.mjs\";\n"
@@ -1501,7 +1499,7 @@ fn client_text(
   {
     True, _ ->
       "import { block as liveBlock, start as startLive } from \"__YUMEMI_BUILD__/yumemi/yumemi/front/live_block.mjs\";\n"
-    // 0.14.1:`Live` の無い面も逃げ道に `yumemi.block` を渡す。札・socket の runtime は読まない(`block.mjs` だけ)
+    // Expose `yumemi.block` to escapes even without `Live` blocks (imports only `block.mjs`).
     False, [_, ..] ->
       "import { block as yumemiBlock, start as startBlock } from \"__YUMEMI_BUILD__/yumemi/yumemi/front/block.mjs\";\n"
     False, [] -> ""
@@ -1570,7 +1568,7 @@ fn client_text(
   <> service_worker_text(front.shell.head.service_worker)
 }
 
-/// 逃げ道(面の・kit の)があるか。あれば `mount` の 2 つ目の引数に `upload` を渡す(0.16.0)。
+/// Whether the face uses any face-local or kit escapes (passes `upload` as the second arg to `mount`).
 fn escape_upload(
   escapes: List(String),
   kit_escapes: List(#(String, String)),
@@ -1578,8 +1576,8 @@ fn escape_upload(
   escapes != [] || kit_escapes != []
 }
 
-/// 0.11.12:shell の service_worker を読み込み時に 1 回登録する。client 遷移では client.mjs を
-/// 読み直さないので 1 回のまま。`serviceWorker` が無い環境では何もせず、失敗は握る。
+/// Register the shell's `service_worker` once on initial load (client navigations do not re-run `client.mjs`).
+/// No-ops silently if `serviceWorker` is unavailable or registration fails.
 fn service_worker_text(service_worker: Option(String)) -> String {
   case service_worker {
     None -> ""
@@ -1612,9 +1610,8 @@ fn service_error_variants(
   }
 }
 
-/// 要件(`requires`)が断るときの構成子(0.12.1)。`Declared` は `DeclarationMissing`、`Consented` /
-/// `ConsentedFor` は `ConsentMissing` ── 403 の `code`(`declaration_missing` / `consent_missing`)を
-/// live module の `Error` に載せ、Component が `when(Refused(ConsentMissing), ..)` で同意の欠けだけの枝を書ける。
+/// Error variants emitted when requirement checks (`requires`) refuse a request:
+/// `Declared` maps to `DeclarationMissing`; `Consented` / `ConsentedFor` map to `ConsentMissing`.
 fn requirement_codes(units: List(Unit), service: String) -> List(String) {
   cms.requirements(units)
   |> list.filter(fn(requirement) { requirement.service == service })
@@ -1628,8 +1625,8 @@ fn requirement_codes(units: List(Unit), service: String) -> List(String) {
   |> list.unique
 }
 
-/// attached の口の役 `NeedsDeclared` が断るときの構成子(`declaration_missing`)。口の名は model では
-/// `BlobCopy`、役の表では `blob_copy` の綴りなので snake で突き合わせる。
+/// Error variant emitted when an attached endpoint's `NeedsDeclared` role rejects (`declaration_missing`).
+/// Matches model names (PascalCase) against role names (snake_case).
 fn attached_requirement_codes(app: model.App, name: String) -> List(String) {
   case
     list.any(app.server.attached_roles, fn(role) {
@@ -1642,7 +1639,7 @@ fn attached_requirement_codes(app: model.App, name: String) -> List(String) {
   }
 }
 
-/// 要件の構成子のうち、★ が Service の `Error` に同じ名で書いていないもの(書いていればそれを使う)。
+/// Requirement error variants not already declared by the Service's own `Error` type.
 fn without_star_errors(
   variants: List(glance.Variant),
   codes: List(String),
@@ -1652,7 +1649,7 @@ fn without_star_errors(
   })
 }
 
-/// live module の `Error` の構成子:Service の `Error` の後ろに要件の構成子。
+/// Error variants for a live module: the Service's `Error` variants followed by requirement variants.
 fn live_errors(target: LiveTarget) -> List(glance.Variant) {
   list.append(
     target.errors,
@@ -1704,16 +1701,16 @@ fn blob_shape(shape: model.TypeShape) -> Bool {
   }
 }
 
-/// Args の欄の送り方(0.11.2)。live は欄を文字列で持ち、send で Args の型の JSON にする。
+/// Client encoding strategy for an Args field (live state stores strings and converts on send).
 type Wire {
-  /// Bool / Int / Float は H1 の規則で真偽・数に、それ以外(値型・Id・列挙・日付…)は文字列
+  /// Bool/Int/Float coerce to boolean/number; all other scalars (value types, IDs, enums, dates) send as strings.
   ScalarWire(ScalarKind)
-  /// `Option(X)` ── `""` は null、それ以外は X
+  /// `Option(X)`: `""` sends as `null`, otherwise encodes as `X`.
   OptionWire(Wire)
-  /// `List(X)`(X がスカラ)── 欄は JSON の文字列の配列(`["a","b"]`)、要素を X の規則で送る
+  /// `List(X)` for scalar `X`: field holds a JSON string array and encodes each element as `X`.
   ListWire(ScalarKind)
-  /// record・組・Dict・スカラでない要素の List ── 欄の文字列を JSON の本文として読み、そのまま送る
-  /// (形は back の decoder が決める。読めない綴りは文字列のまま送り、back が `invalid_argument` で返す)
+  /// Records, tuples, Dicts, and non-scalar Lists: parse field text as JSON and send as-is
+  /// (invalid JSON is sent as a string so the backend returns `invalid_argument`).
   JsonWire
 }
 
@@ -1743,8 +1740,7 @@ fn arg_wire(
   }
 }
 
-/// record か ── back の decode と同じ判定(`reader.record_of`、0.16.0 B15b)。構成子が複数の sum(`Place` など)と
-/// 値型(`gen/types/*`・framework の型)は back が文字列で読むので record としない。
+/// Match backend decoding rules (`reader.record_of`): multi-variant sums and value types decode from strings, not records.
 fn record_type(
   units: List(Unit),
   service: model.Service,
@@ -1963,8 +1959,7 @@ fn page_theme_service(
   }
 }
 
-/// 面のどこかの Page が theme を取るか。取らない面の shell には theme の path を
-/// たどる実行時を出さない(theme を書かない面の生成を変えないため)。
+/// Whether any Page in the face uses a theme (avoids emitting theme runtime helpers otherwise).
 fn uses_page_theme(
   app: model.App,
   units: List(Unit),
@@ -1976,10 +1971,8 @@ fn uses_page_theme(
   })
 }
 
-/// theme を取る Service の Out の中で、PageTheme の値に着くまでの欄の path。
-/// 各段は #(欄名, その欄が Option か)で、型が PageTheme か Option(PageTheme) の
-/// 欄で終わる。Page の `theme: Some(name)` の `name` はその最後の欄の名で、名の
-/// 合う path を取る。合う path が無ければ一番浅い path を取る。着けなければ None。
+/// Field path from a Service's `Out` to a `PageTheme` value as `#(fieldName, isOption)` steps.
+/// Prefers the path whose leaf matches `theme: Some(name)`, falling back to the shallowest path.
 fn page_theme_path(
   units: List(Unit),
   service: String,
@@ -2041,7 +2034,7 @@ fn theme_paths(
   }
 }
 
-/// 型が `yumemi/front/theme.PageTheme` か(型名の字の一致では拾わない、0.12)。
+/// Return true only for `yumemi/front/theme.PageTheme` (not name-only matches).
 fn is_page_theme(scope: Scope, type_: glance.Type) -> Bool {
   type_name(type_) == "PageTheme"
   && resolved_path(scope, type_) == Some("yumemi/front/theme")
@@ -2054,7 +2047,7 @@ fn option_inner(type_: glance.Type) -> #(glance.Type, Bool) {
   }
 }
 
-/// 型が 1 つの variant の record なら、その欄と、欄の型を読む scope。alias はたどる。
+/// Extract fields and lookup scope for a single-variant record, following type aliases.
 fn record_fields(
   units: List(Unit),
   scope: Scope,
@@ -2324,9 +2317,8 @@ fn page_render_text(
   <> theme_global_text(front, theme_background_blob)
 }
 
-/// 失敗の頁(0.14.3 r2)の外枠なしの描画。門が返す失敗(門がまだ通していない人)には Layout(帯・ナビ)を見せず、
-/// 失敗の頁の中身(Page の `Fixed` の Block)だけを同じ head で描く。Layout の Widget は読まない(Data の
-/// `layout` は使わない)。
+/// Render a failure page without Layout chrome so unauthenticated gate failures only display
+/// the failure page's `Fixed` blocks with the same `<head>` (ignoring `Data.layout`).
 fn failure_bare_text(
   front: reader_front.Front,
   page_sources: List(LoadSource),
@@ -2379,8 +2371,8 @@ fn render_function_text(
   <> "}\n\n"
 }
 
-/// shell の任意の const(0.11.12)を title の後ろに出す。無い const の要素は出さない。`stylesheets`(0.11.15)は
-/// その後ろに並びの順で `<link rel="stylesheet">` を出す(client 遷移の head の差し替えで残る)。
+/// Emit optional Shell metadata constants after `<title>`, followed by `stylesheets` as
+/// `<link rel="stylesheet">` tags (preserved across client-side `<head>` swaps).
 fn shell_head_text(head: reader_front.ShellHead) -> String {
   let stylesheets =
     list.map(head.stylesheets, fn(href) {
@@ -2424,9 +2416,8 @@ fn theme_source(sources: List(LoadSource)) -> Option(LoadSource) {
   |> option.from_result
 }
 
-/// 頁の色の地の画像は `theme.PageTheme` の `Option(Blob)`。theme を取る頁は生成物 `gen/media` の
-/// `theme_background` の variant で URL を組む(0.12 段 C、app の module の名を生成器が焼かない)。back に media の
-/// 宣言が無い app は key のまま(地の画像の URL を組めない)。
+/// Build background image URLs for `theme.PageTheme` `Option(Blob)` via generated
+/// `gen/media.theme_background` (kept as raw key when the backend declares no media).
 fn theme_background_is_blob(app: model.App, theme: Option(LoadSource)) -> Bool {
   option.is_some(theme) && option.is_some(app.server.media)
 }
@@ -2755,10 +2746,8 @@ fn has_plain_page_area(areas: List(reader_front.Area)) -> Bool {
   list.any(areas, fn(area) { area.name != "page" && area.style == [] })
 }
 
-/// `plain_area` の定義を出すか。`style: []` の Area は `area_element_text` が `plain_area` で描く(Overlay を除く)。
-/// 0.18 までは Page の `page` 以外の Area(`has_plain_page_area`)しか見ず、Layout の Area(`page` を含む)と、格子を
-/// 明示した Page の `page` の Area が `style: []` だと、呼ぶのに定義が無く面の `gleam build` が止まった(0.19.0、D0 の
-/// T4)。今までの条件はそのまま残す ── 今 build の通る面の生成物は 1 字も替わらない。
+/// Whether to emit the `plain_area` helper (needed whenever a non-Overlay Area with `style: []`
+/// appears in a Layout, a Page grid, or a non-`page` Area).
 fn uses_plain_area(
   page: reader_front.Page,
   layout_areas: List(reader_front.Area),
@@ -2839,7 +2828,7 @@ fn page_children_text(
   }
 }
 
-/// 格子の要素を開く式(子の list の手前まで)。style が無ければ今の `html.div_`。
+/// Opening expression for a grid container element (falls back to `html.div_` when unstyled).
 fn grid_element_open(name: String, style: Option(String)) -> String {
   let attributes = "[el.attribute(\"data-yumemi-grid\", " <> name <> ")], "
   case style {
@@ -2848,9 +2837,8 @@ fn grid_element_open(name: String, style: Option(String)) -> String {
   }
 }
 
-/// 格子の要素に掛ける Style の式(`List(css.Style)`)。sp の style は全幅に、pc・
-/// tablet の style は `css.Responsive` でその幅の media の中に(生成の格子の CSS の
-/// media と同じ幅)。どの断点の Frame も style を持たなければ None。
+/// Style list expression for a grid container: `sp` styles apply unconditionally;
+/// `pc` / `tablet` styles wrap in `css.Responsive` matching the generated grid media queries.
 fn grid_style_expression(
   sp: Option(reader_front.Frame),
   pc: Option(reader_front.Frame),
@@ -3203,7 +3191,7 @@ fn fixed_placement_body(
 
 // ── Live(0.14)────────────────────────────────────────────────────────────
 
-/// Page の sp の placements のうち `Live` のもの(Block の名と端)。
+/// `Live` placements in a Page's `sp` frame (Block name and edge).
 fn page_lives(page: reader_front.Page) -> List(#(String, String)) {
   case page.sp {
     Some(frame) ->
@@ -3218,7 +3206,7 @@ fn page_lives(page: reader_front.Page) -> List(#(String, String)) {
   }
 }
 
-/// `Live` の Block の置き場の cell(断片も頁と同じ包みで描く)。
+/// Cell expression for a `Live` Block placement (reuses the page wrapper).
 fn page_live_cell(page: reader_front.Page, block: String) -> reader_front.Cell {
   let cells = case page.sp {
     Some(frame) ->
@@ -3242,8 +3230,8 @@ fn front_has_live(front: reader_front.Front) -> Bool {
   list.any(front.pages, fn(page) { page_lives(page) != [] })
 }
 
-/// Page の sp の `Fixed`(`Live` でない)の Block と置き場の cell(0.14.1、断片の口)。同じ Block が 2 か所にあれば
-/// 先の 1 つ。同じ名の `Live` があれば `Live` が答える(ここには出さない)。Layout と `Widget` の Block は出さない。
+/// `Fixed` (non-`Live`) Block placements in a Page's `sp` frame for the fragment endpoint.
+/// Keeps the first occurrence when duplicated; defers to `Live` if the same name exists.
 fn page_fixed_blocks(
   page: reader_front.Page,
 ) -> List(#(String, reader_front.Cell)) {
@@ -3273,14 +3261,14 @@ fn page_fixed_blocks(
   |> list.reverse
 }
 
-/// 面に断片の口があるか(0.14.1):どこかの Page の sp に `Live` か `Fixed` の Block がある。
+/// Whether the face exposes the fragment endpoint (any Page `sp` frame has a `Live` or `Fixed` Block).
 fn front_has_door(front: reader_front.Front) -> Bool {
   list.any(front.pages, fn(page) {
     page_lives(page) != [] || page_fixed_blocks(page) != []
   })
 }
 
-/// `<yumemi-live name edge>` の name(Block の名の snake)。断片の口の `x-yumemi-block` の値。
+/// Snake-case Block name used for `<yumemi-live name edge>` and `x-yumemi-block`.
 fn live_name(block: String) -> String {
   naming.snake(block)
 }
@@ -3293,8 +3281,7 @@ fn live_edge(edge: String) -> String {
   }
 }
 
-/// `Live` の placement の要素を `<yumemi-live name edge>`(`display: contents`)で包む。札(`token`)は shell が
-/// 読みの応答の header から差す。
+/// Wrap a `Live` placement in `<yumemi-live name edge>` (`display: contents`); shell injects `token`.
 fn live_wrap(body: String, block: String, live: Option(String)) -> String {
   case live {
     None -> body
@@ -3309,8 +3296,7 @@ fn live_wrap(body: String, block: String, live: Option(String)) -> String {
   }
 }
 
-/// `Fixed` の Block の断片(0.14.1)を `<yumemi-block name>`(`display: contents`、札を持たない)で包む。頁の
-/// HTML は包まない(断片だけ)。
+/// Wrap a `Fixed` Block fragment in `<yumemi-block name>` (`display: contents`, no token).
 fn block_wrap(body: String, block: String) -> String {
   "  let block_children = {\n"
   <> body
@@ -3319,8 +3305,7 @@ fn block_wrap(body: String, block: String) -> String {
   <> ")],\n      block_children,\n    ),\n  ]"
 }
 
-/// loader の断片の関数(0.14):`live_<name>(vars, <Block の読み>)` が `<style>` と `<yumemi-live>` を返す。
-/// 頁の Data の代わりに Block の読みと Vars だけの record を置き、置き場の本文は頁と同じ字を使う。
+/// Loader fragment functions: `live_<name>(vars, <read>)` returning `<style>` and `<yumemi-live>`.
 fn page_live_text(
   app: model.App,
   front: reader_front.Front,
@@ -3365,7 +3350,7 @@ fn page_live_text(
   |> string.join("\n")
 }
 
-/// 断片の関数 1 つ:`<prefix><name>(vars, <Block の読み>)` が `<style>` と包んだ Block を返す。
+/// Single fragment function `<prefix><name>(vars, <read>)` returning `<style>` and wrapped Block.
 fn fragment_function_text(
   app: model.App,
   front: reader_front.Front,
@@ -3435,7 +3420,7 @@ fn fragment_function_text(
   <> function_prefix
   <> name
   <> "_view("
-  // Block が値を読まない(`In = Nil`)なら body は `it` を使わない ── 使わない引数の warning を出さない
+  // Avoid unused-argument warnings when a Block takes no input (`In = Nil`).
   <> case reads_it(body) {
     True -> "it: "
     False -> "_it: "
@@ -3446,11 +3431,10 @@ fn fragment_function_text(
   <> "\n}\n"
 }
 
-/// `Live`(0.14)の検査。止めるもの(停止コード 4、宣言の矛盾):Layout の placements の `Live`(v0 は Page だけ)、
-/// 同じ Page に同じ Block の `Live` が 2 つ、端の名が読めない、Block が Service の Out を受けない・その Service が書き
-/// (`effect: Write`)・その Service に root の Entity が無い(合図の宛先が導けない)。警告(停止コード 0):Block の中の
-/// 鍵の無い並び(`el.each`・`list.map`)の要素が interactive Component か `details` を持つ(鍵が無いと書きかけや開閉が別の行に化ける)、`edge: Bottom` の Block に
-/// `el.fresh` が無い。
+/// Validate `Live` placements. Errors (exit 4): `Live` in a Layout, duplicate `Live` Block on the
+/// same Page, invalid edge name, Block not taking a Service `Out`, write Service (`effect: Write`),
+/// or Service without a root Entity. Warnings (exit 0): unkeyed list rendering interactive
+/// Components or `details`, or `edge: Bottom` Block missing `el.fresh`.
 pub fn live_notes(
   app: model.App,
   package: face.Package,
@@ -3525,9 +3509,7 @@ pub fn live_notes(
   list.append(layout_notes, page_notes)
 }
 
-/// 札を出す読みの Service の名(0.14.1、registry の `live` の読みの行)。Page の sp の Frame で `Live` に置かれた
-/// Block の読みのうち、root の Entity を持ち、allow が root の当事者に絞るもの(そうでない `Live` は `live_notes` が
-/// exit 4 で止める ── `live_reach`)。
+/// Read Service names that issue live-signal tokens (must have a root Entity and owner-scoped allow).
 pub fn live_reads(app: model.App, front: reader_front.Front) -> List(String) {
   list.flat_map(front.pages, page_lives)
   |> list.filter_map(fn(row) {
@@ -3547,7 +3529,7 @@ pub fn live_reads(app: model.App, front: reader_front.Front) -> List(String) {
   |> list.unique
 }
 
-/// `Live` の Block の Out を返す読みの Service。
+/// Read Service supplying the `Out` type of a `Live` Block.
 fn live_service(
   app: model.App,
   front: reader_front.Front,
@@ -3560,16 +3542,16 @@ fn live_service(
   })
 }
 
-/// `Live` の Block の読みの allow が、root の誰まで通すか(0.14.1)。札を持つ人はその root の書きの時刻を聞けるので、
-/// root の当事者(`owner` が `Self`・`Via<Entity>Party`)に絞らない句を名指しする。`Warned` の他は exit 4。
+/// Check how broadly a `Live` Block's read allow clause grants access to a root entity.
+/// Only owner-scoped clauses (`Self`, `Via<Entity>Party`) pass cleanly; `Warned` warns and others exit 4.
 type Reach {
-  /// `Anyone` の句(公開の読み)。
+  /// `Anyone` clause (public read).
   Public
-  /// `Party` × `NoOwner`(session があれば誰でも root のどの行も通る)。
+  /// `Party` with `NoOwner` (any authenticated session can access every row).
   AnyParty
-  /// 中身を読めない句(定数の参照・spread など)。絞るかが分からない。
+  /// Uninspectable clause (constant reference, spread, etc.).
   Unread(text: String)
-  /// Entity の主体 × `NoOwner`。その役が誰でも登録できる役かは生成器には分からないので警告。
+  /// Entity subject with `NoOwner` (emits a warning since self-registration cannot be ruled out).
   Warned(who: String)
 }
 
@@ -3587,7 +3569,7 @@ fn live_reach(app: model.App, service: model.Service) -> List(Reach) {
   |> list.unique
 }
 
-/// 句 1 つ。略記の `allow.staff`(`gen/allow` の句、いつも `NoOwner`)は who が小文字で来るので頭を大文字に揃える。
+/// Inspect one allow clause; normalizes lowercase `allow.staff` shorthand subjects to uppercase.
 fn clause_reach(clause: model.Clause) -> Option(Reach) {
   case clause {
     model.UnreadClause(text) -> Some(Unread(text))
@@ -3731,9 +3713,8 @@ fn live_block_notes(
   list.flatten([edge_notes, service_notes, fresh_notes, each_notes])
 }
 
-/// Block の字で、鍵の無い並び(`el.each(`・`list.map(`・`list.index_map(`・`list.flat_map(`)の呼び出しの中(引数の
-/// 字)か、そこから名で呼ぶ同じ module の関数(推移的に)が、`interactive.` の Component か素の `details`
-/// (`html.details`・`el.element("details"`)を描くか。字で見る近似(Block は view の関数を並べるだけの module)。
+/// Lexically check whether an unkeyed list call (`el.each`, `list.map`, `list.index_map`, `list.flat_map`)
+/// or a same-module helper called from it renders an interactive Component or plain `<details>`.
 fn unkeyed_list_with_state(text: String) -> Bool {
   let functions = module_functions(text)
   let with_state =
@@ -3753,7 +3734,7 @@ fn unkeyed_list_with_state(text: String) -> Bool {
   })
 }
 
-/// 字が利用者の持ち物(書きかけ・開閉)を持つ要素を描くか。
+/// Whether source text renders elements holding transient user state (inputs, open/closed details).
 fn holds_user_state(text: String) -> Bool {
   string.contains(text, "interactive.")
   || string.contains(text, "html.details")
@@ -3780,7 +3761,7 @@ fn component_functions(
   }
 }
 
-/// body が変数 `it` を読むか(`it` / `it.vars` など。前が名の字か `.`、後が名の字なら別の語)。
+/// Return true if `body` references the identifier `it` (excluding larger words or property accesses).
 fn reads_it(body: String) -> Bool {
   string.split(body, "it")
   |> list.window_by_2
@@ -3797,7 +3778,7 @@ fn reads_it(body: String) -> Bool {
   })
 }
 
-/// 字の中に名が語として現れるか(前後が名の字でない)。
+/// Return true if `word` occurs as a standalone identifier token.
 fn mentions(text: String, name: String) -> Bool {
   string.split(text, name)
   |> list.window_by_2
@@ -3827,7 +3808,7 @@ fn is_name_char(char: String) -> Bool {
   )
 }
 
-/// module の `fn <name>(` から次の `fn ` の手前までを、その関数の字とする(名と字の組)。
+/// Split module source into `(functionName, bodyText)` slices starting at each `fn <name>(`.
 fn module_functions(text: String) -> List(#(String, String)) {
   string.split(text, "fn ")
   |> list.drop(1)
@@ -3850,7 +3831,7 @@ fn is_identifier(name: String) -> Bool {
   })
 }
 
-/// 鍵の無い並びの呼び出しの引数の字(括弧の釣り合いで切る)。`el.each_keyed(` は入らない。
+/// Extract argument slices of unkeyed list calls by matching parentheses (excludes `el.each_keyed`).
 fn unkeyed_list_texts(text: String) -> List(String) {
   ["el.each(", "list.map(", "list.index_map(", "list.flat_map("]
   |> list.flat_map(fn(call) {
@@ -3876,8 +3857,7 @@ fn balanced(chars: List(String), depth: Int, acc: List(String)) -> String {
   }
 }
 
-/// shell の Page の表の `lives`(Block の名 → 端・読みの Service・loader の断片の関数)と、0.14.1 の `blocks`
-/// (`Fixed` の Block の名 → 読みの Service か null・loader の断片の関数)。
+/// Shell page-table entries for `lives` (`Live` Blocks) and `blocks` (`Fixed` Blocks).
 fn shell_live_rows(
   app: model.App,
   front: reader_front.Front,
@@ -3886,7 +3866,7 @@ fn shell_live_rows(
 ) -> String {
   let service_of = fn(block) {
     case block_source(front.blocks, block, app.services) {
-      Some(service) -> "service.Service$" <> naming.pascal(service) <> "$const"
+      Some(service) -> "service.Service$" <> naming.pascal(service) <> "()"
       None -> "null"
     }
   }
@@ -4413,7 +4393,7 @@ fn route_text(
   <> "\n]\n"
 }
 
-/// 第 18 条:2 つの Page の `Route` の variant 名が重なる。
+/// Validation error when two Pages produce the same `Route` variant name.
 fn route_variant_notes(
   package: face.Package,
   front: reader_front.Front,
@@ -4433,8 +4413,7 @@ fn route_variant_notes(
   })
 }
 
-/// route 表の順 ── 段ごとに比べ、同じ位置で literal の段を param の段より先に置く
-/// (`/articles/new` は `/articles/:id` より先)。shell も門もこの順で最初に当たった Page を採る。
+/// Sort routes segment by segment, placing literals before parameters (e.g. `/articles/new` before `/articles/:id`).
 pub fn route_order(left: String, right: String) -> order.Order {
   route_segments_order(route_segments(left), route_segments(right))
 }
@@ -4557,8 +4536,7 @@ fn api_text(
   <> "\n]\n"
 }
 
-/// 面の `api.gleam` に載せる Service ── 面が参照する(page の置き場・block・component の calls と
-/// reload)ものだけ。面が呼ばない Service の route を載せない(www に `Put` が出ない)。
+/// Services included in the face's `api.gleam` (only those referenced by pages, blocks, or component calls/reloads).
 fn face_service_names(front: reader_front.Front) -> List(String) {
   list.append(
     front.services,
@@ -4654,7 +4632,7 @@ fn shell_text(
   <> shell_decoder_text(decoder_services)
   <> "\n"
   <> shell_runtime_text(
-    // 0.12 段 C:逃げ道だけの面も client を読む(`yumemi-escape` の mount)
+    // Load the client script even on escape-only faces to mount `<yumemi-escape>`.
     front.components != []
       || option.is_some(front.shell.head.service_worker)
       || has_escapes
@@ -4667,14 +4645,13 @@ fn shell_text(
     static_grid_css(front.layout)
       <> static_pages_grid_css(reader_front.with_failure(front).pages)
       <> generated_front_css(reader_front.with_failure(front))
-      // 0.12 段 C:interactive Component の `when` の枝を隠す規則(SSR の頁の `<style>` にも出す)
+      // Include CSS rules hiding inactive interactive Component `when` branches in SSR `<style>`.
       <> state_css,
   )
   |> shell_holds_cookies(cookie)
 }
 
-/// 016-f2:shell が自分で session を読んだ(門が読んでいない)ときも、browser の cookie の行を門に預ける(`gate.serve` が
-/// 頁の応答へ足す)。None は前のままの字。
+/// Forward the browser cookie from session-read responses into page responses via the gate (`None` when unused).
 fn shell_holds_cookies(text: String, cookie: Option(String)) -> String {
   case cookie {
     None -> text
@@ -4745,7 +4722,7 @@ fn gate_file(
       all_subject_kinds,
       front_route_paths(front),
       front_has_door(front),
-      // 0.19.0:失敗の頁を書かない面は標準の失敗のページ
+      // Use the standard failure page when the face does not define `src/failure.gleam`.
       case front.failure {
         Some(_) -> gate_emit.FailurePage
         None -> gate_emit.StandardFailure
@@ -4755,9 +4732,7 @@ fn gate_file(
   )
 }
 
-/// 門と shell が session の読みの応答から頁の応答へ通す cookie の名(016-f2)。`ConsentDeclaration` を宣言した app の
-/// browser の cookie の名だけ ── session の読みが browser の `Set-Cookie` を返すのは同意の焼き直し(B9)だけなので、
-/// 宣言しない app は None で、門と shell の字は前のまま。
+/// Cookie name forwarded from session-read responses to page responses (browser cookie only when `ConsentDeclaration` exists).
 fn passed_cookie(app: model.App) -> Option(String) {
   case app.server.browser {
     Some(browser) ->
@@ -4796,8 +4771,7 @@ fn read_gate(
   )
 }
 
-/// 門が session を読む口 ── `attached_roles` の `ReadSession` が指す attached の path。
-/// 複数 prefix アプリでは面の入口 prefix に一致するものを優先し、該当が無ければ先頭を返す。
+/// Attached endpoint path used by the gate to read the session (prefers the face's entry prefix in multi-prefix apps).
 fn session_path(app: model.App, face_name: String) -> Option(String) {
   let read_routes =
     app.server.attached_roles
@@ -4830,9 +4804,7 @@ fn front_route_paths(front: reader_front.Front) -> List(String) {
   |> list.sort(route_order)
 }
 
-/// `Live` の Block の runtime を起こす client.mjs の行(0.14)。面に `Live` が無ければ ""。socket の口は面の入口の
-/// prefix + `/_yumemi/live`(api の口、yumemi-live-1)。頁ごと取り直すのは navigate の `reload`(route 表が無ければ
-/// 頁の読み込み)。
+/// Client bootstrap line for `Live` blocks (`""` when the face has none). Connects to `<prefix>/_yumemi/live`.
 fn live_client_text(
   app: model.App,
   package: face.Package,
@@ -4858,8 +4830,7 @@ fn live_client_text(
   }
 }
 
-/// 数える口の送り手を起こす client.mjs の行(0.12)。門が `pageview` を宣言していなければ "".
-/// 宛先は面の入口の prefix + `/_yumemi/pageviews`、前の event の鎖の鍵は `yumemi:pageview:<面の名>`。
+/// Client bootstrap line for pageview tracking (`""` when undeclared). Posts to `<prefix>/_yumemi/pageviews`.
 fn pageview_client_text(
   app: model.App,
   back_units: List(Unit),
@@ -4903,7 +4874,7 @@ fn pageview_client_text(
   }
 }
 
-/// 面の門(数える口を back の入口へ渡すのに生成器の入口が読む、0.12)。
+/// Gate configuration read by the generator entry point to wire pageview tracking.
 pub fn gate(
   app: model.App,
   back_units: List(Unit),
@@ -4913,7 +4884,7 @@ pub fn gate(
   read_gate(app, back_units, package, front).0
 }
 
-/// 門の宣言(`src/gate.gleam`)の診断。
+/// Diagnostics for the face gate declaration (`src/gate.gleam`).
 pub fn gate_notes(
   app: model.App,
   back_units: List(Unit),
@@ -4929,8 +4900,8 @@ fn shell_imports(
   front: reader_front.Front,
 ) -> String {
   let base = [
-    "import {Some, Option$None$const} from \"../../gleam_stdlib/gleam/option.mjs\";",
-    "import {Ok} from \"../gleam.mjs\";",
+    "import {Option$None, Option$Some, Option$Some$0, Option$isSome} from \"../../gleam_stdlib/gleam/option.mjs\";",
+    "import {List$NonEmpty$first, List$NonEmpty$rest, List$isNonEmpty, Result$Ok$0, Result$isOk} from \"../gleam.mjs\";",
     "import {run as decodeRun} from \"../../gleam_stdlib/gleam/dynamic/decode.mjs\";",
     case front_has_door(front) {
       True ->
@@ -4977,7 +4948,7 @@ fn shell_imports(
       "import * as failureDefinition from \"../failure.mjs\";",
       "import * as failureLoader from \"./load/failure.mjs\";",
     ]
-    // 0.19.0:失敗の頁を書かない面は yumemi の標準の失敗のページ(殻だけが import する。client.mjs には入らない)
+    // Standard failure page imported only by the shell (not bundled into `client.mjs`).
     None -> [
       "import * as standardFailure from \"../../yumemi/yumemi/front/standard_failure.mjs\";",
     ]
@@ -5081,7 +5052,9 @@ fn shell_page_tables(
     |> string.join("\n")
   "// A 1.0 declaration is a zero-argument function; evaluate it once here (a 0.x `pub const` is already a value).\n"
   <> "const resolveDecl = (value) => (typeof value === \"function\" ? value() : value);\n"
-  <> "const pageRoutes = [...route.routes];\n"
+  <> "const listToArray = (list) => { const out = []; for (let cur = list; List$isNonEmpty(cur); cur = List$NonEmpty$rest(cur)) out.push(List$NonEmpty$first(cur)); return out; };\n"
+  <> "const pageRoutes = listToArray(route.routes);\n"
+  <> "const apiRoutes = listToArray(api.routes);\n"
   <> "const pages = new Map([\n"
   <> page_rows
   <> "\n]);\n"
@@ -5094,8 +5067,7 @@ fn shell_page_tables(
   }
 }
 
-/// 失敗の頁(0.14.3)の表。Vars は `Failure`・`CurrentRoute`(空の字)と Layout の `Origin`・`AuthOrigin`、読みは
-/// Layout の Widget だけ(どれも optional。読めなければその Widget を描かない)。`failureDefinition` は宣言の module。
+/// Metadata table for a custom failure page (`Failure`, empty `CurrentRoute`, Layout `Origin`/`AuthOrigin`, optional Layout widgets).
 fn failure_spec_text(
   app: model.App,
   units: List(Unit),
@@ -5123,8 +5095,7 @@ fn failure_spec_text(
   <> "};\n"
 }
 
-/// 0.12 段 C:given は無くなった(`reloads` の戻りは out の span か頁の取り直し)。殻の runtime の givens の
-/// 表は空のまま(`shell_runtime_text` は Y6 の持ち場なので、空の表を読む形を残す)。
+/// `givens` is always empty (retained to keep the shell runtime contract unchanged).
 fn shell_given_rows(
   _app: model.App,
   _front: reader_front.Front,
@@ -5203,7 +5174,7 @@ fn shell_source_rows(
           Some(path) ->
             "      { theme: true, from: service.Service$"
             <> naming.pascal(source.service)
-            <> "$const, path: ["
+            <> "(), path: ["
             <> string.join(
               list.map(path, fn(step) {
                 "[" <> quoted(step.0) <> ", " <> bool_text(step.1) <> "]"
@@ -5216,7 +5187,7 @@ fn shell_source_rows(
       False -> {
         "      { service: service.Service$"
         <> naming.pascal(source.service)
-        <> "$const, "
+        <> "(), "
         <> shell_service_args(app, front, page, source.service)
         <> ", decoder: decode"
         <> naming.pascal(source.service)
@@ -5321,11 +5292,8 @@ fn generated_front_css(front: reader_front.Front) -> String {
   <> anchored_overlay_css(front)
 }
 
-/// `pin: css.AnchoredOverlay(..)` の Area を、開いた `el.opener` の下か上へ寄せる。
-/// CSS anchor positioning を支える browser だけに効く(`@supports`)── 支えない
-/// browser では今の Overlay と同じく UA の既定で中央に開き、backdrop も暗くなる。
-/// 寄せた Overlay は backdrop を暗くしない。同じ名の opener が複数あれば、anchor は
-/// 文書順で最後の 1 つ(CSS anchor positioning の規則)。
+/// Position `pin: css.AnchoredOverlay(..)` Areas relative to their `el.opener` inside `@supports`
+/// for CSS anchor positioning (falls back to default centered `<dialog>` with backdrop otherwise).
 fn anchored_overlay_css(front: reader_front.Front) -> String {
   let frames =
     list.append(
@@ -5378,7 +5346,7 @@ fn anchored_overlay_rule(
     "Above" -> "block-start"
     _ -> "block-end"
   }
-  // 始端をそろえる = ボタンの始端から終端の向きへ伸ばす
+  // Align inline start edges so the overlay extends toward inline end.
   let inline = case anchor.align {
     "AlignEnd" -> "span-inline-start"
     _ -> "span-inline-end"
@@ -5408,7 +5376,7 @@ fn anchored_overlay_rule(
   <> "::backdrop { background: transparent; }\n"
 }
 
-/// dashed-ident に書けない字を `_` にする。
+/// Replace characters disallowed in a CSS dashed-ident with `_`.
 fn css_ident(name: String) -> String {
   name
   |> string.to_graphemes
@@ -5435,19 +5403,15 @@ fn is_ident_char(char: String) -> Bool {
   }
 }
 
-/// 閉じた `<dialog>` を出さない(0.12.1)。UA の `dialog:not([open]) { display: none }` は作り手の Style の
-/// `display`(`Flow` ほか)に負けるので、`!important` で、`@layer` の中にも置く ── 層の中の `!important` は層の
-/// 外の `!important` より強い(`@layer` の無い browser は層の外の 1 行が効く)。
+/// Hide closed `<dialog>` elements with `!important` (both inside and outside `@layer`) so author
+/// `display` styles cannot override the UA `dialog:not([open]) { display: none }` rule.
 fn closed_dialog_css() -> String {
   "dialog:not([open]) { display: none !important; }\n"
   <> "@layer yumemi-closed-dialog { dialog:not([open]) { display: none !important; } }\n"
 }
 
-/// `hidden` の付いた要素を出さない(0.14.2)。UA の `[hidden] { display: none }` は作り手の Style の `display`
-/// (`Flow` ほか)に負けるので、閉じた dialog と同じ形で `!important` を、`@layer` の中にも置く。`el.fresh` の
-/// `[data-yumemi-fresh][hidden]` もこの規則に含まれる。`hidden="until-found"` だけは除く ── その値の UA の規則は
-/// `display` でなく `content-visibility: hidden` で、`display: none` にすると browser 内検索と URL の fragment が
-/// 中身を見つけて開けなくなる。
+/// Hide `[hidden]` elements with `!important` (inside and outside `@layer`), excluding
+/// `hidden="until-found"` which relies on `content-visibility: hidden` for find-in-page and fragment navigation.
 fn hidden_css() -> String {
   let rule =
     "[hidden]:not([hidden=until-found i]) { display: none !important; }"
@@ -5866,8 +5830,7 @@ fn static_area_rule(
     ]
     None -> []
   }
-  // Area の flow(GridTracks 以外)── その Area を flex / grid にする。表示に戻す
-  // media の規則では display を flow の側が書くので `display: block` を足さない。
+  // Area flow layout (non-GridTracks): skip adding `display: block` since flow rules manage display.
   let flow = case area.pin, area.flow_layout {
     "Overlay", _ -> []
     _, Some(flow) ->
@@ -5891,7 +5854,7 @@ fn static_area_rule(
       "  bottom: env(safe-area-inset-bottom);",
       "  z-index: 3;",
     ]
-    // 下端に着く棒:画面の下端(0)に留め、safe area の分は棒の内側の下の余白で持つ。
+    // Bottom-anchored bar: stick to viewport bottom and absorb safe-area inset as bottom padding.
     "BottomFlush" -> [
       "  position: sticky;",
       "  bottom: 0;",
@@ -5925,17 +5888,16 @@ fn shell_decoder_text(services: List(model.Service)) -> String {
     <> "  const decoded = decodeRun(raw, out_"
     <> service.module
     <> ".decoder());\n"
-    <> "  if (!(decoded instanceof Ok)) throw new Error(\"invalid "
+    <> "  if (!Result$isOk(decoded)) throw new Error(\"invalid "
     <> service.module
     <> " response\");\n"
-    <> "  return decoded[0];\n"
+    <> "  return Result$Ok$0(decoded);\n"
     <> "}\n"
   })
   |> string.concat
 }
 
-/// 面のどこかの Var が `CurrentRoute` を持つか。持たない面の shell には route の
-/// 分岐を出さない(足した語彙を使わない面の生成を変えないため)。
+/// Whether any Var in the face uses `CurrentRoute` (avoids emitting route branching otherwise).
 fn uses_current_route(front: reader_front.Front) -> Bool {
   front.layout.vars
   |> list.append(list.flat_map(front.pages, fn(page) { page.vars }))
@@ -5990,7 +5952,7 @@ fn shell_runtime_text(
   <> "  return rules.join(\"\\n\");\n"
   <> "}\n\n"
   <> "function frameValue(value, fallback) {\n"
-  <> "  return value instanceof Some ? value[0] : fallback;\n"
+  <> "  return Option$isSome(value) ? Option$Some$0(value) : fallback;\n"
   <> "}\n\n"
   <> "function mediaBlock(media, body) {\n"
   <> "  const query = media === \"tablet\"\n"
@@ -6023,14 +5985,14 @@ fn shell_runtime_text(
   <> "  return null;\n"
   <> "}\n\n"
   <> "function apiPathFor(serviceValue) {\n"
-  <> "  const entry = [...api.routes].find((item) => item.service === serviceValue);\n"
+  <> "  const entry = apiRoutes.find((item) => item.service === serviceValue);\n"
   <> "  if (!entry) throw new Error(\"missing front API route\");\n"
   <> "  return entry.path;\n"
   <> "}\n\n"
   <> "function argsFor(vars, mapping) {\n"
   <> "  return Object.fromEntries(mapping.map(([name, field, optional]) => {\n"
   <> "    const value = vars[field];\n"
-  <> "    return [name, optional && typeof value === \"string\" ? new Some(value) : value];\n"
+  <> "    return [name, optional && typeof value === \"string\" ? Option$Some(value) : value];\n"
   <> "  }));\n"
   <> "}\n\n"
   <> "async function readFromApp(app, request, serviceValue, args) {\n"
@@ -6038,14 +6000,14 @@ fn shell_runtime_text(
   <> "  const path = apiPathFor(serviceValue).replace(/:([A-Za-z0-9_]+)/g, (_, name) => {\n"
   <> "    used.add(name);\n"
   <> "    const arg = args[name];\n"
-  <> "    const value = arg instanceof Some ? arg[0] : arg;\n"
+  <> "    const value = Option$isSome(arg) ? Option$Some$0(arg) : arg;\n"
   <> "    if (typeof value !== \"string\") throw new Error(\"missing service path arg: \" + name);\n"
   <> "    return encodeURIComponent(value);\n"
   <> "  });\n"
   <> "  const target = new URL(path, request.url);\n"
   <> "  for (const [name, arg] of Object.entries(args)) {\n"
   <> "    if (used.has(name)) continue;\n"
-  <> "    const value = arg instanceof Some ? arg[0] : arg;\n"
+  <> "    const value = Option$isSome(arg) ? Option$Some$0(arg) : arg;\n"
   <> "    if (typeof value === \"string\") target.searchParams.set(name, value);\n"
   <> "  }\n"
   <> "  return app.fetch(new Request(target, request));\n"
@@ -6053,22 +6015,21 @@ fn shell_runtime_text(
   <> case include_theme {
     True ->
       "function pageTheme(path, value) {\n"
-      <> "  if (value === undefined || value === null) return Option$None$const;\n"
+      <> "  if (value === undefined || value === null) return Option$None();\n"
       <> "  for (const [field, optional] of path) {\n"
       <> "    value = value[field];\n"
-      <> "    if (value instanceof Some) value = value[0];\n"
-      <> "    else if (optional || value === undefined || value === null) return Option$None$const;\n"
+      <> "    if (Option$isSome(value)) value = Option$Some$0(value);\n"
+      <> "    else if (optional || value === undefined || value === null) return Option$None();\n"
       <> "  }\n"
-      <> "  return new Some(value);\n"
+      <> "  return Option$Some(value);\n"
       <> "}\n\n"
     False ->
       "function pageTheme(definition, root) {\n"
-      <> "  if (!(definition.theme instanceof Some)) return Option$None$const;\n"
-      <> "  return root[definition.theme[0]] ?? Option$None$const;\n"
+      <> "  if (!Option$isSome(definition.theme)) return Option$None();\n"
+      <> "  return root[Option$Some$0(definition.theme)] ?? Option$None();\n"
       <> "}\n\n"
   }
-  // 0.14.3:平文は門の `plain`(頁を求める要求なら失敗の頁に替わる印を門と共に持つ)。0.19.0 から失敗の頁の無い面も
-  // 同じ字(標準の失敗のページに替わる)
+  // Delegate plain-text failures to `gate.plain` (renders the custom or standard failure page for document requests).
   <> "function failure(status, body) {\n"
   <> "  return gate.plain(status, body);\n"
   <> "}\n\n"
@@ -6104,7 +6065,7 @@ fn shell_runtime_text(
   <> "    }\n"
   <> "    if (!response.ok) {\n"
   <> "      if (response.status === 403) return failure(403, \"forbidden\");\n"
-  <> "      if (response.status === 404 && !source.root) { values.push(Option$None$const); continue; }\n"
+  <> "      if (response.status === 404 && !source.root) { values.push(Option$None()); continue; }\n"
   <> "      if (response.status === 404) return failure(404, \"not found\");\n"
   <> "      // A 5xx from a read is a 503 unavailable, as at the gate; the original status and cause go to the log (0.12).\n"
   <> "      if (response.status >= 500) {\n"
@@ -6125,7 +6086,7 @@ fn shell_runtime_text(
     True -> "    read.set(source.service, decoded);\n"
     False -> "    if (source.root) root = decoded;\n"
   }
-  <> "    values.push(source.optional ? new Some(decoded) : decoded);\n"
+  <> "    values.push(source.optional ? Option$Some(decoded) : decoded);\n"
   <> "  }\n"
   <> "  const givens = [];\n"
   <> "  for (const given of matched.spec.givens) {\n"
@@ -6207,7 +6168,7 @@ fn shell_runtime_text(
     False -> "    return standardPage(request, failure(404, \"not found\"));\n"
   }
   <> "  }\n"
-  // 0.19.0:失敗の頁の無い面も断片の口を `guarded` で包む(描画の例外は字の 500 unavailable)
+  // Wrap fragment rendering in `guarded` so render exceptions return a plain 500 unavailable.
   <> case include_door, include_failure {
     True, _ ->
       "  // 0.14: Block fragments (`Fixed` Blocks too since 0.14.1). They come after the gate, on the same path as pages (no counting mark).\n"
@@ -6230,11 +6191,9 @@ fn shell_runtime_text(
   }
 }
 
-/// 標準の失敗のページ(0.19.0、`src/failure.gleam` の無い面)の runtime。字の失敗(`gate.plain`)を、ページを求める要求
-/// (`gate.wantsPage`)なら yumemi の標準のページ(`yumemi/front/standard_failure.mjs`)で返す。status は元のまま。
-/// 門で止めた失敗も、門を通った後の失敗も同じ 1 枚(Layout も API も使わない)。`x-yumemi-failure` は付けない ── client
-/// 遷移(`navigate.mjs`)は 200 でない応答としてページを読み直し、標準のページが出る。描画の例外は失敗の頁の面と同じ
-/// `guarded` で 500 にする。
+/// Runtime wrapper for the standard failure page (when `src/failure.gleam` is absent):
+/// renders `yumemi/front/standard_failure.mjs` for document requests while keeping the HTTP status.
+/// Omits `x-yumemi-failure` so `navigate.mjs` triggers a full reload on non-200 responses.
 fn shell_standard_text() -> String {
   "// 0.19.0: for a request that asks for a page, a text failure becomes yumemi's standard failure page (the status stays).\n"
   <> "async function standardPage(request, response) {\n"
@@ -6261,9 +6220,8 @@ fn shell_standard_text() -> String {
   <> "}\n\n"
 }
 
-/// 失敗の頁(0.14.3)の runtime。平文の失敗(`gate.plain`)を、頁を求める要求(`gate.wantsPage`)なら面の失敗の頁で
-/// 返す(状態は元の値、印 `x-yumemi-failure: <status>`)。失敗の頁が描けない(Origin の env が無い・描画の例外)とき
-/// は平文のまま ── 失敗の頁から失敗の頁へ回さない。描画の例外は log に出して 500 の unavailable。
+/// Runtime wrapper for a custom failure page: renders the failure page for document requests
+/// with `x-yumemi-failure: <status>`. Falls back to plain text if rendering fails to avoid recursion.
 fn shell_failure_text() -> String {
   "// 0.14.3: the kind of failure (the `Failure` value). 401 and 403 are forbidden, 5xx is unavailable, other 4xx are not_found.\n"
   <> "function failureKind(status) {\n"
@@ -6295,14 +6253,14 @@ fn shell_failure_text() -> String {
   <> "  if (vars === null) return null;\n"
   <> "  const values = [vars];\n"
   <> "  if (!framed) {\n"
-  <> "    const html = to_document_string(failureSpec.loader.render_bare(failureSpec.loader.load(...values, ...failureSpec.sources.map(() => Option$None$const))));\n"
+  <> "    const html = to_document_string(failureSpec.loader.render_bare(failureSpec.loader.load(...values, ...failureSpec.sources.map(() => Option$None()))));\n"
   <> "    return htmlWithGridCss(html, failureSpec.layout);\n"
   <> "  }\n"
   <> "  for (const source of failureSpec.sources) {\n"
-  <> "    let value = Option$None$const;\n"
+  <> "    let value = Option$None();\n"
   <> "    try {\n"
   <> "      const response = await readFromApp(env.APP, request, source.service, argsFor(vars, source.args));\n"
-  <> "      if (response.ok) value = new Some(source.decoder(await response.json()));\n"
+  <> "      if (response.ok) value = Option$Some(source.decoder(await response.json()));\n"
   <> "      else {\n"
   <> "        console.error(\"yumemi shell: failure widget read error\", response.status);\n"
   <> "        await response.body?.cancel();\n"
@@ -6348,7 +6306,7 @@ fn shell_failure_text() -> String {
   <> "}\n\n"
 }
 
-/// 頁の Vars を組む字(renderPage と、0.14 の断片の口 renderBlock が同じ字を使う)。
+/// Shared snippet constructing page `Vars` for both `renderPage` and `renderBlock`.
 fn shell_vars_text(include_route: Bool) -> String {
   ""
   <> "  const vars = {};\n"
@@ -6362,7 +6320,7 @@ fn shell_vars_text(include_route: Bool) -> String {
   <> "      value = matched.params[source.name];\n"
   <> "    } else if (source.type === \"query\") {\n"
   <> "      const found = query.get(source.name);\n"
-  <> "      value = found === null || found.trim() === \"\" ? Option$None$const : new Some(found);\n"
+  <> "      value = found === null || found.trim() === \"\" ? Option$None() : Option$Some(found);\n"
   <> "    } else if (source.type === \"origin\") {\n"
   <> "      const envName = \"PUBLIC_\" + source.name.toUpperCase() + \"_ORIGIN\";\n"
   <> "      const origin = env[envName];\n"
@@ -6399,8 +6357,8 @@ fn shell_vars_text(include_route: Bool) -> String {
   <> "      }\n"
   <> "      const subject = session?.anonymous === true ? undefined : session?.subject;\n"
   <> "      const found = source.name === \"SubjectHandle\" ? subject?.handle : subject?.id;\n"
-  <> "      if (typeof found === \"string\") value = field.optional ? new Some(found) : found;\n"
-  <> "      else if (field.optional) value = Option$None$const;\n"
+  <> "      if (typeof found === \"string\") value = field.optional ? Option$Some(found) : found;\n"
+  <> "      else if (field.optional) value = Option$None();\n"
   <> "      else return failure(401, \"unauthorized\");\n"
   <> "    } else {\n"
   <> "      return failure(500, \"invalid variable source\");\n"
@@ -6409,11 +6367,9 @@ fn shell_vars_text(include_route: Bool) -> String {
   <> "  }\n"
 }
 
-/// 断片の口(0.14)。`x-yumemi-block: <name>` の要求で、その頁の `Live` か `Fixed`(0.14.1)の Block の読み(と 404・
-/// 403 の意味を保つ頁と Layout の `!optional` の読み)だけを叩き、`<style>` と包んだ Block(`Live` は
-/// `<yumemi-live>`、`Fixed` は `<yumemi-block>`)だけを返す。Layout の `optional` の読みと givens は叩かない。
-/// 頁の Block でない名(Layout・`Widget` の Block を含む)・読めない(403・404)は頁と同じ status ── client は頁ごと
-/// 取り直す(`Live`)か null を返す(`yumemi.block`)。Service を読まない Block(`In = Nil`)は Vars だけで描く。
+/// Fragment endpoint handling `x-yumemi-block: <name>`: fetches only that `Live`/`Fixed` Block's
+/// read (plus `!optional` Page/Layout reads for 403/404 fidelity) and returns `<style>` + wrapped Block.
+/// Returns the matching error status for unknown blocks or access errors.
 fn shell_block_text(include_route: Bool, include_live: Bool) -> String {
   case include_live {
     True ->
@@ -6459,7 +6415,7 @@ fn shell_block_text(include_route: Bool, include_live: Bool) -> String {
   <> "    }\n"
   <> "    if (!response.ok) {\n"
   <> "      if (response.status === 403) return failure(403, \"forbidden\");\n"
-  <> "      if (response.status === 404 && !source.root) { value = Option$None$const; continue; }\n"
+  <> "      if (response.status === 404 && !source.root) { value = Option$None(); continue; }\n"
   <> "      if (response.status === 404) return failure(404, \"not found\");\n"
   <> "      if (response.status >= 500) {\n"
   <> "        console.error(\"yumemi shell: block read error\", response.status, await response.text().catch(() => \"\"));\n"
@@ -6476,7 +6432,7 @@ fn shell_block_text(include_route: Bool, include_live: Bool) -> String {
     False -> ""
   }
   <> "    const decoded = source.decoder(await response.json());\n"
-  <> "    value = source.optional ? new Some(decoded) : decoded;\n"
+  <> "    value = source.optional ? Option$Some(decoded) : decoded;\n"
   <> "  }\n"
   <> "  if (live.service !== null && value === undefined) return failure(500, \"block source is missing\");\n"
   <> "  const body = to_fragment_string(live.service === null ? live.render(vars) : live.render(vars, value));\n"
@@ -6604,7 +6560,7 @@ fn generated_draft_units(app: model.App, hashes: hash.Hashes) -> List(Unit) {
   })
 }
 
-// ── Out の写し ──────────────────────────────────────────────────────────────
+// ── Out codecs ─────────────────────────────────────────────────────────────
 
 type Scope {
   Scope(module: String, imports: List(glance.Definition(glance.Import)))
@@ -9294,9 +9250,9 @@ fn without(values: List(String), value: String) -> List(String) {
   list.filter(values, fn(item) { item != value })
 }
 
-// ── 記述面・頁の色・生の CSS の条文(0.12 段 B)── 面の file を見る検査 ──────────
+// ── Surface, theme, and raw CSS validation checks ──────────────────────────
 
-/// 第 2・26〜30 条と、生の CSS の規則の数え(exit 0 の警告、面ごとに 1 行)。
+/// Validate face dependencies, theme/page rules, and count raw CSS rules (exit-0 warning per face).
 pub fn surface_notes(
   app: model.App,
   units: List(Unit),
@@ -9322,12 +9278,12 @@ pub fn surface_notes(
         _ -> False
       }
     })
-  // 0.16.0:面が依存する kit の逃げ道(種は束ねた数)と、補助の JS(`src/escapes/lib/`)。どちらも無ければ行は今までの字のまま
+  // Report bundled kit escapes and helper JS (`src/escapes/lib/`) when present.
   let kit_escapes = kit_lock.kit_escapes(package.path)
   let kit_kinds =
     list.fold(kit_escapes, 0, fn(total, pair) { total + list.length(pair.1) })
   let #(lib_files, lib_lines) = escape_lib_lines(package.path)
-  // か所は、面の ★ から逃げ道を持つ kit の module を呼んだ所の数(design.v0 の「辿るのが重ければ」の落とし方)
+  // Count call sites from face source into kit modules that declare escapes.
   let kit_calls =
     list.fold(package.units, 0, fn(total, unit) {
       total
@@ -9403,12 +9359,12 @@ pub fn surface_notes(
   ])
 }
 
-/// unit の中の `gen/escapes` ほかの関数の参照(module の道)。
+/// Module paths referencing `gen/escapes` or similar helpers inside a unit.
 fn unit_references(unit: Unit) -> List(String) {
   reader_front.module_references(unit)
 }
 
-/// 面の `src/escapes/*.mjs` の名(並べた順)。
+/// Sorted escape module names under the face's `src/escapes/*.mjs`.
 fn escape_names(package: face.Package) -> List(String) {
   case simplifile.read_directory(package.path <> "/src/escapes") {
     Ok(entries) ->
@@ -9432,13 +9388,13 @@ fn valid_escape_name(name: String) -> Bool {
   }
 }
 
-/// 第 5・6 条:`src/escapes/` の外の `.mjs`、逃げ道の名の形、`mount` の export。`skip_gen` なら面の `src/gen/`(生成器の
-/// 出力先)を外す。kit の生成物は `src/<kit>/gen/escapes.gleam` だけなので、kit の `src/gen/` の `.mjs` は外さずに止める。
+/// Check `.mjs` files outside `src/escapes/`, escape naming rules, and `mount` exports.
+/// When `skip_gen` is true, excludes the face's `src/gen/` output directory (not skipped for kits).
 fn escape_notes(
   package: face.Package,
   skip_gen: Bool,
 ) -> #(List(stop.Note), List(String)) {
-  // 0.16.0:`src/escapes/` の下の dir は `lib/`(補助の JS、`mount` を求めず行数を数える)だけ。他の dir の下の .mjs は外と同じに止める
+  // Only `src/escapes/lib/` is allowed as a subdirectory (helper JS without requiring `mount`).
   let outside =
     mjs_files(package.path <> "/src", "")
     |> list.filter(fn(path) {
@@ -9524,7 +9480,7 @@ fn mjs_files(root: String, prefix: String) -> List(String) {
   }
 }
 
-/// 第 43 条:`el.static_src` の path が `priv/static` に無い(literal でないのは reader が止める)。
+/// Check that literal `el.static_src` paths exist under `priv/static`.
 fn static_src_notes(package: face.Package) -> List(stop.Note) {
   package.units
   |> list.flat_map(reader_front.static_src_paths)
@@ -9542,12 +9498,12 @@ fn static_src_notes(package: face.Package) -> List(stop.Note) {
   })
 }
 
-/// kit の `gleam.toml` と `src/` に当てる第 2・5・6 条(0.16.0)。`package` は kit を面と同じ形にしたもの。
+/// Run face surface/escape checks on a kit's `gleam.toml` and `src/`.
 pub fn kit_package_notes(package: face.Package) -> List(stop.Note) {
   list.append(lustre_notes(package), escape_notes(package, False).0)
 }
 
-/// `src/escapes/lib/*.mjs`(補助の JS)の file の数と行の数。
+/// Count files and lines under `src/escapes/lib/*.mjs` (helper JS).
 pub fn escape_lib_lines(dir: String) -> #(Int, Int) {
   case simplifile.read_directory(dir <> "/src/escapes/lib") {
     Ok(entries) ->
@@ -9566,8 +9522,7 @@ pub fn escape_lib_lines(dir: String) -> #(Int, Int) {
 @external(javascript, "../../gen_ffi.mjs", "line_count")
 fn line_count(text: String) -> Int
 
-/// kit の `src/<kit>/gen/escapes.gleam`(0.16.0、第 50 条で作り直して比べる):逃げ道ごとに
-/// `<yumemi-escape name="<kit>.<name>">` を出す関数。面の `src/gen/escapes.gleam` と同じ形。
+/// Generate kit `src/<kit>/gen/escapes.gleam` emitting `<yumemi-escape name="<kit>.<name>">`.
 pub fn kit_escapes_text(kit: String, names: List(String)) -> String {
   header(kit <> "/src/escapes/*.mjs", digest.short(string.join(names, ",")))
   <> "
@@ -9581,7 +9536,7 @@ import yumemi/front/el
 " }))
 }
 
-/// `src/gen/escapes.gleam`:逃げ道ごとに `<yumemi-escape name>` を出す関数。
+/// Generate face `src/gen/escapes.gleam` emitting `<yumemi-escape name>`.
 fn escapes_text(package: face.Package, names: List(String)) -> String {
   header(
     package.name <> "/src/escapes/*.mjs",
@@ -9598,7 +9553,7 @@ import yumemi/front/el
 " }))
 }
 
-/// 第 2 条:面の `gleam.toml` の直接の依存に lustre / sketch_lustre が無い(0.12 段 C で例外は無くなった)。
+/// Ensure the face's `gleam.toml` does not directly depend on `lustre` or `sketch_lustre`.
 fn lustre_dependency_notes(
   package: face.Package,
   front: reader_front.Front,
@@ -9648,7 +9603,7 @@ fn direct_dependencies(toml: String) -> List(String) {
   |> fn(acc) { list.reverse(acc.1) }
 }
 
-/// 第 26 条:Shell の `theme` の 3 色は `#rrggbb` の literal、地の画像は `priv/static` に在る。
+/// Validate Shell `theme` colors are `#rrggbb` literals and background images exist under `priv/static`.
 fn shell_theme_notes(
   package: face.Package,
   front: reader_front.Front,
@@ -9698,7 +9653,7 @@ fn shell_theme_notes(
   }
 }
 
-/// 第 27 条:`theme: Some(name)` の Page の source のどれかの Out に `theme.PageTheme` がある。
+/// Ensure Pages declaring `theme: Some(name)` receive a `theme.PageTheme` in some source `Out`.
 fn page_theme_notes(
   app: model.App,
   units: List(Unit),
@@ -9737,8 +9692,8 @@ fn page_theme_notes(
   })
 }
 
-/// 第 28〜30 条と規則の数え。同じ file を 2 か所で読んでも 1 回と数え、検査も 1 回(0.12 段 C、Y2 柏木 P1-4)。
-/// 戻りは #(停止の Note, file の数, 規則の数)。数えは面ごとの逃げ道の 1 行に入る。
+/// Validate raw CSS rules and count files/rules (deduplicating files referenced multiple times).
+/// Returns `#(notes, file_count, rule_count)`.
 fn raw_css_notes(
   package: face.Package,
   front: reader_front.Front,
@@ -9824,40 +9779,40 @@ fn static_file_exists(package: face.Package, path: String) -> Bool {
   }
 }
 
-// ── interactive Component の生成物(0.12 段 C、51 v6「interactive Component の生成物」)────────────
+// ── Interactive Component generation ───────────────────────────────────────
 //
-// Service ごとの live module(`src/gen/live/<name>.gleam`)は `Args`・`Field`・`Error`・`When`・`Slot` と
-// `bind`・`bind_check`・`bind_choice`・`bind_file`・`when`・`out`・`send` を出す。State・Event・update は無い。
-// `src/gen/interactive.gleam` は Component ごとに SSR の関数を出し、client.mjs は Component の表を runtime
-// (`yumemi/front/interactive.mjs`)に渡す。
+// Each Service gets a live module (`src/gen/live/<name>.gleam`) exporting `Args`, `Field`, `Error`,
+// `When`, `Slot`, and `bind`/`bind_check`/`bind_choice`/`bind_file`/`when`/`out`/`send`.
+// `src/gen/interactive.gleam` emits SSR functions per Component; `client.mjs` passes the
+// Component table to `yumemi/front/interactive.mjs`.
 
-/// live module 1 つ(Component の `calls` の 1 要素)。
+/// One live module (corresponding to one entry in a Component's `calls`).
 type LiveTarget {
   LiveTarget(
-    /// live module の名(snake)。送りの印 `data-yumemi-send` と control の name の前置きも同じ
+    /// Snake-case live module name (used for `data-yumemi-send` and control name prefixes).
     name: String,
-    /// GENERATED の source
+    /// Name of the generated source module.
     source: String,
     input_hash: String,
     method: String,
-    /// `:name` の穴を持つ path
+    /// Path template containing `:name` placeholders.
     path: String,
     args: List(LiveArg),
     errors: List(glance.Variant),
-    /// 要件(`requires`・attached の `NeedsDeclared`)が断るときの構成子の名で、`errors` に無いもの(0.12.1)。
-    /// live module の `Error` には足し、client の表では `refused`(Service の `Error`)と分けて `requires` に置く
+    /// Requirement refusal variants (`requires` / `NeedsDeclared`) not already in `errors`.
+    /// Added to the live module's `Error` type and placed under `requires` (separate from `refused`) in the client table.
     requires: List(String),
-    /// Slot の構成子の名 → Out の欄の道
+    /// Mapping from `Slot` variant name to `Out` field path.
     slots: List(#(String, String)),
     read: Bool,
-    /// Out の木に List がある(読みの戻りは頁の取り直し)
+    /// Whether the `Out` type tree contains a `List` (read results trigger a full reload).
     list_out: Bool,
-    /// file の上げ口そのもの(本文が file、戻りは `{key}`)
+    /// Direct file upload endpoint (file body, `{key}` response).
     upload: Bool,
-    /// Out の欄の名(GoTo の穴の検査、第 15 条)。202 の Reply を返す Service は穴を検査しない
+    /// `Out` field names for validating `GoTo` placeholders (ignored for 202 `Reply` Services).
     out_fields: List(String),
     accepting: Bool,
-    /// attached の口(`Entry`)。Service でないので after_send の組を持てない(戻りの後は Stay)
+    /// Attached endpoint (`Entry`); cannot carry `after_send` hooks (always stays on page).
     entry: Bool,
   )
 }
@@ -9973,7 +9928,7 @@ fn live_target(
             method: route.method,
             path: colon_path(route.path),
             args: case upload {
-              // file を上げるか、file が無ければ `from` の URL を写す(0.11.4 H5 の copy_from)
+              // Upload a file, or copy from the `from` URL when no file is provided.
               True -> [
                 LiveArg(
                   name: "file",
@@ -10031,7 +9986,8 @@ fn gl_type_has_list(type_: glance.Type) -> Bool {
   }
 }
 
-/// Spec から写せる制約検証(`live.Constraint` の構成子の字)。属性に写らない Spec は server に任せる。
+/// Translate a `Spec` into HTML constraint validation descriptors (`live.Constraint` constructors).
+/// Unsupported specs remain server-validated only.
 fn arg_constraints(
   app: model.App,
   units: List(Unit),
@@ -10087,9 +10043,8 @@ fn arg_constraints(
               case
                 g.labelled(expression, "regex") |> option.then(g.string_value)
               {
-                // glance の String は書いた escape のまま(`"\\d"` は `\` 2 つ)なので、quoted で escape を
-                // 重ねずにそのまま literal に戻す ── 重ねると `\d` が `\\d`(backslash と d)になり、正しい値を
-                // browser の制約検証が拒む
+                // Preserve glance's raw escape sequences verbatim (`"\\d"` stays `\d` in output)
+                // instead of double-escaping via `quoted`, which would break browser regex validation.
                 Some(regex) -> [
                   "live.Pattern(\""
                   <> string.replace(html_pattern(regex), "\n", "\\n")
@@ -10106,7 +10061,7 @@ fn arg_constraints(
   }
 }
 
-/// HTML の `pattern` は全体に暗に掛かるので、正規表現の頭と尾の `^` / `$` を落とす。
+/// Strip leading `^` and trailing `$` since HTML `pattern` anchors the whole value implicitly.
 fn html_pattern(regex: String) -> String {
   let regex = case string.starts_with(regex, "^") {
     True -> string.drop_start(regex, 1)
@@ -10308,8 +10263,8 @@ fn live_module_text(target: LiveTarget) -> String {
   <> "}\n"
 }
 
-/// `src/gen/interactive.gleam`:Component ごとに、calls の順の Args(と view が受けるなら With)を受けて
-/// タグの中に form と view を描く関数。
+/// Generate `src/gen/interactive.gleam`: SSR wrapper functions per Component taking Args in `calls`
+/// order (plus `With` when expected by `view`).
 fn interactive_text(
   package: face.Package,
   front: reader_front.Front,
@@ -10393,7 +10348,7 @@ fn interactive_text(
   )
 }
 
-/// `gen/interactive` に関数を出す Component(view があり、calls の Service が全部 live を持つ)。
+/// Components emitted into `gen/interactive` (have a `view` and all `calls` have live modules).
 fn placeable_components(
   front: reader_front.Front,
   targets: List(LiveTarget),
@@ -10429,7 +10384,7 @@ fn then_json(then: reader_front.Then, front: reader_front.Front) -> String {
   }
 }
 
-/// `Route` の variant 名(`gen/route.gleam`)→ Page の route の綴り。
+/// Map a `Route` variant name (`gen/route.gleam`) to its Page route pattern.
 fn route_path_for(
   front: reader_front.Front,
   variant: String,
@@ -10440,7 +10395,7 @@ fn route_path_for(
   |> option.from_result
 }
 
-/// Page の閉じた enum `Route` の variant 名(フォルダの道の各段を PascalCase にしてつなぐ、根は `Root`)。
+/// Closed `Route` enum variant name for a Page (PascalCase segments joined; root is `Root`).
 pub fn route_variant(page: reader_front.Page) -> String {
   case page.path {
     [] -> "Root"
@@ -10452,9 +10407,8 @@ fn json_quoted(value: String) -> String {
   quoted(value)
 }
 
-/// live module の Args の欄の型(Block が初期値を型で書く、51 v6「interactive Component の生成物」)。
-/// 値型・Id・列挙・日付ほか、Bool / Int / Float でないスカラは back が文字列で読むので String。record・組・
-/// Dict は第 11 条で止める(型で書く形が無い)。
+/// Gleam type for an Args field in a live module. Non-Bool/Int/Float scalars map to `String`
+/// (matching backend decoding); records, tuples, and Dicts are rejected during validation.
 fn wire_gleam_type(wire: Wire) -> String {
   case wire {
     ScalarWire(kind) -> kind_gleam_type(kind)
@@ -10473,7 +10427,7 @@ fn kind_gleam_type(kind: ScalarKind) -> String {
   }
 }
 
-/// Args の欄の値 `value`(Gleam の式)を `data-yumemi-args` の JSON の字に写す式(`live.json_*`)。
+/// Expression encoding an Args field value into JSON text for `data-yumemi-args` (`live.json_*`).
 fn wire_encode(wire: Wire, value: String) -> String {
   case wire {
     ScalarWire(kind) -> kind_encoder(kind) <> "(" <> value <> ")"
@@ -10526,7 +10480,7 @@ fn kind_name(kind: ScalarKind) -> String {
   }
 }
 
-/// client.mjs に焼く Component の表(タグ → Service ごとの method・path・Args の型・After、reloads)。
+/// Component metadata table embedded in `client.mjs` (tag -> Service method/path/Args/After/reloads).
 fn interactive_table(
   front: reader_front.Front,
   targets: List(LiveTarget),
@@ -10639,8 +10593,7 @@ fn interactive_table(
   <> "}"
 }
 
-/// `when` の枝を隠す規則(51 v6「状態の写し」)。隠す側で書き、`:state()` の有る browser と無い browser の
-/// 2 通り(`@supports selector(:state(x))` の中と外の属性)。
+/// CSS rules hiding inactive `when` branches using both `@supports selector(:state(x))` and fallback attributes.
 fn interactive_state_css(
   front: reader_front.Front,
   targets: List(LiveTarget),
@@ -10664,7 +10617,7 @@ fn interactive_state_css(
               #(svc <> ".idle", [sent], True),
               #(svc <> ".waiting", ["waiting", sent], False),
               #(svc <> ".succeeded", ["ok", sent], False),
-              // Failed は断り(Refused の符号)でない失敗だけ(0.12.1)── runtime が `failed` を立てる
+              // `Failed` matches non-`Refused` failures only (runtime sets `failed`).
               #(svc <> ".failed", ["failed", sent], False),
               ..list.map(live_errors(target), fn(variant) {
                 let code = "refused-" <> kebab(variant.name)
@@ -10688,7 +10641,7 @@ fn interactive_state_css(
       ) {
         let #(tag, when, names, shown_unless) = row
         let selector = case shown_unless {
-          // Idle:その送りの sent が立てば隠す
+          // `Idle`: hide once that submission sets `sent`.
           True -> tag <> on(names)
           False -> tag <> ":not(" <> on(names) <> ")"
         }
@@ -10710,7 +10663,7 @@ fn interactive_state_css(
   }
 }
 
-/// emit の側で見る interactive Component の条文(Service の model と route の要るもの)。
+/// Emit-phase validation checks for interactive Components (requiring Service models and routes).
 pub fn interactive_notes(
   app: model.App,
   back_units: List(Unit),
@@ -10737,7 +10690,7 @@ pub fn interactive_notes(
     let writes = list.filter(mine, fn(target) { !target.read && !target.entry })
     let row_names =
       list.map(component.after_send, fn(row) { naming.snake(row.service) })
-    // 第 12 条
+    // Reject duplicate `After` actions on the same Service call.
     let after_missing =
       writes
       |> list.filter(fn(target) { !list.contains(row_names, target.name) })
@@ -10769,8 +10722,7 @@ pub fn interactive_notes(
       |> list.map(fn(name) {
         conflict("after_send has two pairs for " <> name <> " (article 12)")
       })
-    // 第 11 条:Args の欄の初期値は型で書く。record・組・Dict・スカラでない要素の List の欄は型で書く形が
-    // 無いので止める(JSON の字を Block に書かせない)
+    // Reject Args fields with no typed initial-value representation (records, tuples, Dicts, non-scalar Lists).
     let json_args =
       list.flat_map(mine, fn(target) {
         target.args
@@ -10784,7 +10736,7 @@ pub fn interactive_notes(
           )
         })
       })
-    // 第 15 条:GoTo の path の穴は Out の同じ名の欄
+    // Validate `GoTo` path placeholders match fields on `Out`.
     let goto =
       list.flat_map(component.after_send, fn(row) {
         let target =
@@ -10803,7 +10755,7 @@ pub fn interactive_notes(
                     <> route
                     <> " is not a Page of this face (article 15)",
                   ))
-                // 失敗の本文(`{code, ..}`)は Out でないので、error 側の穴は埋められない
+                // Error bodies (`{code, ..}`) are not `Out`, so error-branch placeholders cannot be filled.
                 Some(path) if failed ->
                   case path_holes(path) {
                     [] -> Error(Nil)
@@ -10840,7 +10792,7 @@ pub fn interactive_notes(
           }
         })
       })
-    // 第 14 条:List でない Field の 2 回目の bind
+    // Reject binding the same non-List Field more than once.
     let twice =
       component.live_calls
       |> list.filter(fn(call) {
@@ -10882,7 +10834,7 @@ pub fn interactive_notes(
           <> " (not a List) more than once (article 14)",
         )
       })
-    // 第 20 条:書きに send が無い、読みに send も reloads も無い、一覧の読みに send がある
+    // Validate send/reloads presence for writes, reads, and list reads.
     let sends =
       component.live_calls
       |> list.filter(fn(call) { call.function == "send" })
@@ -10914,7 +10866,7 @@ pub fn interactive_notes(
           <> " has send though its Out is a list read (article 20) — draw a list by fetching the page again with reloads",
         )
       })
-    // 第 17 条
+    // Validate list-read Components have a matching query `Var` on their Page.
     let reloads = case component.reloads {
       None -> []
       Some(reloads) ->
@@ -10990,8 +10942,8 @@ fn with_notes(
   list.append(first, rest())
 }
 
-/// 第 17 条の一覧の形:Component を置いた Block の Service(`In`)が `read` で、Block の載る Page に
-/// `Var(<field>, Query(<field>))` がある(行は頁の loader が読み、Block が SSR で描く)。
+/// Verify that a list-read Component placed in a Block whose Service takes a `read` has a matching
+/// `Var(<field>, Query(<field>))` on the containing Page so the loader supplies initial SSR rows.
 fn list_reload_notes(
   front: reader_front.Front,
   component: reader_front.Component,

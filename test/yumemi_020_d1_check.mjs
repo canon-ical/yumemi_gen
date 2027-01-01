@@ -1,13 +1,13 @@
-// yumemi-020-d1(0.20.0 の便 D1)── 普通の Postgres の口(`src/yumemi/server/postgres.mjs`)を母艦の本物の PostgreSQL に
-// つないで確かめる。出力は 1 行 1 件の `ok <名>` / `NG <名> ── <理由>`。`yumemi_020_d1_test.gleam` が子の node で回す。
+// Tests the standard Postgres connector (`src/yumemi/server/postgres.mjs`) against a real local PostgreSQL.
+// Emits one `ok <name>` / `NG <name> ── <reason>` per line; run in a child Node process by `yumemi_020_d1_test.gleam`.
 //
-// - PostgreSQL は `/usr/lib/postgresql/<版>/bin` の 18(無ければ在る中の一番新しい版)を、空きの port で build の下に起こし、
-//   終わりに pid で止める。`ready to accept connections` の log の行で待つ(時刻の閾値は置かない)
-// - 途中の切断は自分の中継(TCP)で起こす:文の字に印(`/* d1_cut_… */`)が在る送りを見たら、その接続を DB へ送らずに切る
-//   (印ごとに 1 回)。サーバが接続を落とす形は `pg_terminate_backend`(57P01)で起こす
-// - Workers は workerd の上の Worker(`yumemi_020_d1_worker.mjs`)。Hyperdrive の binding は workerd の config の
-//   `hyperdrive` で組み、送り先を中継にする(Worker が見る `HYPERDRIVE.connectionString` は workerd が作る)
-// - 合否は真か偽の性質だけ(行の値・code・status・どの接続に印が載ったか・行が残ったか)。ms・回数の線は置かない
+// - Starts PostgreSQL 18 (or the newest installed version under `/usr/lib/postgresql/<ver>/bin`) on a free port
+//   under `build/` and stops it by PID on exit. Waits for the `ready to accept connections` log line (no fixed timeout).
+// - Mid-query disconnects use a local TCP relay: when a statement containing an armed marker (`/* d1_cut_... */`)
+//   is seen, the relay drops that connection once without forwarding. Server drops use `pg_terminate_backend` (`57P01`).
+// - Workers runs `yumemi_020_d1_worker.mjs` on workerd with a configured `hyperdrive` binding pointing at the relay
+//   (workerd synthesizes `HYPERDRIVE.connectionString`).
+// - Assertions check boolean/value properties only (rows, code, status, which connection saw a marker, persistence).
 import fs from "node:fs";
 import os from "node:os";
 import net from "node:net";
@@ -27,13 +27,13 @@ const lines = [];
 const check = (name, pass, why = "") => lines.push(pass ? `ok ${name}` : `NG ${name} ── ${why}`);
 const show = (value) => { try { return JSON.stringify(value); } catch { return String(value); } };
 
-// ── 子の process(PostgreSQL・workerd)は pid で止める ─────────────────────────────────
+// ── Stop child processes (PostgreSQL, workerd) by PID ────────────────────────
 const children = [];
 process.on("exit", () => {
   for (const child of children) { try { process.kill(child.pid, "SIGKILL"); } catch {} }
   try { fs.rmSync(work, { recursive: true, force: true }); } catch {}
 });
-// 信号で落ちた時(`yumemi_020_d1_test_ffi.mjs` の spawnSync の timeout は SIGTERM)も、上の後始末を通す(既定の動きは exit を出さない)
+// Also run cleanup on termination signals (e.g. SIGTERM from `spawnSync` timeout).
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => process.exit(1));
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
@@ -67,8 +67,8 @@ await admin.query(`
   insert into d1_slow values (1);
 `);
 
-// ── 中継 ────────────────────────────────────────────────────────────────────────
-// 接続ごとに番号を振り、印ごとに「載った接続の番号」を記録する。`armed` の印を見たら、その接続を DB へ送らずに切る(1 回)
+// ── TCP relay ────────────────────────────────────────────────────────────────
+// Assigns a numeric ID per connection and records which IDs carried each marker. Armed markers drop the connection once.
 const relay = { armed: new Set(), seen: new Map(), texts: new Map(), closedByClient: new Set(), next: 0 };
 const relayServer = net.createServer((client) => {
   const id = ++relay.next;
@@ -103,7 +103,7 @@ const quiet = async (work) => { const original = console.error; console.error = 
 const caught = async (work) => { try { return { value: await quiet(work) }; } catch (error) { return { error }; } };
 const count = async (sql, params = []) => (await admin.query(sql, params)).rows[0].n;
 
-// ── 1. 行の形と穴の渡し方(node)────────────────────────────────────────────────────
+// ── 1. Row shape and parameter binding (Node) ────────────────────────────────
 const db = postgres("DATABASE")({ DATABASE: viaRelay });
 const expectedRow = (row) => row.d === "2024-02-29" && isDeepStrictEqual(row.j, { a: [1, { b: null }] }) && isDeepStrictEqual(row.a, [1, 2, 3])
   && row.b === "9007199254740993" && row.t instanceof Date && row.t.toISOString() === "2024-01-02T03:04:05.678Z" && row.n === null && row.num === "1.50"
@@ -138,10 +138,10 @@ const expectedRow = (row) => row.d === "2024-02-29" && isDeepStrictEqual(row.j, 
   ]));
   check("node: a transaction cut in the middle throws status 503 and connector postgres", cut.error?.status === 503 && cut.error.connector === "postgres", show({ status: cut.error?.status, connector: cut.error?.connector, code: cut.error?.code, message: cut.error?.message }));
   check("node: the cut transaction is not sent again (its marker reached one connection)", (relay.seen.get("d1_cut_tx") ?? []).length === 1, show(relay.seen.get("d1_cut_tx")));
-  // 切れた接続のサーバの側が終わってから数える(pg_stat_activity に残る間は rollback 前)
+  // Wait for the terminated backend to exit before counting (rollback occurs on exit).
   await waitFor(async () => await count("select count(*)::int as n from pg_stat_activity where query like '%d1_rows%' and pid <> pg_backend_pid() and state <> 'idle'") === 0);
   check("node: the cut transaction leaves no row", await count("select count(*)::int as n from d1_rows where tag like 'tx-cut%'") === 0);
-  // 自分の接続を落とす(57P01、サーバが接続を落とす SQLSTATE)
+  // Terminate our own backend (`57P01`, server-initiated disconnect).
   const terminated = await caught(() => db.transaction([
     { sql: "insert into d1_rows(tag) values ($1)", params: ["tx-term"], key: "d1/a" },
     { sql: "select pg_terminate_backend(pg_backend_pid())", params: [], key: "d1/t" },
@@ -150,13 +150,13 @@ const expectedRow = (row) => row.d === "2024-02-29" && isDeepStrictEqual(row.j, 
   check("node: the terminated transaction leaves no row", await count("select count(*)::int as n from d1_rows where tag = 'tx-term'") === 0);
 }
 
-// ── 3. 失敗の見分け ──────────────────────────────────────────────────────────────────
+// ── 3. Error classification ──────────────────────────────────────────────────
 {
   const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
   check("EPIPE is a connection failure on the pg side (the Neon regex reads it as a SQLSTATE)", statementError(epipe) === false && transient(epipe) === false);
   const zero = await caught(() => db.query("select 1/0 as x /* d1_cut_never */", [], "d1/zero"));
   check("node: a DB error (22012) is thrown as it is, not retried, without status/connector", zero.error?.code === "22012" && zero.error.status === undefined && (relay.seen.get("d1_cut_never") ?? []).length === 1, show({ code: zero.error?.code, seen: relay.seen.get("d1_cut_never") }));
-  // 0.20.0 D2 r2:字の接続文字列は文を替えない(Hyperdrive の読みのキャッシュの守りは binding の時だけ ── 下の workerd)
+  // String connection URLs are not rewritten (Hyperdrive read-cache guard applies only to bindings — see workerd below).
   check("node: a connection string sends the statement as written (no cache guard, no comment mark)", /select 1\/0 as x \/\* d1_cut_never \*\//.test(relay.texts.get("d1_cut_never") ?? "") && !/_yumemi_fresh|yumemi: random/.test(relay.texts.get("d1_cut_never") ?? ""), relay.texts.get("d1_cut_never"));
   const refusedPort = await freePort();
   const refused = await caught(() => postgres("DATABASE")({ DATABASE: `postgresql://postgres@127.0.0.1:${refusedPort}/postgres` }).query("select 1", [], "d1/refused"));
@@ -167,7 +167,7 @@ const expectedRow = (row) => row.d === "2024-02-29" && isDeepStrictEqual(row.j, 
   check("node: a binding object is read by its connectionString", isDeepStrictEqual(binding, [{ seven: 7 }]), show(binding));
 }
 
-// ── 4. 読みのやり直し ────────────────────────────────────────────────────────────────
+// ── 4. Read retry ────────────────────────────────────────────────────────────
 {
   logs.length = 0;
   relay.armed.add("d1_cut_read");
@@ -178,7 +178,7 @@ const expectedRow = (row) => row.d === "2024-02-29" && isDeepStrictEqual(row.j, 
   relay.armed.add("d1_cut_write");
   const write = await caught(() => db.query("insert into d1_rows(tag) values ($1) /* d1_cut_write */", ["write-cut"], "d1/write"));
   check("node: a write cut on the wire is not retried: 503 connector postgres, marker on one connection", write.error?.status === 503 && write.error.connector === "postgres" && (relay.seen.get("d1_cut_write") ?? []).length === 1, show({ status: write.error?.status, seen: relay.seen.get("d1_cut_write") }));
-  // サーバが読みの接続を落とす(57P01)→ 新しい接続でやり直す。遅い読みを試しの側から pg_terminate_backend で落とす
+  // Server terminates the read connection (`57P01`) -> retry on a new connection.
   await admin.query("update d1_slow set n = 2000000000");
   const slow = quiet(() => db.query("select count(*)::int as v from generate_series(1, (select n from d1_slow)) /* d1_slow_read */", [], "d1/slow"));
   await waitFor(async () => await count("select count(*)::int as n from pg_stat_activity where query like '%d1_slow_read%' and pid <> pg_backend_pid()") > 0);
@@ -186,7 +186,7 @@ const expectedRow = (row) => row.d === "2024-02-29" && isDeepStrictEqual(row.j, 
   await admin.query("select pg_terminate_backend(pid) from pg_stat_activity where query like '%d1_slow_read%' and pid <> pg_backend_pid()");
   const slowResult = await slow.then((value) => ({ value }), (error) => ({ error }));
   check("node: a read whose backend is terminated (57P01) is retried on a new connection and answers", isDeepStrictEqual(slowResult.value, [{ v: 1 }]), show({ value: slowResult.value, code: slowResult.error?.code }));
-  // 時間切れ:読みの接続を切り、やり直しも時間切れなら 503
+  // Timeout: drop the read connection; if the retry also times out, return 503.
   await admin.query("update d1_slow set n = 2000000000");
   const before = new Set(relay.closedByClient);
   const timed = await caught(() => postgres("DATABASE")({ DATABASE: viaRelay, DATABASE_READ_TIMEOUT_MS: "300" }).query("select count(*)::int as v from generate_series(1, (select n from d1_slow)) /* d1_cut_timeout */", [], "d1/timeout"));
@@ -204,11 +204,11 @@ async function waitFor(condition) {
   for (;;) { if (await condition()) return; await new Promise((resolve) => setTimeout(resolve, 20)); }
 }
 
-// ── 5. workerd(Hyperdrive の binding)───────────────────────────────────────────────
+// ── 5. workerd (Hyperdrive binding) ──────────────────────────────────────────
 {
   const esbuild = await import(pathToFileURL(path.join(root, "node_modules/esbuild/lib/main.js")).href);
   const builtins = new Set(["events", "util", "crypto", "dns", "net", "tls", "stream", "string_decoder", "fs", "path", "os", "buffer"]);
-  // `pg` の CJS の `require('<builtin>')` を `node:<builtin>` の import に替える(wrangler の nodejs_compat の束ねと同じ形)
+  // Rewrite CJS `require('<builtin>')` in `pg` to `node:<builtin>` imports (matching wrangler's `nodejs_compat` bundling).
   const nodeCompat = { name: "d1-node-compat", setup(b) {
     b.onResolve({ filter: /^(node:)?[a-z_]+$/ }, (args) => {
       const name = args.path.replace(/^node:/, "");
@@ -292,7 +292,7 @@ const app :Workerd.Worker = (
   const read = await get("/read-cut?tag=w1");
   const seen = relay.seen.get("d1_cut_read_worker") ?? [];
   check("workerd: a read cut on the wire is retried once on a new connection and answers", read.status === 200 && isDeepStrictEqual(read.body, [{ n: 1 }]) && seen.length === 2 && seen[0] !== seen[1], show({ read, seen }));
-  // 0.20.0 D2 r2:binding の読みは、使わない CTE の本物の呼び出し(`random()`)を頭に載せて DB に届く。transaction の書きは替えない
+  // Binding reads prepend an unused `random()` CTE to bypass Hyperdrive caching; transaction writes are unchanged.
   check("workerd: a read through the binding reaches the database behind the cache guard (with _yumemi_fresh as (select random()) …)", (relay.texts.get("d1_cut_read_worker") ?? "").includes("with _yumemi_fresh as (select random()) select count(*)::int as n from d1_rows") && !(relay.texts.get("d1_cut_tx_worker") ?? "").includes("_yumemi_fresh"), show({ read: relay.texts.get("d1_cut_read_worker"), tx: relay.texts.get("d1_cut_tx_worker") }));
   const parallel = await get("/parallel");
   check("workerd: parallel reads in one request each answer their own row", parallel.status === 200 && parallel.body.every((r, i) => isDeepStrictEqual(r, [{ i }])), show(parallel));

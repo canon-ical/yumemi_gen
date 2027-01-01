@@ -1,18 +1,19 @@
-//// kit の条文(0.16.0、第 46〜52 条 = design.v0 の K1〜K7)と、kit に当てる ★ の記述面の条文。
+//// Kit validation rules (articles 46-52) and surface checks applied to kits.
 ////
-//// kit は「自分の置き場にあり、yumemi の記述面の条文を ★ と同じに通る Gleam package」で、`gleam.toml` の
-//// `[yumemi] kit = true` と lock の source(local か git)で見分ける。面と kit の lock の package を「yumemi の側・kit・
-//// 許しの表」の 3 つに分け、どれでもなければ止める(第 46 条)。lock の読みは `kit/lock`、読めない package は止める。
+//// A kit is a local or git Gleam package with `[yumemi] kit = true` in `gleam.toml` that passes
+//// the same surface validation rules as face override code. Packages in the lockfile of a face
+//// or kit are partitioned into three groups: yumemi-side, kits, and the Hex allowlist;
+//// anything else (or unreadable) fails article 46. Lock reading lives in `kit/lock`.
 ////
-//// | 条 | K | 止めるもの | exit |
-//// |---|---|---|---|
-//// | 第 46 条 | K1 | lock の package が yumemi の側・kit・許しの表のどれでもない、または読めない | 4 |
-//// | 第 47 条 | K2 | `[yumemi]` の表を持つ package の source が hex | 4 |
-//// | 第 48 条 | K3 | ★ と kit の module が、直接の依存でない package か、yumemi の側の yumemi 以外を import する | 4 |
-//// | 第 49 条 | K4 | kit が static_src・static_sheet・css.Token の literal を書く、面の形(components ほか)を持つ | 4 |
-//// | 第 50 条 | K5 | kit の `src/<kit>/gen/escapes.gleam` が作り直した中身と違う | 3 |
-//// | 第 51 条 | K6 | kit の yumemi の要求が 1 つの minor に収まらない | 4 |
-//// | 第 52 条 | K7 | 逃げ道の JS の入力が yumemi の側・kit・面自身の build の外、kit の逃げ道の path の literal | 4 |
+//// | Article | Rejects | exit |
+//// |---|---|---|
+//// | 46 | Lockfile package outside yumemi-side/kits/allowlist, or unreadable | 4 |
+//// | 47 | Package with `[yumemi]` table sourced from Hex | 4 |
+//// | 48 | Face override or kit imports a non-direct dependency or a yumemi-side package other than `yumemi` | 4 |
+//// | 49 | Kit writes `static_src`, `static_sheet`, `css.Token` literals, or face layout files (`components`, etc.) | 4 |
+//// | 50 | Kit's `src/<kit>/gen/escapes.gleam` differs from regenerated content | 3 |
+//// | 51 | Kit's `yumemi` requirement spans more than one minor version | 4 |
+//// | 52 | Escape JS imports outside yumemi-side/kits/face builds, or path literals inside kit escapes | 4 |
 
 import gleam/int
 import gleam/list
@@ -48,7 +49,7 @@ fn path_literals(text: String) -> List(String)
 @external(javascript, "../gen_ffi.mjs", "format_text")
 fn format_text(text: String) -> String
 
-/// package の `gleam.toml` の読み。
+/// Reads a package's `gleam.toml`.
 pub type Info {
   Info(
     name: String,
@@ -77,10 +78,11 @@ fn conflict(text: String) -> Note {
   Note(class: stop.Conflict, text: text)
 }
 
-// ── 面の段 ────────────────────────────────────────────────────────────────
+// ── Face pass ───────────────────────────────────────────────────────────────
 
-/// 面に当てる kit の条文:面の lock(第 46・47 条)、面の ★ の import(第 48 条)、面の lock に載る kit の全部
-/// (★ の記述面の条文と第 48〜52 条)。止めの文言の案内の 2 段目を、この面の kit と置き場の kit の名で埋める。
+/// Kit checks run on a face: lockfile (articles 46-47), face override imports (article 48),
+/// and all kits in the face's lockfile (surface checks and articles 48-52).
+/// Fills the step-2 guidance placeholder with this face's kits and local kits.
 pub fn face_notes(package: face.Package) -> List(Note) {
   let lock = lock.read(package.path)
   let face_info = info(package.path)
@@ -98,7 +100,7 @@ pub fn face_notes(package: face.Package) -> List(Note) {
       True,
     ),
     list.flat_map(kits, fn(kit) { kit_notes(kit, lock, True).0 }),
-    // 第 52 条の静的な側を面の逃げ道にも当てる
+    // Also apply the static half of article 52 to the face's own escape modules.
     script_notes(
       package.name,
       self,
@@ -110,26 +112,27 @@ pub fn face_notes(package: face.Package) -> List(Note) {
   |> list.unique
 }
 
-/// 面の lock に載る kit の名(案内の 2 段目)。
+/// Names of kits present in the face's lockfile (used in step-2 guidance).
 pub fn face_kit_names(package: face.Package) -> List(String) {
   lock.read(package.path)
   |> lock.kits
   |> list.map(fn(kit) { kit.name })
 }
 
-/// 置き場の kit の名(面の `[yumemi] home`、無ければ `YUMEMI_HOME`)。
+/// Names of local kits (`[yumemi] home`, falling back to `YUMEMI_HOME`).
 pub fn home_kit_names(package: face.Package) -> List(String) {
   home_kits(info(package.path).home)
 }
 
-/// 面の束ね(第 52 条)で通す package の名:面自身と、yumemi の側・kit・許しの表。
+/// Package names accepted when bundling a face (article 52): the face itself, yumemi-side, kits, and allowlist.
 pub fn bundle_accepted(face_dir: String) -> List(String) {
   [face.package_name(face_dir), ..lock.accepted(lock.read(face_dir))]
 }
 
-// ── 第 46・47 条(K1・K2)──────────────────────────────────────────────────
+// ── Articles 46 & 47 ────────────────────────────────────────────────────────
 
-/// 第 46・47 条:lock(無ければ path を辿った閉包)の package を 3 つに分け、どれでもないもの・読めないものを止める。
+/// Articles 46 and 47: classifies lockfile packages (or path closure when no lockfile exists)
+/// and rejects unknown or unreadable entries.
 pub fn dependency_notes(where: String, lock: Lock) -> List(Note) {
   let side = lock.yumemi_side(lock)
   let file = case lock.present {
@@ -139,9 +142,8 @@ pub fn dependency_notes(where: String, lock: Lock) -> List(Note) {
   list.filter_map(lock.packages, fn(locked) {
     let in_side = list.contains(side, locked.name)
     let in_allowed = list.contains(lock.allowed, locked.name)
-    // Hex の package と yumemi は名で分ける(どちらも kit にならず、`[yumemi]` の表で分け方が変わらない)。package の
-    // `gleam.toml` が無くても(`gleam deps download` の前、写した面の lock が指す yumemi の path が無い)、名が yumemi の側か
-    // 許しの表なら分け方は同じ。それ以外の読めない物(source・行・表の型・kit と git の package の toml)は全部止める
+    // Hex packages and yumemi are classified by name even if `gleam.toml` is missing (e.g. before `gleam deps download`).
+    // All other unreadable entries (source, table shape, kit/git toml) fail closed.
     let by_name =
       locked.source == "hex"
       || {
@@ -165,7 +167,7 @@ pub fn dependency_notes(where: String, lock: Lock) -> List(Note) {
           <> locked.unreadable
           <> "); a package that cannot be read cannot be sorted (article 46) — "
           <> case locked.toml_missing {
-            // kit・git の package の `gleam.toml` は `build/packages` に取ってくるまで無い
+            // `gleam.toml` for kit/git packages is unavailable until fetched into `build/packages`.
             True ->
               "run gleam deps download in the dir with manifest.toml, then generate again"
             False -> "keep the lock as gleam wrote it"
@@ -224,9 +226,10 @@ fn outside(file: String, locked: Locked, why: String) -> Note {
   )
 }
 
-// ── 第 48 条(K3)──────────────────────────────────────────────────────────
+// ── Article 48 ──────────────────────────────────────────────────────────────
 
-/// gleam_stdlib・gleam_json・gleam_time・yumemi の module(package の src が手元に無いとき ── `gleam deps download` の前 ── の代わり)。
+/// Fallback module lists for `gleam_stdlib`, `gleam_json`, `gleam_time`, and `yumemi`
+/// when package sources are not locally present (before `gleam deps download`).
 fn known_module(package: String, module: String) -> Bool {
   case package {
     "gleam_stdlib" ->
@@ -253,7 +256,7 @@ fn known_module(package: String, module: String) -> Bool {
   }
 }
 
-/// lock の package ごとの module の表(src が読める物)と、読めない package の名。
+/// Module ownership table for readable lockfile packages plus names of unreadable packages.
 fn owners(lock: Lock) -> #(List(#(String, String)), List(String)) {
   list.fold(lock.packages, #([], []), fn(acc, locked) {
     case module_names(locked.dir) {
@@ -269,8 +272,8 @@ fn owners(lock: Lock) -> #(List(#(String, String)), List(String)) {
   })
 }
 
-/// 第 48 条:`units`(package `self` の module)の import が、自分の module か、直接の依存に書いた yumemi・kit・許しの表の
-/// package の module か。`face` なら `gen/` の module(生成物)も自分の物。
+/// Article 48: verifies that every import in `units` (package `self`) targets either its own
+/// modules or a direct dependency in yumemi-side/kits/allowlist. When `face` is true, `gen/` counts as own.
 pub fn import_notes(
   where: String,
   self: String,
@@ -360,10 +363,11 @@ pub fn import_notes(
   })
 }
 
-// ── kit の段(第 1〜8・23〜25 条と第 48〜52 条)───────────────────────────────
+// ── Kit pass (articles 1-8, 23-25, and 48-52) ───────────────────────────────
 
-/// kit 1 つに当てる条文。`owner` は kit の module の持ち主を引く lock(面の段は面の lock、kit の段は kit の lock)。
-/// `compare` なら `src/<kit>/gen/escapes.gleam` を作り直して比べる(第 50 条、面の段)。返すのは止めと、逃げ道の名。
+/// Checks one kit. `owner` is the lockfile used to resolve module ownership (face lock during
+/// the face pass, kit lock during the kit pass). When `compare` is true, regenerates and compares
+/// `src/<kit>/gen/escapes.gleam` (article 50). Returns notes and escape names.
 pub fn kit_notes(
   kit: Locked,
   owner: Lock,
@@ -379,7 +383,7 @@ pub fn kit_notes(
   )
 }
 
-/// `src/<kit>/gen/escapes.gleam` の module の道。
+/// Module path of `src/<kit>/gen/escapes.gleam`.
 pub fn generated_module(kit: String) -> String {
   kit <> "/gen/escapes"
 }
@@ -411,7 +415,7 @@ pub fn check(
       [],
     )
     Ok(all_units) -> {
-      // 生成物は ★ の条文に掛けない ── 代わりに第 50 条で作り直して比べる(印を信じない)
+      // Generated files are skipped by override rules and instead verified by regeneration (article 50).
       let units =
         list.filter(all_units, fn(unit) { unit.path != generated_module(name) })
       let package =
@@ -438,7 +442,8 @@ pub fn check(
 @external(javascript, "../gen_ffi.mjs", "escape_names")
 fn escape_names(dir: String) -> List(String)
 
-/// 第 49 条:kit の形。kit が持てるのは部品の関数・Style・Gleam の補助・逃げ道で、Page・Layout・Block・Component・shell・門は持てない。
+/// Article 49: kit structure. Kits may contain component functions, Styles, Gleam helpers,
+/// and escapes, but not Pages, Layouts, Blocks, Components, shells, or gates.
 fn form_notes(name: String, dir: String, units: List(Unit)) -> List(Note) {
   let shapes =
     ["src/components", "src/pages", "src/blocks"]
@@ -464,8 +469,8 @@ fn form_notes(name: String, dir: String, units: List(Unit)) -> List(Note) {
         <> ": the kit has the forms of a face (article 49) — put Page, Layout, Block, Component, shell and gate in the app's face; a kit holds part functions that take values and return el.Element, Styles and escapes",
       )
     })
-  // 置き場は units でなく src の全部の module で見る(`source.load` は `src/gen/` の生成の印のある file を読まずに外すので、
-  // 印を手で書いた module が ★ の条文の外に出る。kit の生成物は `src/<kit>/gen/` の下だけ)
+  // Check all modules under `src/` rather than `units` alone, because `source.load` skips files under
+  // `src/gen/` that carry a generated header. Kit generated files live only under `src/<kit>/gen/`.
   let #(_, modules) = module_names(dir)
   let placed =
     modules
@@ -499,7 +504,7 @@ fn form_notes(name: String, dir: String, units: List(Unit)) -> List(Note) {
   list.flatten([shapes, placed, uses])
 }
 
-/// 作り直した `src/<kit>/gen/escapes.gleam`(gleam format を通した字)。逃げ道が無ければ None。
+/// Regenerated contents of `src/<kit>/gen/escapes.gleam` (formatted with `gleam format`), or `None` if no escapes exist.
 pub fn generated_text(
   name: String,
   escapes: List(String),
@@ -514,7 +519,7 @@ pub fn generated_path(name: String, dir: String) -> String {
   dir <> "/src/" <> name <> "/gen/escapes.gleam"
 }
 
-/// 第 50 条:kit の生成物を作り直し、置いてある物と比べる(生成の印の行を信じない)。
+/// Article 50: regenerates the kit's generated file and compares it against disk (does not trust the header marker).
 fn generated_notes(
   name: String,
   dir: String,
@@ -544,8 +549,8 @@ fn generated_notes(
   }
 }
 
-/// 第 51 条:kit の yumemi の要求は 1 つの minor に収める(`>= 0.16.0 and < 0.17.0`、`~> 0.16.0`、`0.16.0`)。
-/// path・git の yumemi(手元の開発の形)と、yumemi に依存しない kit は照合しない(版は面の lock の第 41 条が受ける)。
+/// Article 51: a kit's `yumemi` requirement must stay within one minor version (e.g. `>= 0.16.0 and < 0.17.0`, `~> 0.16.0`, `0.16.0`).
+/// Path/git `yumemi` dependencies and kits that do not depend on `yumemi` are skipped (checked by article 41 on the face lock).
 fn version_notes(name: String, requirement: String) -> List(Note) {
   case requirement {
     "" | "path" | "git" -> []
@@ -603,12 +608,12 @@ fn version(text: String) -> Result(#(Int, Int, Int), Nil) {
   }
 }
 
-// ── 第 52 条(K7)の静的な側 ────────────────────────────────────────────────
+// ── Static side of article 52 ───────────────────────────────────────────────
 
-/// 第 52 条の静的な側:逃げ道(`src/escapes/*.mjs` と `lib/*.mjs`)の import の指し先が、build の上で
-/// `accepted` の package(自分・yumemi の側・kit・許しの表)の中に収まるか。bare な npm の名と、字の literal でない
-/// 動的な import は止める。`kit` なら path の形の字の literal も止める(アプリの path は置く側が data-* で渡す)。
-/// 束ねたときの入力(esbuild の metafile)は `gen_ffi.mjs` の束ねが同じ線で見る。
+/// Static side of article 52: verifies that imports inside escape scripts (`src/escapes/*.mjs`
+/// and `lib/*.mjs`) resolve within `accepted` packages in the build directory. Rejects bare npm
+/// imports and non-literal dynamic imports. For kits, also rejects path-like string literals
+/// (apps should pass paths via `data-*`). The esbuild metafile check enforces the same boundary.
 pub fn script_notes(
   name: String,
   self: String,
@@ -676,7 +681,7 @@ fn script_note(where: String, why: String) -> Note {
   )
 }
 
-/// build(`build/dev/javascript/<package>/<folder>/<file>`)の上で、import の指し先がどの package の dir か。
+/// Resolves which package directory under `build/dev/javascript/<package>/<folder>/<file>` an import targets.
 fn import_target(
   self: String,
   folder: String,
@@ -704,7 +709,7 @@ fn import_target(
   }
 }
 
-/// 逆順の dir(`reversed`)に `parts` をつなげ、`..` を畳む。build の根より上へ出たら Error。
+/// Appends `parts` onto a reversed directory path `reversed`, collapsing `..`. Returns `Error` if escaping the build root.
 fn resolve(
   reversed: List(String),
   parts: List(String),
@@ -734,14 +739,14 @@ fn list_mjs(dir: String) -> List(String) {
   }
 }
 
-// ── kit の段の入口(`gleam run -m yumemi/gen -- --kit <dir>`)──────────────────────
+// ── Kit pass entrypoint (`gleam run -m yumemi/gen -- --kit <dir>`) ─────────
 
-/// kit の段の結果:書いた file(`src/<kit>/gen/escapes.gleam`、逃げ道が無ければ無し)と止め。
+/// Result of running the kit pass: written file (`src/<kit>/gen/escapes.gleam` if escapes exist) and notes.
 pub type KitRun {
   KitRun(name: String, written: List(String), removed: Bool, notes: List(Note))
 }
 
-/// kit に条文を当て、`src/<kit>/gen/escapes.gleam` を書き直す。kit の印(`[yumemi] kit = true`)が無ければ止める(exit 3)。
+/// Runs kit checks and rewrites `src/<kit>/gen/escapes.gleam`. Fails with exit 3 if `[yumemi] kit = true` is absent.
 pub fn run_kit(dir: String) -> Result(KitRun, Note) {
   let kit_info = info(dir)
   use _ <- result.try(case kit_info.unreadable, kit_info.kit {
@@ -802,7 +807,7 @@ pub fn run_kit(dir: String) -> Result(KitRun, Note) {
   }
 }
 
-/// kit の逃げ道の行(exit 0 の警告)。
+/// Informational warning (exit 0) listing a kit's escape scripts.
 fn kit_line(name: String, dir: String, escapes: List(String)) -> Note {
   let #(lib_files, lib_lines) = front_emit.escape_lib_lines(dir)
   Note(

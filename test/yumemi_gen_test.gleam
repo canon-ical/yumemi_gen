@@ -1,6 +1,5 @@
-//// リポ内 fixture ── 20-programming-model「まず実物から」の Article アプリ(★ 11 ファイル)。
-//// 本文から機械的に写したもので、手を入れていない。生成が通ることと、
-//// 20 が本文で名指しした ▲ の形(From / Arrow / 戻りの型)が出ることを見る。
+//// In-repo fixture tests for the `article` app: verifies code generation succeeds
+//// and emits the expected `From`, `Arrow`, and return types.
 
 import glance
 import gleam/dynamic
@@ -55,7 +54,7 @@ fn bundle_stops_without_face_esbuild() -> String
 @external(javascript, "./yumemi_gen_test_ffi.mjs", "path_manifest_keeps_other_versions")
 fn path_manifest_keeps_other_versions() -> String
 
-/// 本便(gen-2)で置いた fixture ── 20 の写しではない。
+/// Fixtures covering flags, advance-all, parent delete, missing keys, root warnings, and phase collisions.
 const flag_fixture = "gen/fixtures/flag"
 
 const advance_all_fixture = "gen/fixtures/flag_advance_all"
@@ -68,7 +67,7 @@ const root_warning_fixture = "gen/fixtures/root_warning"
 
 const phase_collision_fixture = "gen/fixtures/flag_phase_collision"
 
-/// gen-3b で置いた fixture ── 矢印 3 形(Held / Link / Multi)と値域つき順序列。
+/// Fixture covering the three arrow shapes (`Held` / `Link` / `Multi`) and bounded order columns.
 const relation_fixture = "gen/fixtures/relation"
 
 const relation_text_order_fixture = "gen/fixtures/relation_text_order"
@@ -333,7 +332,7 @@ fn synthetic_empty_layout_load() -> String {
   file.text
 }
 
-// ── 入力 ────────────────────────────────────────────────────────────────────
+// ── Inputs ─────────────────────────────────────────────────────────────────
 
 pub fn collection_id_value_prop_uses_id_column_test() {
   value_prop_column("ledger_store") |> should.equal("ledger_store_id")
@@ -349,7 +348,7 @@ pub fn gen_types_value_prop_keeps_property_column_test() {
 
 pub fn fixture_gleam_files_parse_including_trailing_spread_test() {
   let assert Ok(units) = source.load(fixture)
-  // 0.12 段 C:service/article_title を足して 17
+  // Includes `service/article_title` (17 files total).
   list.length(units) |> should.equal(17)
   list.any(units, fn(unit) { unit.path == "trailing_spread" })
   |> should.be_true
@@ -359,7 +358,7 @@ pub fn types_entities_services_counted_test() {
   let loaded = app()
   list.length(loaded.value_types) |> should.equal(5)
   list.length(loaded.entities) |> should.equal(4)
-  // 0.12 段 C:article_title を足して 8
+  // Includes `article_title` (8 services total).
   list.length(loaded.services) |> should.equal(8)
 }
 
@@ -398,7 +397,7 @@ pub fn article_http_route_table_has_twelve_rows_test() {
     && string.contains(line, "path: \"")
   })
   |> list.length
-  // 0.12 段 C:fixture に読みの Service article_title(interactive Component の reloads の単一の値)を足して 13
+  // Includes the `article_title` read service used by interactive component reloads (13 routes total).
   |> should.equal(13)
 }
 
@@ -639,7 +638,7 @@ pub fn route_target_stops_nested_entity_reserved_name_but_keeps_counterexamples_
   string.contains(note.text, "reserved verb") |> should.be_true
 }
 
-// ── 束1 Type の値 ───────────────────────────────────────────────────────────
+// ── Bundle 1: value types ───────────────────────────────────────────────────
 
 pub fn one_module_per_spec_test() {
   let paths = list.map(files(), fn(entry) { entry.0 })
@@ -659,7 +658,7 @@ pub fn generated_type_wraps_the_spec_test() {
   string.contains(found, "spec.validate(raw, types.slug)") |> should.be_true
 }
 
-// ── 束2 読みの語彙 ──────────────────────────────────────────────────────────
+// ── Bundle 2: query vocabulary ──────────────────────────────────────────────
 
 pub fn from_has_one_variant_per_entity_test() {
   let found = text("src/gen/query/from.gleam")
@@ -681,7 +680,7 @@ pub fn arrow_has_one_variant_per_relation_test() {
 
 pub fn to_many_relation_is_not_a_column_test() {
   let found = text("src/gen/query/field.gleam")
-  // multi(Tag) は中間表に居るので Field にしない。矢印にだけ出る。
+  // `multi(Tag)` lives in a join table, so it appears only as an arrow and not as a `Field`.
   string.contains(found, "ArticleTags\n") |> should.be_false
   string.contains(found, "ArticleCategory\n") |> should.be_true
 }
@@ -698,11 +697,11 @@ pub fn phase_and_arrival_columns_are_generated_test() {
   |> list.each(fn(name) { string.contains(found, name) |> should.be_true })
 }
 
-// ── 束3 読みの器 ────────────────────────────────────────────────────────────
+// ── Bundle 3: read adapters ─────────────────────────────────────────────────
 
 pub fn reads_are_emitted_for_queries_and_root_arrows_test() {
   let paths = list.map(files(), fn(entry) { entry.0 })
-  // article_list / widget_list は名前付きクエリ、他の4本は root Article の矢印。
+  // `article_list` and `widget_list` are named queries; the others expose root `Article` arrows.
   list.filter(paths, string.starts_with(_, "src/gen/reads/"))
   |> should.equal([
     "src/gen/reads/article_create.gleam",
@@ -710,7 +709,7 @@ pub fn reads_are_emitted_for_queries_and_root_arrows_test() {
     "src/gen/reads/article_publish.gleam",
     "src/gen/reads/article_read.gleam",
     "src/gen/reads/article_retract.gleam",
-    // 0.12 段 C:article_title を足した
+    // Includes `article_title`.
     "src/gen/reads/article_title.gleam",
     "src/gen/reads/widget_list.gleam",
   ])
@@ -759,8 +758,8 @@ pub fn root_relative_arrows_are_emitted_test() {
   string.contains(found, "then: fn(List(tag.Tag))") |> should.be_true
 }
 
-/// gen-3b ── 矢印の read は framework の Context 契約 `relation` を、宣言の名前で呼ぶ。
-/// root の欄と関係 Property は型付きで参照する(`it.article.category`)── 名前推測は無い。
+/// Arrow reads call the framework's `relation` context contract using declared names.
+/// Root fields and relation properties are accessed with static types (`it.article.category`).
 pub fn root_relative_arrows_use_framework_relation_contract_test() {
   let found = text("src/gen/reads/article_read.gleam")
   string.contains(found, "import yumemi/io.{type Context, type Promise}")
@@ -781,7 +780,7 @@ pub fn root_relative_arrows_use_framework_relation_contract_test() {
       <> ")",
   )
   |> should.be_true
-  // Has -> relation_one、Multi -> relation_many
+  // `Has` -> `relation_one`, `Multi` -> `relation_many`.
   string.contains(
     found,
     "io.relation_one(\n        ctx,\n        to_category_relation,\n"
@@ -801,8 +800,8 @@ pub fn root_relative_arrows_use_framework_relation_contract_test() {
   |> should.be_true
 }
 
-/// gen-3b ── 3 形が出力型に一致する:Held -> `album.Album`、Link -> `Option(shelf.Shelf)`、
-/// Multi -> `List(label.Label)`。鍵の取り出しも形ごとに違う。
+/// All three relation shapes match their output types: `Held` -> `album.Album`,
+/// `Link` -> `Option(shelf.Shelf)`, `Multi` -> `List(label.Label)`.
 pub fn root_relative_arrows_cover_one_option_many_test() {
   let found = text_of(relation_fixture, "src/gen/reads/photo_read.gleam")
   string.contains(found, "then: fn(album.Album) -> Step(out, err, state)")
@@ -836,7 +835,7 @@ pub fn root_relative_arrows_cover_one_option_many_test() {
   string.contains(found, "import gleam/list") |> should.be_true
 }
 
-// ── 束4 読みの SQL ──────────────────────────────────────────────────────────
+// ── Bundle 4: read SQL ──────────────────────────────────────────────────────
 
 pub fn one_statement_per_named_query_test() {
   let paths = list.map(files(), fn(entry) { entry.0 })
@@ -918,8 +917,8 @@ pub fn multi_has_stops_as_unimplemented_test() {
   |> should.be_false
 }
 
-/// gen-3b ── 矢印 1 本につき SQL 1 文(`db/queries/<service>/to_<prop>.sql`)。
-/// root Article を持つ 4 Service × 矢印 2 本 = 8 本。
+/// Emits one SQL file per root arrow (`db/queries/<service>/to_<prop>.sql`).
+/// Five services rooted on `Article` × 2 arrows each = 10 files.
 pub fn one_statement_per_root_arrow_test() {
   let paths = list.map(files(), fn(entry) { entry.0 })
   list.filter(paths, fn(path) {
@@ -935,7 +934,7 @@ pub fn one_statement_per_root_arrow_test() {
     "db/queries/article_read/to_tags.sql",
     "db/queries/article_retract/to_category.sql",
     "db/queries/article_retract/to_tags.sql",
-    // 0.12 段 C:article_title(root が article)にも root の矢印の 2 文
+    // `article_title` (rooted on `Article`) also gets the two root arrow queries.
     "db/queries/article_title/to_category.sql",
     "db/queries/article_title/to_tags.sql",
   ])
@@ -953,7 +952,7 @@ pub fn one_statement_per_root_arrow_test() {
   string.contains(found, "JOIN app.category t ON t.name=keys.value::text")
   |> should.be_true
   string.contains(found, "ORDER BY keys.ord;") |> should.be_true
-  // uuid の鍵は uuid に寄せる
+  // UUID keys are cast to `::uuid`.
   let album = text_of(relation_fixture, "db/queries/photo_read/to_album.sql")
   string.contains(album, "JOIN app.album t ON t.id=keys.value::uuid")
   |> should.be_true
@@ -964,7 +963,7 @@ pub fn keyset_uses_the_order_columns_and_the_key_test() {
   string.contains(found, "(a.entered_published,a.slug)<") |> should.be_true
   string.contains(found, "ORDER BY a.entered_published DESC,a.slug DESC")
   |> should.be_true
-  // Paged は size + 1 件取って次の頁が在るかを見る
+  // `Paged` fetches `size + 1` rows to detect whether a next page exists.
   string.contains(found, "LIMIT $1 + 1") |> should.be_true
 }
 
@@ -978,15 +977,14 @@ pub fn every_file_carries_the_generated_header_test() {
   files()
   |> list.filter_map(fn(entry) {
     let #(path, found) = entry
-    // `_diagnostics.txt` は停止と警告の報告で、生成した source でない(0.12 段 B で fixture に
-    // 警告 2 行 ── 第 1・2 条の例外の数と生の CSS の規則の数 ── が出るようになった)。
+    // `_diagnostics.txt` is a diagnostics report rather than generated source code.
     let valid =
       path == "_diagnostics.txt"
       || case string.ends_with(path, ".sql") {
         True -> string.starts_with(found, "-- GENERATED ")
         False ->
           case string.ends_with(path, ".mjs") {
-            // back の JS(`src/gen/*.mjs`、WGy)は api の既存の頭 `////` に揃える。
+            // Backend JS (`src/gen/*.mjs`) matches the existing `////` header style.
             True ->
               string.starts_with(found, "// GENERATED ")
               || string.starts_with(found, "//// GENERATED ")
@@ -1005,7 +1003,7 @@ pub fn every_file_carries_the_generated_header_test() {
   |> should.equal([])
 }
 
-// ── 名前の変換 ──────────────────────────────────────────────────────────────
+// ── Name conversions ────────────────────────────────────────────────────────
 
 pub fn naming_round_trip_test() {
   naming.pascal("article_id") |> should.equal("ArticleId")
@@ -1016,11 +1014,11 @@ pub fn naming_round_trip_test() {
 }
 
 pub fn no_stray_none_test() {
-  // option を使っているので未使用 import で落ちないことの確認だけ。
+  // Keeps `option` import exercised so unused-import checks stay clean.
   None |> should.equal(None)
 }
 
-// ── 束2 の module 分割(2026-09-16) ──────────────────────────────────
+// ── Bundle 2 module split ───────────────────────────────────────────────────
 
 pub fn query_is_three_modules_test() {
   let paths = list.map(files(), fn(entry) { entry.0 })
@@ -1033,12 +1031,12 @@ pub fn query_is_three_modules_test() {
 }
 
 pub fn from_and_field_are_not_in_the_same_namespace_test() {
-  // 語彙の残りは query.gleam。From / Field の構成子はそこに無い。
+  // Remaining vocabulary stays in `query.gleam`; `From` / `Field` constructors are not defined there.
   let found = text("src/gen/query.gleam")
   string.contains(found, "pub type From =\n  from.From") |> should.be_true
   string.contains(found, "pub type Field =\n  field.Field") |> should.be_true
   string.contains(found, "\n  ArticleSlug\n") |> should.be_false
-  // From / Field の module は語彙の残りを持たない。
+  // The `from` and `field` modules do not contain the rest of the vocabulary.
   string.contains(text("src/gen/query/from.gleam"), "pub type Select")
   |> should.be_false
   string.contains(text("src/gen/query/field.gleam"), "pub type Cond")
@@ -1046,13 +1044,13 @@ pub fn from_and_field_are_not_in_the_same_namespace_test() {
 }
 
 pub fn no_collision_after_the_split_test() {
-  // Article アプリには衝突が無い。割ったあとも module ごとに数えている。
+  // No collisions in the `article` app; checks remain scoped per module after the split.
   let assert Ok(units) = source.load(fixture)
   let assert Ok(loaded) = reader.read(units)
   query.collisions(loaded) |> should.equal([])
 }
 
-// ── 束5 verb / phase ────────────────────────────────────────────────────────
+// ── Bundle 5: verbs / phases ────────────────────────────────────────────────
 
 pub fn verb_bundle_covers_declared_actions_test() {
   let paths = list.map(files(), fn(entry) { entry.0 })
@@ -1311,9 +1309,8 @@ pub fn ordered_create_negative_range_is_accepted_and_starts_at_zero_test() {
   |> should.be_true
 }
 
-/// Draft の欄は呼び手の入力、create SQL の呼び手入力 placeholder はその数で揃える。
-/// ordered_by の採番欄を Draft に残す、または SQL 側だけ入力を増やすとこの比較が落ちる。
-/// `auto_key` の key は Draft に無く、runtime が採番して穴に渡す(0.12.2)ので、その数だけ穴が多い。
+/// `Draft` fields match caller-supplied placeholders in the create SQL.
+/// `auto_key` keys are omitted from `Draft` and generated by the runtime, adding one placeholder per auto key.
 pub fn draft_fields_match_create_sql_placeholders_test() {
   [
     #(relation_fixture, "photo", "PhotoDraft", 0),
@@ -1331,8 +1328,7 @@ pub fn draft_fields_match_create_sql_placeholders_test() {
   })
 }
 
-/// CreateMany の JSON 入力は Draft の Property 名だけを読む。
-/// DB 採番の order や system 入力の phase / entered_* が混ざると落ちる。
+/// `CreateMany` JSON input reads only `Draft` property names, excluding DB-assigned `order` and system `phase`/`entered_*` columns.
 pub fn create_many_json_fields_match_draft_fields_test() {
   let draft = text("src/gen/draft/article.gleam")
   let create_many = text("db/queries/verb/create_articles.sql")
@@ -1350,8 +1346,8 @@ pub fn create_many_json_fields_match_draft_fields_test() {
   |> should.be_true
 }
 
-/// gen-3b(P0-3)── 退避の一時値は負値でなく、**宣言の値域の上端から下へ、範囲に無い値**を選ぶ。
-/// `Int` は int4 の全域、確定値は 0 から。範囲は FOR UPDATE で押さえる。
+/// Staging values count downward from the declared upper bound (skipping values in use),
+/// keeping `Int` inside int4 range while final positions start at 0 under `FOR UPDATE`.
 pub fn reorder_stage_picks_free_values_inside_declared_int_bounds_test() {
   let stage = text("db/queries/verb/reorder_articles_stage.sql")
   string.contains(stage, "FROM app.article e WHERE e.category_id=$1 FOR UPDATE")
@@ -1382,7 +1378,7 @@ pub fn reorder_stage_picks_free_values_inside_declared_int_bounds_test() {
   string.contains(apply, "(0+ord-1)::integer AS new_order") |> should.be_true
 }
 
-/// gen-3b(P0-3)── `Range(min: 1, max: 10)` の順序列は、一時値が 10 から下へ、確定値が 1 から。
+/// With `Range(min: 1, max: 10)`, staging values count down from 10 and final positions start at 1.
 pub fn reorder_uses_range_bounds_of_the_order_type_test() {
   let stage =
     text_of(relation_fixture, "db/queries/verb/reorder_photos_stage.sql")
@@ -1406,7 +1402,7 @@ pub fn reorder_uses_range_bounds_of_the_order_type_test() {
   string.contains(apply, "SELECT value::uuid AS id") |> should.be_true
 }
 
-/// gen-3b(P0-3)── 順序列が整数でない宣言、Option の宣言は名指しで止まる(exit 4)。
+/// Non-integer or `Option` order columns stop with exit 4 naming the field.
 pub fn reorder_on_non_integer_order_is_exit_four_test() {
   let error = reader_error(relation_text_order_fixture)
   case error {
@@ -1435,7 +1431,7 @@ pub fn reorder_on_optional_order_is_exit_four_test() {
   }
 }
 
-/// gen-3b ── Range の両端は types.gleam から読む(桁区切り `_` も)。
+/// Reads `Range` bounds (including underscore-separated digits) from `types.gleam`.
 pub fn value_type_range_bounds_are_read_test() {
   let assert Ok(units) = source.load(relation_fixture)
   let assert Ok(loaded) = reader.read(units)
@@ -1538,8 +1534,8 @@ pub fn draft_keeps_input_keys_and_create_sql_arguments_test() {
   |> should.be_true
 }
 
-/// Draft から外すのは `auto_key` に書いた key だけ。外した key は INSERT の列に残り、runtime が採番して渡す(0.12.2。
-/// 0.12.1 は列から外して DB の DEFAULT に任せ、commit の前に組む作った値の key が無く 400 だった)。
+/// Only keys listed in `auto_key` are omitted from `Draft`; they remain in the `INSERT` column list
+/// so the runtime supplies generated keys before commit.
 pub fn auto_key_is_excluded_only_by_explicit_declaration_test() {
   let draft = text_of(flag_fixture, "src/gen/draft/widget.gleam")
   string.contains(draft, "WidgetDraft(\n    name: WidgetName,")
@@ -1652,7 +1648,7 @@ fn create_sql_input_placeholder_count(sql: String) -> Int {
     |> list.find(fn(line) {
       string.contains(line, "SELECT $1") || string.contains(line, "VALUES($1")
     })
-  // 呼び手の入力は最初の文字列 literal(初期の相 `'<phase>'`)より前。相の綴りに依らない。
+  // Caller inputs precede the first string literal (the initial `'<phase>'`), regardless of phase name.
   let input_values = case string.split(values, "'") {
     [before, ..] -> before
     [] -> values
@@ -1750,8 +1746,8 @@ pub fn root_module_mismatch_is_a_nonblocking_warning_test() {
   let found = text_of(root_warning_fixture, "src/gen/root/store_check.gleam")
   string.contains(found, "widget: widget.Widget") |> should.be_true
   let notes = notes_of(root_warning_fixture)
-  // WGy: 名前の前置き(store)が Entity に当たらない Service は、allow の Entity(widget)を
-  // 対象にして route を導く(改名しない ── 2b-7 の裁定 2)。警告だけが残る。
+  // Services whose name prefix does not match an entity fall back to the allow entity (`widget`)
+  // for route derivation while emitting a warning.
   list.length(notes) |> should.equal(1)
   stop.worst(notes) |> should.equal(0)
   notes
@@ -1765,7 +1761,7 @@ pub fn root_module_mismatch_is_a_nonblocking_warning_test() {
   string.contains(http, "service: \"store_check\"") |> should.be_true
 }
 
-// ── header の入力ハッシュ(20 の規約①、柏木 P2-5) ────────────────────────────
+// ── Header input hashes ─────────────────────────────────────────────────────
 
 pub fn every_header_carries_the_input_hash_test() {
   files()
@@ -1791,20 +1787,20 @@ pub fn types_and_entities_hash_differ_test() {
   let assert Ok(units) = source.load(fixture)
   let hashes = hash.of(units)
   { hashes.types == hashes.entities } |> should.be_false
-  // Service ごとの入力は Service + types + entity なので、Service ごとに違う。
+  // Per-service hashes combine service + types + entity, so they differ per service.
   {
     hash.service(hashes, "article_list") == hash.service(hashes, "article_read")
   }
   |> should.be_false
 }
 
-// ── 旗の列と「穴が NULL」── fixtures/flag(20:710 の IsTrue / EqOrNull) ───────
+// ── Flag columns and nullable equality (`IsTrue` / `EqOrNull`) ──────────────
 
 pub fn is_true_and_eq_or_null_become_sql_test() {
   let found = text_of(flag_fixture, "db/queries/widget_list/shown.sql")
   string.contains(found, "w.visible IS TRUE") |> should.be_true
   string.contains(found, "w.place IS NOT DISTINCT FROM $1") |> should.be_true
-  // 2つは AND で交わる。穴は1つだけ(IsTrue は穴を取らない)。
+  // Combined with `AND`; only one placeholder is used (`IsTrue` takes none).
   string.contains(
     found,
     "WHERE w.visible IS TRUE AND w.place IS NOT DISTINCT FROM $1",
@@ -1815,7 +1811,7 @@ pub fn is_true_and_eq_or_null_become_sql_test() {
 
 pub fn eq_or_null_param_is_optional_test() {
   let found = text_of(flag_fixture, "src/gen/reads/widget_list.gleam")
-  // 穴が NULL になりうるので Option。列の基底型は WidgetPlace。
+  // `Option` because the parameter may be NULL; underlying column type is `WidgetPlace`.
   string.contains(found, "place place: Option(WidgetPlace),") |> should.be_true
 }
 
@@ -1834,15 +1830,15 @@ pub fn optional_column_asc_gets_nulls_last_test() {
 pub fn first_one_returns_option_and_agg_returns_option_test() {
   let found = text_of(flag_fixture, "src/gen/reads/widget_list.gleam")
   string.contains(found, "fn(Option(widget.Widget))") |> should.be_true
-  // Max の戻りは対象 Property の Type をそのまま引き継いだ Option。
+  // `Max` returns `Option` preserving the target property's type.
   string.contains(found, "fn(Option(Int))") |> should.be_true
 }
 
-// ── 向きの混じった keyset は SQL を出して停止しない(G1) ────────────────
+// ── Mixed-direction keyset pagination emits SQL without stopping ───────────
 
 pub fn mixed_direction_keyset_is_generated_test() {
   let paths = list.map(files_of(flag_fixture), fn(entry) { entry.0 })
-  // mixed order でも SQL と reads が両方出る。
+  // Both SQL and reads are emitted for mixed-direction ordering.
   list.contains(paths, "src/gen/reads/widget_page.gleam") |> should.be_true
   list.contains(paths, "db/queries/widget_page/paged.sql")
   |> should.be_true
@@ -1870,9 +1866,7 @@ pub fn a_clean_app_has_no_notes_test() {
   stop.worst([]) |> should.equal(0)
 }
 
-/// 数えの警告(exit 0)── 0.12 段 C から、逃げ道の数えは面ごとに 1 行(escape・生の CSS・ToService)。fixture の public は持つ。
-/// (0.12 段 B の 2 つの数えの字 ── 0.11 の interactive Component の数と生の CSS の逃げ道の規則の数 ── は段 C で消えたので、
-/// 0.19.0 Y4 でその照らしを外した)
+/// Filters out the informational per-face escape-hatch count warning (exit 0).
 pub fn without_stage_b_counts(notes: List(stop.Note)) -> List(stop.Note) {
   list.filter(notes, fn(note) {
     !{
@@ -1883,7 +1877,7 @@ pub fn without_stage_b_counts(notes: List(stop.Note)) -> List(stop.Note) {
 }
 
 pub fn escalating_notes_win_over_generator_notes_test() {
-  // 人へ上げる側(5 / 6)を先に返す。CI は exit code だけを見て振り分ける。
+  // Escalation notes (exit 5 / 6) take precedence for CI exit-code routing.
   stop.worst([
     stop.Note(class: stop.NotImplemented, text: "x"),
     stop.Note(class: stop.Vocabulary, text: "y"),
@@ -1900,7 +1894,7 @@ pub fn escalating_notes_win_over_generator_notes_test() {
   |> should.equal(1)
 }
 
-// ── 段A: 面の発見と front model ─────────────────────────────────────────────
+// ── Face discovery and front model ──────────────────────────────────────────
 
 pub fn face_selection_requires_package_and_layout_and_is_shallow_test() {
   let selected =
@@ -1930,8 +1924,8 @@ pub fn face_selection_requires_package_and_layout_and_is_shallow_test() {
   selected.notes |> should.equal([])
 }
 
-/// 0.19.0 Y2r2:app の dir の中に面があれば、親の dir(人が project を並べる dir)は見ない。
-/// 隣の同じ名の面(`www/`)も、隣の Gleam の project(`src/layout.gleam` を持つ)も拾わない。
+/// When faces exist inside the app directory, the parent directory is ignored
+/// (avoiding sibling `www/` faces or unrelated Gleam projects with `src/layout.gleam`).
 pub fn face_inside_the_app_hides_the_parent_dir_test() {
   let candidate = fn(name, path, layout) {
     face.Candidate(
@@ -1959,7 +1953,7 @@ pub fn face_inside_the_app_hides_the_parent_dir_test() {
   only.path |> should.equal("/p/hello/www")
 }
 
-/// 中に面が無い app(`api/` の隣に面を並べるリポ)は、今までどおり親の dir の面を取る。
+/// When no faces exist inside the app directory, sibling faces in the parent directory are still picked up.
 pub fn face_beside_the_app_when_none_inside_test() {
   let inside = [
     face.Candidate(
@@ -2051,7 +2045,7 @@ pub fn front_model_reads_url_blocks_widgets_components_and_style_test() {
     "SiteHeader",
     "Summary",
   ])
-  // 0.12 段 C:Component の calls を書き換えた(given の article_list は無くなり、article_title を足した)
+  // Reflects the component's `calls` list (`article_title` replaced the removed `article_list`).
   value.services
   |> should.equal([
     "WidgetList",
@@ -2115,7 +2109,7 @@ pub fn front_model_reads_url_blocks_widgets_components_and_style_test() {
   value.blocks
   |> list.map(fn(block) { block.has_sample })
   |> should.equal([True, True, False, True, True, False, True])
-  // 0.12 段 C:after_send は書きの Service ごとの組(期待を 0.11 の After 2 値から替えた)
+  // `after_send` contains one entry per write service.
   value.components
   |> list.map(fn(component) { list.length(component.after_send) })
   |> list.sort(int.compare)
@@ -2232,7 +2226,7 @@ pub fn front_overlay_duplicate_each_modal_scope_is_exit_four_test() {
 
 pub fn front_emit_route_uses_page_only_and_colon_arguments_test() {
   let route = text("public/src/gen/route.gleam")
-  // 0.12 段 C:PageRoute は Page の閉じた enum `Route` を持つ(期待に route を足した)
+  // `PageRoute` carries the closed `Route` enum of pages.
   string.contains(
     route,
     "PageRoute(route: ArticleArgSlug, path: \"/article/:slug\")",
@@ -2253,7 +2247,7 @@ pub fn front_emit_api_is_filtered_by_face_services_test() {
     api_for_entry(
       "import yumemi/entry.{type Entry, Anonymous, AnySubject, Http, ReadOnly}\n\npub type Subject {\n  Staff\n}\n\npub type Host {\n  PublicHost\n}\n\npub const entries: List(Entry(Subject, Host)) = [\n  Http(name: \"public\", hosts: [PublicHost], prefix: \"/api\", admit: Anonymous, subject: AnySubject, services: ReadOnly),\n]",
     )
-  // 0.12 段 C:given の article_list を読む Component は無くなり、読みの article_title を足した
+  // Includes `article_title` (read) instead of the removed `article_list`.
   [
     "service.ArticleTitle",
     "service.ArticleRead",
@@ -2303,7 +2297,7 @@ pub fn attached_declaration_table_matches_generated_face_api_test() {
   |> list.each(fn(route) { string.contains(api, route) |> should.be_true })
 }
 
-/// 0.12 段 C:route は runtime の表に literal で載る(期待を live の transport_send から替えた)。
+/// Transport routes are emitted as literals in the runtime table rather than as `transport_send` calls.
 pub fn front_emit_live_contains_literal_transport_route_and_decoder_test() {
   let client = text("public/priv/static/_yumemi/client.mjs")
   string.contains(
@@ -2314,15 +2308,14 @@ pub fn front_emit_live_contains_literal_transport_route_and_decoder_test() {
   let live = text("public/src/gen/live/article_publish.gleam")
   string.contains(live, "transport_send(") |> should.be_false
 
-  // 0.12 段 C:client は Out を decode しない(given が無くなった)ので、decoder は頁の source の Out だけ
+  // Clients no longer decode `Out` directly, so decoders are emitted only for page sources.
   let out = text("public/src/gen/out/article_read.gleam")
   string.contains(out, "pub fn decoder() -> decode.Decoder(Out)")
   |> should.be_true
   string.contains(out, "decode.field(\"tags\"") |> should.be_true
 }
 
-/// 0.12 段 C:送る前の検査は browser の制約検証(runtime が押された送りの control だけに reportValidity)。
-/// 期待を live の validate から runtime の字に替えた。
+/// Pre-submit validation uses browser constraint validation (`checkValidity` on controls for the triggered send).
 pub fn front_emit_live_send_runs_validate_test() {
   let assert Ok(runtime) =
     simplifile.read("build/dev/javascript/yumemi/yumemi/front/interactive.mjs")
@@ -2337,9 +2330,8 @@ pub fn front_emit_live_send_runs_validate_test() {
   string.contains(live, "pub fn validate") |> should.be_false
 }
 
-/// 0.12 段 C:Spec の制約は control の属性(minlength・maxlength・required・pattern)に写り、文言は browser の
-/// 制約検証が出す。属性に写らない Spec(Markdown)は server の invalid_argument に任せる(期待を validate の
-/// 文言から属性に替えた)。
+/// `Spec` constraints map to control attributes (`minlength`, `maxlength`, `required`, `pattern`)
+/// for browser validation; unmapped specs (e.g. `Markdown`) are validated server-side.
 pub fn front_emit_validate_errors_name_the_failed_constraint_test() {
   let live = text("public/src/gen/live/article_create.gleam")
   [
@@ -2520,9 +2512,8 @@ pub fn front_emit_blob_theme_wraps_image_in_quoted_css_url_test() {
     list.find(files, fn(file) {
       file.0 == "public/src/gen/load/article/arg_slug/page.gleam"
     })
-  // 0.12 段 C:地の画像の URL は生成物 gen/media の theme_background の variant で組む(app の module の名を
-  // 焼かない、期待を `media.W1600` から替えた)。`url("..")` の CSS の文字列は yumemi の `theme.body_rule` が
-  // `\`・`"`・改行を escape して包む
+  // Background image URLs use the `theme_background` variant of generated `gen/media`;
+  // `theme.body_rule` escapes `\`, `"`, and newlines inside `url("..")`.
   string.contains(page, "  media.url(value, media.theme_background)\n")
   |> should.be_true
   string.contains(page, "import gen/media") |> should.be_true
@@ -2725,9 +2716,8 @@ pub fn front_emit_grid_css_has_breakpoint_pin_and_hidden_area_rules_test() {
   string.contains(css, "position: sticky;") |> should.be_true
 }
 
-// yumemi-look2(0.11.8)── Area の flow が grid の CSS の、その Area の規則に出る。
-// gap は style の定数(`style.s2`)を読む。hidden の Area は display: none が後に勝ち、
-// media で表示に戻す規則は display: block を足さない(flow の display が効く)。
+// Area `flow` rules are emitted in grid CSS, resolving gaps from `style` constants (`style.s2`).
+// Hidden areas override with `display: none`; responsive rules reveal them without forcing `display: block`.
 pub fn front_emit_area_flow_reaches_grid_css_test() {
   let css = text("public/priv/static/_yumemi/style.css")
   [
@@ -2773,16 +2763,16 @@ pub fn front_emit_area_flow_variants_and_grid_tracks_test() {
     "grid-area: tiles;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 4.0px;\n}",
     "grid-area: chips;\n  display: flex;\n  flex-direction: row;\n  flex-wrap: wrap;\n  gap: 8.0px;\n}",
     "grid-area: strip;\n  display: flex;\n  flex-direction: row;\n  overflow-x: auto;\n}",
-    // GridTracks は 0.11.7 までの出力のまま(flow の行を重ねない)
+    // `GridTracks` keeps its existing output without adding extra `flow` declarations.
     "grid-area: rail;\n  display: grid;\n  grid-template-columns: 2fr 1fr;\n  gap: 0.5rem;\n}",
-    // gap が literal でも style の定数でもなく読めない Area は flow の行を出さない
+    // Areas whose gap is neither a literal nor a `style` constant omit `flow` declarations.
     "grid-area: loose;\n}",
   ]
   |> list.each(fn(row) { string.contains(css, row) |> should.be_true })
 }
 
-// yumemi-0119(0.11.9)── Layout に今の route(`CurrentRoute`)。値は Page ごとの route の
-// 綴りの定数で、shell の var の行に出る。使う面にだけ shell の route の分岐が出る。
+// `CurrentRoute` in `Layout` produces a per-page route constant in `shell.mjs` var rows;
+// the route branch is emitted only on faces that use it.
 pub fn front_layout_current_route_reaches_shell_var_rows_test() {
   let files =
     synthetic_front_files_with_layout(
@@ -2874,8 +2864,8 @@ pub fn current_route_var_is_read_and_allowed_in_layout_and_page_test() {
   |> should.be_true
 }
 
-// 寄せた Overlay は anchor positioning の @supports の中だけで寄り、backdrop を暗く
-// しない。中央の Overlay の規則(`[popover]::backdrop`)は今のまま。
+// Anchored overlays position themselves only inside `@supports (anchor-name: ...)` with a transparent backdrop;
+// centered overlays keep `[popover]::backdrop`.
 pub fn front_emit_anchored_overlay_css_test() {
   let files =
     synthetic_front_files_with_layout(
@@ -2923,7 +2913,7 @@ pub fn front_emit_anchored_overlay_css_test() {
   |> should.be_true
 }
 
-// 0.11.9 の Length(Var・Env・Dvh)を Area の flow の gap と style の定数で読む。
+// `Var`, `Env`, and `Dvh` lengths work in both Area `flow` gaps and `style` constants.
 pub fn front_emit_new_lengths_reach_area_css_test() {
   let assert Ok(face_units) = source.load(legacy_article() <> "/public")
   let face_units =
@@ -3190,7 +3180,7 @@ pub fn front_calls_parse_framework_target_of_and_entry_test() {
     |> list.append([
       source_unit(
         "components/pick_tag",
-        // 0.12 段 C:`pub const target` は calls に畳んだ(Of と Entry を 1 つの List に)
+        // `pub const target` is folded into `calls` (combining `Of` and `Entry` into one list).
         "pub const calls: List(front.Target(service.Service, api.Attached)) = [\n"
           <> "  front.Of(service.ArticleCreate),\n"
           <> "  front.Entry(api.BrowserAdult),\n"
@@ -3230,7 +3220,7 @@ pub fn front_emit_generates_service_and_static_attached_live_modules_test() {
     |> list.append([
       source_unit(
         "components/pick_tag",
-        // 0.12 段 C:`pub const target` は calls に畳んだ
+        // `pub const target` is folded into `calls`.
         "pub const calls: List(front.Target(service.Service, api.Attached)) = [\n"
           <> "  front.Of(service.ArticleCreate),\n"
           <> "  front.Entry(api.FixtureBrowser),\n"
@@ -3269,7 +3259,7 @@ pub fn front_emit_generates_service_and_static_attached_live_modules_test() {
     list.find(files, fn(file) {
       file.path == "public/src/gen/live/fixture_browser.gleam"
     })
-  // 0.12 段 C:live は State を持たず、送り先(path)は client の表に(期待を替えた)
+  // Generated `live` modules carry no `State`; target paths live in the client table.
   let assert Ok(client) =
     list.find(files, fn(file) {
       file.path == "public/priv/static/_yumemi/client.mjs"
@@ -3880,8 +3870,7 @@ pub fn front_emit_flattened_and_colliding_tags_stop_test() {
   |> should.be_true
 }
 
-/// 0.12 段 C:transport_ffi.mjs と given は無くなり、client は framework の runtime を import して表を渡す。
-/// 期待を registerWithGiven から替えた。
+/// Clients import the framework runtime and pass a declarative table (no `transport_ffi.mjs` or `data-yumemi-given`).
 pub fn front_emit_transport_and_client_are_generic_and_given_safe_test() {
   list.any(files(), fn(file) { string.ends_with(file.0, "transport_ffi.mjs") })
   |> should.be_false
@@ -3896,8 +3885,8 @@ pub fn front_emit_transport_and_client_are_generic_and_given_safe_test() {
   string.contains(client, "__YUMEMI_BUILD__") |> should.be_true
 }
 
-/// 0.12 段 C:Blob の欄は file の control(`bind_file`)で、runtime が送る前に選んだ file だけを上げて key を
-/// Args に入れる(file token の Map は無くなった)。期待を transport_ffi の字から live と runtime に替えた。
+/// Blob fields use file controls (`bind_file`); the runtime uploads only chosen files before sending
+/// and puts the returned keys into `Args`.
 pub fn front_emit_blob_fields_issue_tokens_and_upload_only_registered_tokens_test() {
   let live = text("public/src/gen/live/article_blob_save.gleam")
   [
@@ -3913,13 +3902,12 @@ pub fn front_emit_blob_fields_issue_tokens_and_upload_only_registered_tokens_tes
   |> list.each(fn(row) { string.contains(client, row) |> should.be_true })
   let assert Ok(runtime) =
     simplifile.read("build/dev/javascript/yumemi/yumemi/front/interactive.mjs")
-  // 柏木 ゲート 2:上げ口(spec.upload)は送りそのものが file を上げるので先に上げない(期待の行を替えた。
-  // 振る舞いは yumemi_012_y3_test の runtime_uploads_a_chosen_file_once_test)。0.13 r2:書きの送りは上げた
-  // File の key を保ち再送で上げ直さない(`uploadOnce`、振る舞いは yumemi_idem_test の client の check)
+  // Upload endpoints (`spec.upload`) send the file directly without pre-uploading;
+  // write requests cache uploaded file keys across retries via `uploadOnce`.
   [
     "if (files.length > 0) { if (!spec.upload) raw = await uploadOnce(files[0], uploaded); }",
     "const key = await upload(file);",
-    // 0.16.0 K3 r2:失敗の Error は応答の status を持つ(逃げ道が 415 を見分ける、`yumemi_016_k3_check.mjs`)
+    // Upload errors preserve the HTTP status so callers can distinguish e.g. 415.
     "if (!response.ok) throw Object.assign(new Error(\"blob upload failed\"), { status: response.status });",
   ]
   |> list.each(fn(row) { string.contains(runtime, row) |> should.be_true })
@@ -3927,8 +3915,7 @@ pub fn front_emit_blob_fields_issue_tokens_and_upload_only_registered_tokens_tes
   |> should.be_false
 }
 
-/// 0.12 段 C:上げの失敗は Service の送りの前に投げ、送りを叩かずに error を立てる(runtime の buildArgs が
-/// call の前)。期待を transport_ffi から runtime に替えた。
+/// Upload failures throw in `buildArgs` before invoking the service request, skipping the request and recording an error.
 pub fn front_emit_blob_upload_failure_precedes_and_skips_service_request_test() {
   let assert Ok(runtime) =
     simplifile.read("build/dev/javascript/yumemi/yumemi/front/interactive.mjs")
@@ -3945,8 +3932,7 @@ pub fn front_emit_blob_upload_failure_precedes_and_skips_service_request_test() 
   |> should.be_true
 }
 
-/// 0.12 段 C:上げ口の live は Args(file・from)と OutKey、送りは runtime の表の `upload`(期待を Gleam の
-/// upload_file から替えた)。
+/// Upload endpoint live modules expose `Args(file, from)` and `OutKey`, marked with `upload: true` in the client table.
 pub fn front_emit_blob_copy_entry_uses_attached_target_route_test() {
   let api = text("public/src/gen/api.gleam")
   string.contains(api, "  BlobCopy\n") |> should.be_true
@@ -3976,7 +3962,7 @@ pub fn client_bundle_stops_on_undefined_import_test() {
   bundle_rejects_undefined_import() |> should.equal("PASS")
 }
 
-/// 面の node_modules に esbuild が無ければ npx に落ちずに名指して止まる(0.12 段 A、51 v6 第 42 条)。
+/// Stops with exit 3 if esbuild is missing from the face's `node_modules` instead of falling back to npx.
 pub fn client_bundle_stops_without_face_esbuild_test() {
   bundle_stops_without_face_esbuild() |> should.equal("PASS")
   let assert [note] =
@@ -4038,8 +4024,8 @@ pub fn front_calls_without_face_route_are_exit_four_test() {
   |> should.be_true
 }
 
-/// live module は Component の calls の Service ごと(0.12 段 C:reloads の読みも calls に並べる)。期待を
-/// State / validate / Failure から、Field・Error・When・Slot と制約検証の属性・表の After に替えた。
+/// One live module is emitted per service in a component's `calls` list (including reload reads),
+/// exposing `Field`, `Error`, `When`, `Slot`, validation attributes, and client-table `After` specs.
 pub fn front_emit_live_follows_island_calls_and_reload_out_test() {
   let paths = files() |> list.map(fn(entry) { entry.0 })
   [
@@ -4085,7 +4071,7 @@ pub fn front_emit_live_follows_island_calls_and_reload_out_test() {
     "\"refused\": [\"already_published\", \"already_retracted\"]",
   )
   |> should.be_true
-  // pick_tag は成功の後に文言を付けて読み直す
+  // `pick_tag` reloads with a notice after succeeding.
   string.contains(
     client,
     "\"ok\": { \"then\": \"reload\", \"notice\": \"タグを保存しました\" }",
@@ -4218,7 +4204,7 @@ pub fn front_emit_writes_one_out_file_per_service_test() {
   |> list.map(fn(entry) { entry.0 })
   |> list.filter(string.starts_with(_, "public/src/gen/out/"))
   |> list.length
-  // 0.12 段 C:article_title を足して 8
+  // Includes `article_title` (8 files total).
   |> should.equal(8)
 }
 
@@ -4266,7 +4252,12 @@ pub fn front_emit_shell_sends_every_non_path_arg_as_query_test() {
     "    if (typeof value === \"string\") target.searchParams.set(name, value);\n",
   )
   |> should.be_true
-  string.contains(shell, "value instanceof Some) target.searchParams.set")
+  string.contains(
+    shell,
+    "    const value = Option$isSome(arg) ? Option$Some$0(arg) : arg;\n",
+  )
+  |> should.be_true
+  string.contains(shell, "Option$isSome(value)) target.searchParams.set")
   |> should.be_false
 }
 
@@ -4325,7 +4316,7 @@ pub fn service_variant_references_are_collected_from_page_widget_and_component_t
         ),
         source_unit(
           "components/search",
-          // 0.12 段 C:reloads は live.Reloads(read:, on:)、読みも calls に並べる
+          // `reloads` uses `live.Reloads(read:, on:)`; read services are listed in `calls` too.
           "pub const calls: List(service.Service) = [service.ArticleCreate]\npub const reloads: live.Reloads(service.Service, read.Field) = live.Reloads(read: service.ArticleRead, on: [read.Slug])\npub fn view(it: create.Args) -> el.Element { it }",
         ),
       ],
@@ -4347,8 +4338,8 @@ pub fn direct_attribute_class_is_exit_four_test() {
       ],
       [],
     )
-  // 0.12:`attribute.class` の直呼びは第 1 条(lustre の import)に吸収した。0.12 段 C:components/ の module は
-  // interactive Component の条文(第 10・11 条ほか)にも掛かるので、第 1 条の 1 つを選んで見る
+  // Direct `attribute.class` calls are reported under article 1 (lustre import); filter to that note
+  // since `components/` modules also trigger component-specific rules.
   assert_one_note(
     list.filter(notes, fn(note) { string.contains(note.text, "(article 1)") }),
     stop.Conflict,
@@ -4366,7 +4357,7 @@ pub fn lustre_internal_import_is_exit_four_test() {
       ],
       [],
     )
-  // 0.12:`lustre/internals` の import は第 1 条(lustre の import)に吸収した(段 C:第 1 条の 1 つを選んで見る)
+  // `lustre/internals` imports are reported under article 1 (lustre import); filter to that note.
   assert_one_note(
     list.filter(notes, fn(note) { string.contains(note.text, "(article 1)") }),
     stop.Conflict,
@@ -4382,7 +4373,7 @@ pub fn nested_island_is_exit_four_test() {
         layout_unit("Layout(sp: Frame(areas: [], placements: []))"),
         source_unit(
           "components/bad",
-          // 0.12 段 C:Component を置く口は gen/interactive。Component がそれを import すれば止める
+          // Components are placed via `gen/interactive`; importing it inside a component is rejected.
           "import gen/interactive\nimport yumemi/front/el\npub fn view(it: State) -> el.Element { interactive.inner(it) }",
         ),
       ],
@@ -5021,10 +5012,10 @@ fn assert_one_note(
   string.contains(note.text, text) |> should.be_true
 }
 
-// ── yumemi-hw-1 ── 初期の相の綴りに依らない placeholder の数え ────────────────
+// ── Placeholder counting independent of initial phase name ─────────────────
 
-/// 呼び手の入力の placeholder は最初の文字列 literal(初期の相)より前を数える。
-/// 相が `'draft'` でない Entity(`'pending'` など)でも、相の後ろの `entered_*` を数えない。
+/// Counts caller-input placeholders before the first string literal (the initial phase),
+/// so `entered_*` after any phase name (`'pending'`, etc.) is excluded.
 pub fn create_sql_placeholder_count_ignores_the_phase_spelling_test() {
   create_sql_input_placeholder_count(
     "INSERT INTO app.order(a,b,phase,entered_pending)\n SELECT $1,$2::uuid,'pending',$3::timestamptz\n",
@@ -5034,15 +5025,15 @@ pub fn create_sql_placeholder_count_ignores_the_phase_spelling_test() {
     " SELECT $1,$2,$3,$4,next_order.next_order,$5,'draft',$6::timestamptz",
   )
   |> should.equal(5)
-  // 相の無い Entity は行の全部が呼び手の入力。
+  // Entities without phases treat every placeholder on the line as caller input.
   create_sql_input_placeholder_count(
     "VALUES($1,$2,$3::boolean,$4) RETURNING id",
   )
   |> should.equal(4)
 }
 
-// 0.11.10:StyledFrame の style が格子の要素(data-yumemi-grid)の class になる。sp は
-// 全幅、pc は css.Responsive(css.PC, ..)。Area の style は各 Area の class のまま。
+// `StyledFrame` style attaches to the grid element (`data-yumemi-grid`); `sp` applies always,
+// `pc` wraps in `css.Responsive(css.PC, ..)`, and area styles remain on each area.
 pub fn front_emit_styled_frame_grid_style_test() {
   let files =
     synthetic_front_files_with_layout(
@@ -5080,7 +5071,7 @@ pub fn front_emit_styled_frame_grid_style_test() {
   string.contains(css, "grid-template-rows: 1fr auto;") |> should.be_true
 }
 
-// style を持たない Frame(と style: [])の格子は今の html.div_ のまま。
+// Frames without styles (or with `style: []`) continue to render plain `html.div_`.
 pub fn front_emit_frame_without_style_keeps_plain_grid_test() {
   let files =
     synthetic_front_files_with_layout(
@@ -5112,7 +5103,7 @@ pub fn front_emit_frame_without_style_keeps_plain_grid_test() {
   string.contains(page, "css.class([css.Responsive") |> should.be_false
 }
 
-// Page の StyledFrame は Page の格子を作り、その要素に style を掛ける。
+// A page's `StyledFrame` creates a page grid and applies its style to that element.
 pub fn front_emit_page_styled_frame_makes_page_grid_test() {
   let files =
     synthetic_front_files_with_layout_and_page(
@@ -5158,8 +5149,8 @@ pub fn invalid_frame_style_is_a_conflict_test() {
   |> should.be_true
 }
 
-// 0.11.10:BottomFlush は bottom: 0 に留まり、safe area を内側の下の余白で持つ。
-// Bottom の規則は今のまま。
+// `BottomFlush` stays pinned at `bottom: 0` and applies the safe-area inset as bottom padding;
+// `Bottom` keeps its existing rule.
 pub fn front_emit_bottom_flush_pin_css_test() {
   let files =
     synthetic_front_files_with_layout(
@@ -5191,8 +5182,8 @@ pub fn front_emit_bottom_flush_pin_css_test() {
   |> list.each(fn(row) { string.contains(css, row) |> should.be_true })
 }
 
-// 0.11.10:Wrap を持つ style の定数は Area の style として今と同じ経路で通る
-// (生成は名で引くだけ、CSS は root の sketch_css が書く)。
+// Style constants using `Wrap` pass through as area styles via the same path
+// (generated code references them by name; CSS is emitted by `sketch_css`).
 pub fn front_emit_wrap_style_constant_passes_test() {
   let assert Ok(face_units) = source.load(legacy_article() <> "/public")
   let face_units =
@@ -5230,8 +5221,8 @@ pub fn front_emit_wrap_style_constant_passes_test() {
   string.contains(page, "styled_area(\"page\", style.url,") |> should.be_true
 }
 
-// 0.11.14:FocusVisible・HoverCapable を持つ style の定数も、Area の style として今と
-// 同じ経路で通る(生成は名で引くだけ、CSS は root の sketch_css が書く)。
+// Style constants using `FocusVisible` and `HoverCapable` pass through as area styles via the same path
+// (generated code references them by name; CSS is emitted by `sketch_css`).
 pub fn front_emit_focus_visible_and_hover_capable_style_constant_passes_test() {
   let assert Ok(face_units) = source.load(legacy_article() <> "/public")
   let face_units =
@@ -5269,13 +5260,13 @@ pub fn front_emit_focus_visible_and_hover_capable_style_constant_passes_test() {
   string.contains(page, "styled_area(\"page\", style.tab,") |> should.be_true
 }
 
-// 0.11.12:shell の任意の const。fixture の shell に足して、head に 4 つの要素(title の後ろ、この順)と
-// client.mjs の service worker の登録が出る。
+// Optional `shell` constants emit four `<head>` elements (after `<title>`, in order)
+// and service worker registration in `client.mjs`.
 fn shell_with_head(extra: String) -> List(source.Unit) {
   let assert Ok(face_units) = source.load(legacy_article() <> "/public")
   list.map(face_units, fn(unit) {
     case unit.path {
-      // fixture の public は 0.12 で `stylesheets` を持つ。足す const と重ならないよう外す
+      // Remove the fixture's `stylesheets` const so it does not overlap with the consts being added.
       "shell" ->
         source_unit(
           "shell",
@@ -5343,14 +5334,14 @@ pub fn front_emit_shell_head_consts_render_in_head_test() {
       <> "    globalThis.navigator.serviceWorker.register(\"/sw.js\").catch(() => {});\n",
   )
   |> should.be_true
-  // 登録は 1 回。0.12 段 C:島の登録(boot)は無くなり、Component は表で define する(期待を替えた)
+  // Registered exactly once; interactive components are defined from the component table without `boot()`.
   string.split(client, "serviceWorker.register(")
   |> list.length
   |> should.equal(2)
   string.contains(client, "startInteractive({\n") |> should.be_true
 }
 
-// 1 つだけ書けば、その要素だけが出る(他の 3 つと登録は出ない)。
+// Setting only one const emits only that element (omitting the others and service worker registration).
 pub fn front_emit_shell_head_one_const_test() {
   let files =
     synthetic_front_files(shell_with_head(
@@ -5366,9 +5357,9 @@ pub fn front_emit_shell_head_one_const_test() {
   |> should.be_false
 }
 
-// const を書かない shell の生成は 0.11.11 と同じ(head・client.mjs・shell.mjs)。
+// Without these consts, the generated `<head>`, `client.mjs`, and `shell.mjs` are unchanged.
 pub fn front_emit_shell_without_head_consts_is_unchanged_test() {
-  // fixture の public は 0.12 で `stylesheets` を持つので、外した shell で見る
+  // Strip the fixture's `stylesheets` const to test the bare shell.
   let plain = synthetic_front_files(shell_with_head(""))
   let page = file_text(plain, "public/src/gen/load/article/arg_slug/page.gleam")
   string.contains(
@@ -5381,7 +5372,7 @@ pub fn front_emit_shell_without_head_consts_is_unchanged_test() {
   file_text(plain, "public/priv/static/_yumemi/client.mjs")
   |> string.contains("serviceWorker")
   |> should.be_false
-  // 島の在る面では、足した const の在る無しで shell.mjs は頭の sha の行の他は変わらない
+  // On faces with components, adding optional head consts only changes the header SHA line of `shell.mjs`.
   let with = synthetic_front_files(shell_with_head(shell_head_consts))
   without_first_line(file_text(with, "public/src/gen/shell.mjs"))
   |> should.equal(
@@ -5389,7 +5380,7 @@ pub fn front_emit_shell_without_head_consts_is_unchanged_test() {
   )
 }
 
-// 0.11.15:shell の `stylesheets` は 0.11.12 の要素の後ろに、並びの順で `<link rel="stylesheet">` を出す。
+// `shell.stylesheets` emits `<link rel="stylesheet">` tags in declared order after the other head elements.
 pub fn front_emit_shell_stylesheets_render_in_head_test() {
   let face_units =
     shell_with_head(
@@ -5421,7 +5412,7 @@ pub fn front_emit_shell_stylesheets_render_in_head_test() {
       <> "    html.body_([theme_image_attribute(page_theme)], [\n",
   )
   |> should.be_true
-  // 空の並びは何も出さない
+  // An empty list emits no stylesheet links.
   let empty =
     synthetic_front_files(shell_with_head(
       "\npub const stylesheets: List(String) = []\n",
@@ -5431,7 +5422,7 @@ pub fn front_emit_shell_stylesheets_render_in_head_test() {
   |> should.be_false
 }
 
-// List の literal でない・空の String の要素・String でない要素は exit 3 の宣言の不足。
+// Non-list literals, empty strings, or non-string elements report a missing-declaration error (exit 3).
 pub fn front_shell_stylesheets_invalid_test() {
   let test_app = app()
   [
@@ -5454,9 +5445,9 @@ pub fn front_shell_stylesheets_invalid_test() {
   })
 }
 
-// 0.11.13:Page の theme は、theme を選んだ Service の Out の中の PageTheme まで欄をたどって取る。
-// fixture の ArticleRead の Out を `look: Look`(`Look(theme: Option(PageTheme))`)へ包み直し、
-// 後ろに Feed(WidgetList)の root を足す ── theme の Service が最後の root でない、theme が 2 段目。
+// Page themes follow field paths into the selected service's `Out` to locate `PageTheme`.
+// Wraps `ArticleRead.Out` in `look: Look(theme: Option(PageTheme))` and appends a `Feed` root
+// so the themed service is neither the last root nor at top level.
 fn synthetic_front_files_with_nested_theme() -> List(#(String, String)) {
   let assert Ok(back_units) = source.load(fixture)
   let back_units =
@@ -5518,27 +5509,27 @@ fn page_theme_from_shell(shell: String, background: String) -> String
 pub fn front_emit_page_theme_follows_out_path_test() {
   let files = synthetic_front_files_with_nested_theme()
   let shell = file_text(files, "public/src/gen/shell.mjs")
-  // root が 2 つ(layout の WidgetList・ArticleRead)、theme は ArticleRead の look.theme から
+  // Two roots (`WidgetList` from layout, `ArticleRead`); theme comes from `ArticleRead.look.theme`.
   string.contains(
     shell,
-    "      { service: service.Service$WidgetList$const, args: [[\"widget\", \"widget\", true], [\"slug\", \"slug\", true]], decoder: decodeWidgetList, optional: false, root: true },\n"
-      <> "      { service: service.Service$ArticleRead$const, args: [[\"slug\", \"slug\", false]], decoder: decodeArticleRead, optional: false, root: true },\n"
-      <> "      { theme: true, from: service.Service$ArticleRead$const, path: [[\"look\", false], [\"theme\", true]] },\n",
+    "      { service: service.Service$WidgetList(), args: [[\"widget\", \"widget\", true], [\"slug\", \"slug\", true]], decoder: decodeWidgetList, optional: false, root: true },\n"
+      <> "      { service: service.Service$ArticleRead(), args: [[\"slug\", \"slug\", false]], decoder: decodeArticleRead, optional: false, root: true },\n"
+      <> "      { theme: true, from: service.Service$ArticleRead(), path: [[\"look\", false], [\"theme\", true]] },\n",
   )
   |> should.be_true
   string.contains(shell, "    read.set(source.service, decoded);\n")
   |> should.be_true
-  // 実行時:値が在れば Some、None なら None(load の theme_global が既定の色へ)
+  // At runtime: returns `Some` when present, `None` otherwise (falling back to default colors).
   page_theme_from_shell(shell, "#ccffa6") |> should.equal("Some:#ccffa6")
   page_theme_from_shell(shell, "") |> should.equal("None")
   let page = file_text(files, "public/src/gen/load/article/arg_slug/page.gleam")
-  // 0.12:theme の欄は yumemi の `theme.PageTheme`、既定は Shell の `theme.Defaults`
+  // Theme field uses `theme.PageTheme`; defaults use `theme.Defaults` from `shell`.
   string.contains(page, "theme: Option(theme.PageTheme),")
   |> should.be_true
   string.contains(page, "    background: \"#FAF7F0\",\n") |> should.be_true
 }
 
-// theme を取る Page の無い面の shell.mjs は 0.11.12 の実行時のまま(theme の path をたどる字が出ない)。
+// Faces without a themed page keep the simple `shell.mjs` theme lookup (no nested path traversal).
 pub fn front_emit_without_page_theme_keeps_runtime_test() {
   let assert Ok(face_units) = source.load(legacy_article() <> "/public")
   let face_units =
@@ -5562,8 +5553,8 @@ pub fn front_emit_without_page_theme_keeps_runtime_test() {
   string.contains(
     shell,
     "function pageTheme(definition, root) {\n"
-      <> "  if (!(definition.theme instanceof Some)) return Option$None$const;\n"
-      <> "  return root[definition.theme[0]] ?? Option$None$const;\n"
+      <> "  if (!Option$isSome(definition.theme)) return Option$None();\n"
+      <> "  return root[Option$Some$0(definition.theme)] ?? Option$None();\n"
       <> "}\n",
   )
   |> should.be_true
@@ -5579,7 +5570,7 @@ fn without_first_line(text: String) -> String {
   }
 }
 
-// 島の無い面でも service_worker があれば、登録だけの client.mjs と shell の script の差し込みが出る。
+// Even without components, `service_worker` emits a registration-only `client.mjs` and injects the script tag.
 pub fn front_emit_service_worker_without_islands_test() {
   let face_units =
     shell_with_head("\npub const service_worker: String = \"/sw.js\"\n")
@@ -5588,16 +5579,14 @@ pub fn front_emit_service_worker_without_islands_test() {
   let client = file_text(files, "public/priv/static/_yumemi/client.mjs")
   string.contains(client, "serviceWorker.register(\"/sw.js\")")
   |> should.be_true
-  // 0.12 段 C:Component が無くても runtime は起こす(逃げ道と dialog の代わりと notice のため)。表は空
+  // Runtime still boots even without components (for escapes, dialog handling, and notices) with an empty table.
   string.contains(client, "  components: {\n},\n") |> should.be_true
   file_text(files, "public/src/gen/shell.mjs")
   |> string.contains(
     "  return rendered.replace(\"</head>\", '<script type=\"module\" src=\"/_yumemi/client.mjs\"></script></head>');\n",
   )
   |> should.be_true
-  // service_worker も Component も無い面でも、逃げ道(fixture の public の src/escapes/clock.mjs)があれば
-  // client.mjs を出して script を差す(0.12 段 C、期待を「出さない」から替えた ── 逃げ道は client の runtime が
-  // mount する)。表は空
+  // Even without `service_worker` or components, faces with escapes (`src/escapes/clock.mjs`) still emit `client.mjs`.
   let assert Ok(base_units) = source.load(legacy_article() <> "/public")
   let bare =
     base_units
@@ -5611,7 +5600,7 @@ pub fn front_emit_service_worker_without_islands_test() {
   |> should.be_false
 }
 
-// 型違い・空文字は title と同じく宣言の不足(exit 3)で止める。
+// Wrong types or empty strings stop with exit 3 (missing declaration), matching `title`.
 pub fn shell_head_invalid_consts_are_exit_three_test() {
   let face_units =
     shell_with_head(

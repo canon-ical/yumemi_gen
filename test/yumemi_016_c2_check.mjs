@@ -1,12 +1,12 @@
-// yumemi-016-c2(0.16.0)── `<prefix>/_yumemi/health`(`server/health.mjs`)と Workers の殻(`worker.mjs` の `handlers`)、
-// runtime の import の置き場(C1 のゲート 2 の P1-4)を偽の DB と偽の execution で確かめる。`yumemi_016_c2_test_ffi.mjs` が
-// `node test/yumemi_016_c2_check.mjs` で走らせ、1 行 1 件の ok / NG を出す。
+// Checks `<prefix>/_yumemi/health` (`server/health.mjs`), Workers `handlers` (`worker.mjs`), and runtime import boundaries
+// using a fake DB and execution context. Run by `yumemi_016_c2_test_ffi.mjs`
+// via `node test/yumemi_016_c2_check.mjs`, printing one ok/NG per line.
 //
-// 1. health:GET の `<prefix>/_yumemi/health` だけを答える。`SELECT 1` が通れば 200、落ちれば 503 `error`、2 秒を越えれば
-//    503 `timeout`(2 秒で切れる)。本文は `{target, yumemi, input, db}` だけで、DB の失敗の字を載せない
-// 2. handlers:`health` を渡せば dispatch の前に答え(DB は health の要求にだけ開く)、渡さなければ 0.15.0 のまま
-// 3. runtime(`http`・`runtime`・`outbox`・`cron`・`live`)と `target/env.mjs` の import の木に `target/workers.mjs`・
-//    `worker.mjs`・`cloudflare:workers` が入らない
+// 1. health: responds only to GET `<prefix>/_yumemi/health`; returns 200 if `SELECT 1` succeeds, 503 `error` on failure,
+//    or 503 `timeout` after 2s. Body contains only `{target, yumemi, input, db}` with no raw DB error text.
+// 2. handlers: when `health` is provided, answers before dispatch (opening DB only for health); otherwise keeps legacy behavior.
+// 3. Runtime modules (`http`, `runtime`, `outbox`, `cron`, `live`) and `target/env.mjs` never import `target/workers.mjs`,
+//    `worker.mjs`, or `cloudflare:workers`.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { registerHooks } from "node:module";
@@ -30,7 +30,7 @@ const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
 const load = (file) => import(pathToFileURL(path.join(built, file)).href);
 
-// ── 3. import の木(最初に読む ── 後で worker.mjs を読むと木が混ざる)──────────────
+// -- 3. Import graph (checked first before loading worker.mjs pollutes the graph) --
 {
   for (const file of ["http", "runtime", "outbox", "cron", "live"]) await load(`yumemi/server/${file}.mjs`);
   await load("yumemi/server/target/env.mjs");
@@ -64,7 +64,7 @@ const body = async (response) => response && { status: response.status, type: re
   const thrown = await body(await answer(new Request("https://api.test/api/_yumemi/health"), () => { throw new Error("DATABASE_URL is missing"); }));
   check("health: a DB that cannot even open → 503 db:'error'", thrown.status === 503 && thrown.text.endsWith('"db":"error"}'), thrown);
 
-  // 返らない SELECT 1:切りの timer に渡した長さを記録して見る(壁時計の幅では見ない)
+  // Never-resolving `SELECT 1`: assert the timeout duration passed to the timer rather than wall-clock timing.
   const realSetTimeout = globalThis.setTimeout;
   const cuts = [];
   globalThis.setTimeout = (fn, ms, ...rest) => { cuts.push(ms); return realSetTimeout(fn, ms, ...rest); };

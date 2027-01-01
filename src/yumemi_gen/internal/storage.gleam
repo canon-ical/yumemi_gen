@@ -1,6 +1,6 @@
-//// `server.storage` の写像(WGy r3、鷹野の裁定)── Entity の表の置き場(Postgres の schema)と、
-//// 導出と違う列の持ち方。穴の契約(Property 1 つに穴 1 つ、値は codec の encode)は変えず、
-//// 割る・写すのは SQL の側でする。
+//// Mapping for `server.storage`: Postgres schema placement for entity tables and column storage
+//// overrides. The placeholder contract (one placeholder per property, encoded via codec) stays
+//// unchanged; splitting and mapping happen on the SQL side.
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -9,9 +9,9 @@ import gleam/string
 import yumemi_gen/internal/model
 import yumemi_gen/internal/naming
 
-/// 列名の上書き(`Column`)と、record を割る列(`Split`)を FieldDef の列に写す。
-/// 割った列は `a,b` の 1 つの綴りで持ち、INSERT / RETURNING はそのまま並び、UPDATE は組の代入にする。
-/// 表の schema(`InSchema`)を Entity に写す。
+/// Applies column name overrides (`Column`), split columns (`Split`), and schema overrides (`InSchema`)
+/// to entities and their `FieldDef`s. Split columns are stored as a single `a,b` string: INSERT/RETURNING
+/// emit them in order, while UPDATE uses tuple assignment.
 pub fn apply(
   entities: List(model.Entity),
   rows: List(model.Storage),
@@ -38,13 +38,13 @@ pub fn apply(
   })
 }
 
-/// 表の名を schema つきで(`app.article`、`InSchema` があれば `public.course`)。
+/// Schema-qualified table name (e.g. `app.article`, or `public.course` when overridden with `InSchema`).
 pub fn table(entity: model.Entity) -> String {
   entity.schema <> "." <> entity.table
 }
 
-/// 生成の読みが引く relation を schema つきで。`ReadFrom` があれば `<schema>.<relation>`(`app.store_view`)、
-/// 無ければ表(`table`)。verb は表を書くので、これを使うのは読みだけ。
+/// Schema-qualified relation for generated reads: `<schema>.<relation>` when `ReadFrom` is set
+/// (e.g. `app.store_view`), otherwise `table`. Verbs always write to the table, so only reads use this.
 pub fn read_table(app: model.App, entity: model.Entity) -> String {
   case read_from(app, entity) {
     Some(relation) -> entity.schema <> "." <> relation
@@ -52,7 +52,7 @@ pub fn read_table(app: model.App, entity: model.Entity) -> String {
   }
 }
 
-/// `ReadFrom` の relation の名(schema なし)。無ければ None。
+/// Relation name from `ReadFrom` (without schema), or `None`.
 pub fn read_from(app: model.App, entity: model.Entity) -> Option(String) {
   list.find_map(app.server.storage, fn(row) {
     case row {
@@ -65,8 +65,8 @@ pub fn read_from(app: model.App, entity: model.Entity) -> Option(String) {
   |> option.from_result
 }
 
-/// 生成の読みが引けない `Derived` の Property の名 ── 読みが表を引く Entity の `Derived`。
-/// `ReadFrom` のある Entity は relation が列で渡すので空。
+/// Names of `Derived` properties that generated reads cannot fetch — i.e., `Derived` properties on
+/// entities read from their base table. Entities with `ReadFrom` expose them as view columns, so this is empty.
 pub fn unread(app: model.App, entity: model.Entity) -> List(String) {
   case read_from(app, entity) {
     Some(_) -> []
@@ -74,7 +74,7 @@ pub fn unread(app: model.App, entity: model.Entity) -> List(String) {
   }
 }
 
-/// 列 1 本が、生成の読みが引けない `Derived` の Property のものか(`unread` の列版)。
+/// Whether a single field belongs to a `Derived` property that generated reads cannot fetch (`unread` per field).
 pub fn unread_field(app: model.App, field: model.FieldDef) -> Bool {
   case model.entity_by_name(app.entities, field.entity_name) {
     None -> False
@@ -85,7 +85,7 @@ pub fn unread_field(app: model.App, field: model.FieldDef) -> Bool {
   }
 }
 
-/// `Derived` の Property の名(表の列に持たない)。無ければ空。
+/// Names of `Derived` properties (not stored as table columns), or empty list.
 pub fn derived(app: model.App, entity: model.Entity) -> List(String) {
   list.filter_map(app.server.storage, fn(row) {
     case row {
@@ -97,7 +97,7 @@ pub fn derived(app: model.App, entity: model.Entity) -> List(String) {
   })
 }
 
-/// 列 1 本が `Derived` の Property のものか。
+/// Whether a single field belongs to a `Derived` property.
 pub fn derived_field(app: model.App, field: model.FieldDef) -> Bool {
   case model.entity_by_name(app.entities, field.entity_name) {
     None -> False
@@ -108,9 +108,9 @@ pub fn derived_field(app: model.App, field: model.FieldDef) -> Bool {
   }
 }
 
-/// 表の列だけの App ── `Derived` の Property と列を Entity から外す。verb と Draft・Created はこれで書く
-/// (create・update の列と値、RETURNING、Draft・Created に Derived を出さない)。
-/// `Derived` の宣言が無ければ App をそのまま返す。
+/// Returns an `App` containing only stored table columns by stripping `Derived` properties and fields.
+/// Used for verbs, `Draft`, and `Created` so derived properties are excluded from INSERT/UPDATE/RETURNING
+/// and those types. Returns `app` unchanged when no `Derived` declarations exist.
 pub fn tabled(app: model.App) -> model.App {
   let derived_rows =
     list.filter(app.server.storage, fn(row) {
@@ -191,7 +191,7 @@ fn row_for(
   }
 }
 
-/// 列の SQL の型の上書き(`Text` は text、`Array` は `<element>[]`)。
+/// SQL type override for a column (`Text` -> `text`, `Array` -> `<element>[]`).
 pub fn sql_type(app: model.App, field: model.FieldDef) -> Option(String) {
   case row_for(app, field) {
     Some(#(_, model.TextSum(..))) -> Some("text")
@@ -200,7 +200,8 @@ pub fn sql_type(app: model.App, field: model.FieldDef) -> Option(String) {
   }
 }
 
-/// 穴 1 つから列の値を書く(`Split` は列の数だけ、`Text` は構成子の snake 名を列の値へ)。
+/// Expands one placeholder into column value expressions (`Split` produces one per column;
+/// `Text` maps snake_case constructor names to column values via `CASE`).
 pub fn values(
   app: model.App,
   field: model.FieldDef,
@@ -232,7 +233,7 @@ pub fn values(
   }
 }
 
-/// `Text` の宣言の (構成子, 列の値)。無ければ空。
+/// `(constructor, column_value)` pairs declared by `Text`, or empty list.
 pub fn text_values(
   app: model.App,
   entity: model.Entity,
@@ -250,7 +251,7 @@ pub fn text_values(
   |> option.unwrap([])
 }
 
-/// `Split` の宣言の (record の欄, 列)。無ければ空。
+/// `(record_field, column_name)` pairs declared by `Split`, or empty list.
 pub fn split_columns(
   app: model.App,
   entity: model.Entity,

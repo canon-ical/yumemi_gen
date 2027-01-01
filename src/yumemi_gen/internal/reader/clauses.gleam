@@ -1,13 +1,14 @@
-//// Service の allow 句(`who` / `at` / `owner`)を読む。読みへ allow 句を入れる判断
-//// (`emit/sql`)だけが使う。Actor と `gen/allow` の生成(hw-2)とは別の口に置く。
+//// Reads `allow` clauses (`who` / `at` / `owner`) from Service modules.
+//// Used only by `emit/sql` to embed allow clauses into generated reads, separate from
+//// Actor and `gen/allow` code generation.
 ////
-//// 句の形は `allow.Clause(who: .., at: .., owner: ..)` と、`who` だけの略記
-//// (`allow.Anyone` = `at: AnyPhase, owner: NoOwner`)。略記と読むのは、大文字で始まる
-//// 構成子(`Anyone` / `allow.AsMuse`)と、allow の import の別名への参照
-//// (`allow.staff`、`gen/allow/*` の句)だけ。定数の参照(`published_only`、
-//// `other.clauses`)・関数呼び出し・spread・List でない `allow:` は、中身を読まずに
-//// 「絞らない句」と取り違えると allow 句が SQL から黙って消えるので、捨てずに
-//// `UnreadClause` で持つ ── 入れる時に exit 4 で名指しするため。
+//// Clauses take the form `allow.Clause(who: .., at: .., owner: ..)` or a `who`-only shorthand
+//// (`allow.Anyone` = `at: AnyPhase, owner: NoOwner`). Only capitalised constructors
+//// (`Anyone` / `allow.AsMuse`) and references to the `allow` import alias (`allow.staff`,
+//// clauses from `gen/allow/*`) are accepted as shorthands. Constant references (`published_only`,
+//// `other.clauses`), function calls, spreads, and non-List `allow:` values are preserved as
+//// `UnreadClause` rather than discarded — silently treating them as unrestricted would drop
+//// allow checks from SQL — so emission can fail with exit 4 naming the offending clause.
 
 import glance
 import gleam/list
@@ -17,8 +18,8 @@ import yumemi_gen/internal/glance_util as g
 import yumemi_gen/internal/model
 import yumemi_gen/internal/source.{type Unit}
 
-/// Service の module 名 -> allow 句。`service` const が無い、または allow が
-/// List でない Service は載せない(その検査は reader の `subjects_of` が持つ)。
+/// Maps Service module name -> allow clauses. Services without a `service` constant or
+/// whose `allow` is not a List are omitted (that check belongs to `subjects_of` in `reader.gleam`).
 pub fn read(units: List(Unit)) -> List(#(String, List(model.Clause))) {
   units
   |> list.filter(fn(unit) { string.starts_with(unit.path, "service/") })
@@ -77,8 +78,8 @@ fn clause(expression: glance.Expression) -> model.Clause {
   }
 }
 
-/// `who` だけの略記として読んでよい項か。大文字で始まる構成子(修飾の有無は問わない)と、
-/// allow の import(別名は reader の `allow_module_of` どおり `allow`)の句の参照だけ。
+/// Whether an expression may be read as a `who`-only shorthand: a capitalised constructor
+/// (qualified or not) or a clause reference on the `allow` import alias (matching `allow_module_of`).
 fn shorthand(expression: glance.Expression) -> Bool {
   case expression {
     glance.Variable(name: name, ..) -> capitalised(name)

@@ -1,15 +1,18 @@
-//// 入口の前段(B7、`server.before`)の生成(0.16.0、yumemi-016-b7)。字だけを返し、置き場は `back`(Workers の殻 `shell.mjs`・
-//// Lambda の殻 `shell.lambda.mjs`)が持つ。runtime の中身は framework の `server/before.mjs` の `front`。設計の正典は tech
-//// `_drafts/yumemi-lambda/design.v0.md` の「B7 入口の前段と shell の外の export」「契約の働き 1」。
+//// Code generation for pre-dispatch entry hooks (`server.before`). Returns generated text only;
+//// file placement belongs to `back` (Workers shell `shell.mjs` and Lambda shell `shell.lambda.mjs`).
+//// The runtime implementation is `front` in framework `server/before.mjs`.
 ////
-//// 殻は宣言の順に ★ の関数を import し(`hooks` の名の camelCase を `before<n>` の別名で)、`front([[名, 関数], ..])` を
-//// `handlers`・`lambdaApp` の `before` の口に渡す。どちらの殻も health・system の次、dispatch の前に呼ぶ(同じ `front`)。
-//// `before` を宣言しない app の殻は 1 字も変わらず、★ の file も読まない。
+//// The shell imports each app-provided hook function in declaration order (camelCase of the
+//// hook name, aliased as `before<n>`) and passes `front([[name, fn], ..])` to `handlers` and
+//// `lambdaApp`. Both shells run `front` after health/system endpoints and before dispatch.
+//// Apps that do not declare `before` are completely unchanged and their JS files are not read.
 ////
-//// 第 74 条 入口の前段(exit 4):`before` の `hook` が `hooks` に無い、同じ `hook` を 2 度並べた。
-//// 第 75 条 入口の前段の ★:`hooks` の `module` の file `src/<module>.mjs` が無い(exit 3)、その file が関数の名(`hook` の
-//// camelCase、cron の ★ と同じ写し)を export しない(exit 4)。辿れない `export * from '<package>'` を持つ file は名が
-//// 見つからなくても止めない(読めない所を止めると、在る関数まで止める)。
+//// Article 74 — Entry before-hooks (exit 4): a hook in `before` is missing from `hooks`, or the
+//// same hook is listed twice.
+//// Article 75 — Entry before-hook modules: `src/<module>.mjs` is missing (exit 3), or does not
+//// export the camelCase function name (exit 4, same mapping as cron hooks). Files containing an
+//// unresolvable `export * from '<package>'` are not rejected when the name cannot be found, to
+//// avoid false positives on valid exports.
 
 import gleam/int
 import gleam/list
@@ -22,19 +25,19 @@ import yumemi_gen/internal/stop.{type Note, Note}
 
 const framework = "../../yumemi/yumemi/server/"
 
-/// (file が在るか, export する名, 辿れない `export *` が在るか)
+/// Returns `(exists, exported_names, has_unresolvable_star_export)`.
 @external(javascript, "./before_ffi.mjs", "module_exports")
 fn module_exports(
   app_dir: String,
   module: String,
 ) -> #(Bool, List(String), Bool)
 
-/// 前段を宣言したか
+/// Whether any `before` hook is declared.
 pub fn declared(app: App) -> Bool {
   app.server.before != []
 }
 
-/// ★ の JS の関数の名(`hooks` の名の camelCase。cron の ★ と同じ写し)
+/// JS export name for a hook (camelCase of the `hooks` entry name, same rule as cron hooks).
 pub fn function_name(hook: String) -> String {
   case string.split(hook, "_") {
     [] -> hook
@@ -47,7 +50,7 @@ fn module_of(app: App, hook: String) -> Result(String, Nil) {
   |> result.map(fn(found) { found.module })
 }
 
-/// 殻の import と `handlers` / `lambdaApp` に足す口(`,before:front([..])`)。宣言しない app は空
+/// Shell imports and `handlers`/`lambdaApp` option snippet (`,before:front([..])`). Empty when undeclared.
 pub fn shell_text(app: App) -> #(String, String) {
   case declared(app) {
     False -> #("", "")
@@ -84,9 +87,9 @@ pub fn shell_text(app: App) -> #(String, String) {
   }
 }
 
-// ── 第 74・75 条 ─────────────────────────────────────────────────────────────
+// ── Articles 74 & 75 ─────────────────────────────────────────────────────────
 
-/// 第 74・75 条。`app_dir` は app の dir(★ の file を読む ── 宣言しない app は読まない)
+/// Validates Articles 74 and 75. Reads app-provided hook files under `app_dir` (skipped when undeclared).
 pub fn notes(app: App, app_dir: String) -> List(Note) {
   let hooks = app.server.before
   let doubled =
@@ -120,7 +123,7 @@ pub fn notes(app: App, app_dir: String) -> List(Note) {
 }
 
 fn star_notes(app_dir: String, hook: String, module: String) -> List(Note) {
-  // `"<gear>:<道>"` は gear の `src/<道>.mjs` を読む(G3)。lock の gear でなければ gear の第 53 条が止めるので、ここは見ない
+  // `"<gear>:<path>"` resolves to the gear's `src/<path>.mjs`. Unknown gears are caught by Article 53, so skip here.
   case gear.reference(module) {
     Error(_) ->
       exported_notes(app_dir, hook, module, "src/" <> module <> ".mjs")

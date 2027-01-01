@@ -1,5 +1,5 @@
-//// yumemi-016-c2(0.16.0 の便 C2)── 指し先の宣言 `targets` の読み・版の印 `build.mjs`・`<prefix>/_yumemi/health`・
-//// 第 58・61・62 条。宣言しない app の生成物が 0.15.0 と 1 字も違わないことは、便の results が fixture の全生成物で比べた。
+//// Target declaration (`targets`) parsing, build stamp `build.mjs`, `<prefix>/_yumemi/health`,
+//// and articles 58, 61, and 62.
 
 import glance
 import gleam/list
@@ -28,8 +28,8 @@ fn put(dir: String, file: String, text: String) -> Nil
 @external(javascript, "./yumemi_016_c2_test_ffi.mjs", "c2_check")
 fn c2_check() -> String
 
-/// article の写しの `src/server.gleam` の頭に `targets` の const を足し(`decl` が "" なら足さない)、`edits` で替え、
-/// `files` を置いて生成する。(診断の文の並び, 書いた file)。
+/// Copies `article`, prepends `targets` const to `src/server.gleam` (if non-empty), applies `edits`,
+/// writes `files`, and runs codegen, returning `(diagnostics, written_files)`.
 fn generated(
   decl: String,
   edits: List(#(String, String, String)),
@@ -71,7 +71,7 @@ fn has(files: List(#(String, String)), path: String) -> Bool {
   list.any(files, fn(file) { file.0 == path })
 }
 
-/// 第 58〜62 条の行と、`targets` の生成器の不足(exit 1)の行だけ(article の他の止まり ── esbuild ほか ── を除く)
+/// Filters to articles 58..62 and missing-target-generator (exit 1) lines only, excluding unrelated article errors.
 fn clauses(lines: List(String)) -> List(String) {
   list.filter(lines, fn(line) {
     string.contains(line, "(article 58)")
@@ -81,16 +81,16 @@ fn clauses(lines: List(String)) -> List(String) {
   })
 }
 
-/// 生成物の頭の hash(`[sha256:<hash>]`)
+/// Extracts the header hash `[sha256:<hash>]` from generated output.
 fn header_hash(text: String) -> String {
   let assert [_, rest, ..] = string.split(text, "[sha256:")
   let assert [hash, ..] = string.split(rest, "]")
   hash
 }
 
-// ── 1・2:読みと生成物 ────────────────────────────────────────────────────────
+// -- 1 & 2: parsing and generated output ---------------------------------------
 
-/// 宣言の無い app は build.mjs を書かず、shell は health を持たない(0.15.0 のまま)。
+/// Apps without `targets` emit no `build.mjs` and no health endpoint.
 pub fn without_targets_nothing_is_added_test() {
   let #(lines, files) = generated("", [], [])
   clauses(lines) |> should.equal([])
@@ -105,7 +105,7 @@ pub fn without_targets_nothing_is_added_test() {
   |> should.be_true
 }
 
-/// `[Workers]` を宣言した app:版の印と、shell の build の import・各入口の health。止まらない。
+/// Apps declaring `[Workers]` emit `build.mjs`, import it in the shell, and wire health on each entrypoint without errors.
 pub fn workers_writes_build_and_health_test() {
   let #(lines, files) = generated("[server.Workers]", [], [])
   clauses(lines) |> should.equal([])
@@ -119,7 +119,7 @@ pub fn workers_writes_build_and_health_test() {
     <> input
     <> "',targets:['workers']};\n",
   )
-  // input は back の他の生成物の頭と同じ hash
+  // `input` matches the header hash of other generated backend files.
   header_hash(text_of(files, "src/gen/registry.mjs")) |> should.equal(input)
   string.contains(
     shell,
@@ -133,8 +133,8 @@ pub fn workers_writes_build_and_health_test() {
   |> should.be_true
 }
 
-/// `Lambda` を含む宣言:build.mjs と health に加え、殻(shell.lambda.mjs・targets.json)を書く(0.16.0 の便 C4b で
-/// 生成器の不足の行を外した。殻と表の中身は `yumemi_016_c4b_test`)。
+/// Declarations including `Lambda` emit `build.mjs`, health, `shell.lambda.mjs`, and `targets.json`
+/// (shell and manifest contents are verified in `yumemi_016_c4b_test`).
 pub fn lambda_writes_build_and_the_lambda_shell_test() {
   let #(lines, files) =
     generated("[server.Workers, server.Lambda(faces: [])]", [], [])
@@ -150,14 +150,14 @@ pub fn lambda_writes_build_and_the_lambda_shell_test() {
   has(files, "src/gen/targets.json") |> should.be_true
 }
 
-// ── 3:第 58・61・62 条(reader の写しに条を当てる。生成を回すのは file の有無の配線を見る 1 回だけ)────────
+// -- 3: articles 58, 61, and 62 (unit checks against reader output) -------------
 
 fn unit(path: String, text: String) -> source.Unit {
   let assert Ok(module) = glance.module(text)
   source.Unit(path: path, text: text, module: module)
 }
 
-/// `fixture` の server を `text` に替えて読み、`faces`・`exists` で条を当てた行のうち `clause` の行だけ。
+/// Parses `text` as `fixture`'s server, runs rules with `faces` and `exists`, and returns lines matching `clause`.
 fn clause_lines(
   fixture: String,
   text: String,
@@ -182,7 +182,7 @@ fn declared(targets: String) -> String {
   <> "\n"
 }
 
-/// article の入口(public `/api`・admin `/api/admin`)と面の package
+/// Entrypoints (public `/api`, admin `/api/admin`) and face packages for `article`.
 fn article(targets: String, exists: fn(String) -> Bool) -> List(String) {
   clause_lines(
     fixture,
@@ -223,15 +223,15 @@ fn face_entry(face: String, module: String) -> String {
 }
 
 pub fn clause_58_face_entry_test() {
-  // 面が入口に無い(exit 4)
+  // Face missing from entrypoints (exit 4).
   article(face_entry("www", "worker/entry"), fn(_) { True })
   |> should.equal([
     "[exit 4 contradiction] server.gleam: the face www of FaceEntry(face: \"www\", module: \"worker/entry\") in targets is not an entry (article 58) — write face as an entry name of src/entry.gleam (public, admin)",
   ])
-  // module の file が無い(exit 3)。探すのは面の package の dir の下の .mjs(yumemi-016-c8 で面の src/ から面の dir へ)
+  // Missing module file (exit 3). Looks for `.mjs` under the face package root directory.
   let asked = fn(path) { path == "/app/public/worker/entry.mjs" }
   article(face_entry("public", "worker/entry"), asked) |> should.equal([])
-  // .gleam と src/ の下の道は数えない(面の src/ の .mjs は第 5・6 条が止める)
+  // `.gleam` files and paths under `src/` are ignored (`.mjs` under face `src/` is rejected by articles 5/6).
   article(face_entry("admin", "edge"), fn(path) {
     path == "/app/admin/edge.gleam" || path == "/app/admin/src/edge.mjs"
   })
@@ -242,7 +242,7 @@ pub fn clause_58_face_entry_test() {
   |> should.equal([
     "[exit 3 missing declaration] server.gleam: FaceEntry(face: \"admin\", module: \"worker/entry\") has no file admin/worker/entry.mjs (article 58) — write module as a path from the face's dir (without an extension, outside src/) and put the file there",
   ])
-  // 入口はあるが面の package が無い(exit 3)
+  // Entrypoint exists, but the face package directory is missing (exit 3).
   clause_lines(
     fixture,
     declared(face_entry("admin", "edge")),
@@ -255,7 +255,7 @@ pub fn clause_58_face_entry_test() {
   ])
 }
 
-/// 生成を通しても同じ(gen が見つけた面の package と file の有無を条へ渡す)。file を置けば止まらない。
+/// End-to-end codegen check (passes discovered face packages and file existence to rules); passes once the file exists.
 pub fn clause_58_through_the_generator_test() {
   let only_58 = fn(lines) {
     list.filter(lines, fn(line) { string.contains(line, "(article 58)") })
@@ -297,15 +297,15 @@ pub fn clause_61_framework_paths_test() {
   lines("[server.Workers]", "/api/_yumemi")
   |> list.length
   |> should.equal(2)
-  // `_yumemi` で始まるだけの別の段は FW の口でない
+  // Segment merely starting with `_yumemi` is not a framework endpoint.
   lines("[server.Workers]", "/api/_yumemix/health")
   |> list.length
   |> should.equal(1)
-  // 宣言の無い app は 0.15.0 のまま(条は `targets` を宣言した app だけ)
+  // Apps without `targets` are not checked by this rule.
   lines("", "/api/_yumemi/health") |> should.equal([])
 }
 
-/// notes の fixture の server を `text` に替えて読み、第 62 条の行だけ。
+/// Parses `text` as `notes`'s server and returns article 62 lines only.
 fn env_lines(text: String) -> List(String) {
   clause_lines("gen/fixtures/notes", text, [], fn(_) { False }, "62")
 }
@@ -323,7 +323,7 @@ pub fn clause_62_env_names_test() {
   |> should.equal([
     "[exit 4 contradiction] server.gleam: the env name browser-key of key_binding of browser is not [A-Z][A-Z0-9_]* (article 62) — rewrite it to start with an upper-case letter and use only upper-case letters, digits and _ (every target reads it by the same name)",
   ])
-  // Lambda の名は Lambda を宣言した app だけで止める
+  // Lambda-specific names are only rejected for apps declaring `Lambda`.
   env_lines(browser_server("[server.Workers]", "AWS_BROWSER_KEY"))
   |> should.equal([])
   env_lines(browser_server(
@@ -338,14 +338,14 @@ pub fn clause_62_env_names_test() {
   |> should.equal(1)
   env_lines(browser_server("[server.Lambda(faces: [])]", "BROWSER_KEY"))
   |> should.equal([])
-  // 宣言の無い app は見ない
+  // Apps without `targets` are skipped.
   env_lines(
     "import yumemi/server\n\npub const browser: server.BrowserCookie = server.BrowserCookie(cookie: \"b\", key_binding: \"browser-key\", max_age_days: 30, declarations: [])\n",
   )
   |> should.equal([])
 }
 
-/// 照合する名の出どころ:入口の host・browser・challenge・intake の Origins・seals。
+/// Name sources checked for collisions: entrypoint host, browser, challenge, intake Origins, and seals.
 pub fn clause_62_sources_test() {
   let assert Ok(units) = source.load("gen/fixtures/notes")
   let text =
@@ -387,10 +387,10 @@ pub fn env_name_shapes_test() {
   |> should.equal([True, True, True, True, True, False, False])
 }
 
-// ── 2・4:health と Workers の殻(子の node)─────────────────────────────────
+// -- 2 & 4: health and Workers shell (child node) -------------------------------
 
-/// health の答え(DB の偽が通る・落ちる・2 秒で切れる)、handlers が dispatch の前に答えること、runtime の import の木に
-/// Workers の殻が入らないこと(C1 のゲート 2 の P1-4)。
+/// Verifies health responses (OK, DB error, 2s timeout), `handlers` answering before dispatch,
+/// and that runtime modules do not import the Workers shell.
 pub fn health_and_shell_test() {
   let out = c2_check()
   string.split(out, "\n")

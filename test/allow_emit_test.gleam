@@ -1,5 +1,5 @@
-//// hw-2 ── `src/gen/allow/<m>` の生成と、root の Actor の別名。
-//// article fixture の単位に、合成の Entity と Service を足して読む。
+//// Generation of `src/gen/allow/<m>` and the root `Actor` type alias.
+//// Extends the article fixture units with synthetic Entity and Service definitions.
 
 import glance
 import gleam/list
@@ -169,14 +169,14 @@ fn roster_read() -> source.Unit {
   )
 }
 
-// ── 正 ─────────────────────────────────────────────────────────────────────
+// ── Valid cases ──────────────────────────────────────────────────────────────
 
 pub fn allow_module_is_generated_for_every_root_allow_path_test() {
   let #(files, notes) = generate([shop_read(), roster_read()])
   let paths = list.map(files, fn(file) { file.path })
   list.contains(paths, "src/gen/allow/shop.gleam") |> should.be_true
   list.contains(paths, "src/gen/allow/roster.gleam") |> should.be_true
-  // fixture の Service が指す allow も漏れなく出る
+  // Every allow module referenced by the fixture Services is emitted
   list.contains(paths, "src/gen/allow/article.gleam") |> should.be_true
   notes |> should.equal([])
   let shop = file(files, "src/gen/allow/shop.gleam")
@@ -189,7 +189,7 @@ pub fn who_owner_and_at_follow_the_clauses_test() {
   let roster = file(files, "src/gen/allow/roster.gleam")
   string.contains(roster, "pub type Who {\n  Anyone\n  AsShop\n  AsMuse\n}")
   |> should.be_true
-  // owner が複数 ── NoOwner は常に在り、句に書かれた Via が続く
+  // Multiple owners: NoOwner is always present, followed by each Via in the clause
   string.contains(
     roster,
     "pub type Owner {\n  NoOwner\n  ViaShopParty\n  ViaMuseParty\n}",
@@ -208,7 +208,7 @@ pub fn who_owner_and_at_follow_the_clauses_test() {
 }
 
 pub fn only_phase_comes_from_the_clause_module_test() {
-  // allow module は roster だが、Only の要素は muse.Onboarded
+  // The allow module is roster, while the Only element is muse.Onboarded
   let found =
     service(
       "roster_claim",
@@ -233,7 +233,7 @@ pub fn sum_root_aliases_the_allow_actor_test() {
   )
   |> should.be_true
   string.contains(shop, "pub type AnyActor =\n  Actor") |> should.be_true
-  // root は独自の variant を出さない
+  // The root module does not emit its own variants
   let units = list.append(base_units(), [shop_read()])
   let assert Ok(app) = reader.read(units)
   let assert Ok(read) =
@@ -252,7 +252,7 @@ pub fn generated_root_text_uses_allow_actor_alias_test() {
   |> should.be_true
   string.contains(read.text, "logic: fn(Actor, Root, args)") |> should.be_true
   string.contains(read.text, "import entity/staff") |> should.be_false
-  // 単節は今のまま
+  // Single-segment names stay as-is
   let assert Ok(publish) =
     list.find(generated, fn(file) {
       file.path == "src/gen/root/article_publish.gleam"
@@ -260,7 +260,7 @@ pub fn generated_root_text_uses_allow_actor_alias_test() {
   string.contains(publish.text, "logic: fn(staff.Staff, Root, args)")
   |> should.be_true
   string.contains(publish.text, "pub type Actor") |> should.be_false
-  // root が指す allow が生成束に在る
+  // Every allow module referenced by the root exists in the generated bundle
   list.any(generated, fn(file) { file.path == "src/gen/allow/article.gleam" })
   |> should.be_true
 }
@@ -303,7 +303,7 @@ pub fn system_alone_is_direct_and_in_a_sum_is_system_caller_test() {
     )
   let #(files, _) = generate([tick])
   let muse = file(files, "src/gen/allow/muse.gleam")
-  // System だけの root は allow.SystemActor を直に取るので、Actor の和に入らない
+  // A System-only root uses allow.SystemActor directly, so it is omitted from the Actor union
   string.contains(muse, "pub type Actor {\n  AnyActor\n}") |> should.be_true
   string.contains(muse, "  System\n}") |> should.be_true
 
@@ -336,10 +336,10 @@ pub fn judgements_are_emitted_only_when_called_test() {
   string.contains(shop, "pub fn is_staff(by: Actor) -> Bool {")
   |> should.be_true
   string.contains(shop, "    StaffActor(_) -> True") |> should.be_true
-  // コメントの `allow.party_of(` は呼び出しでない
+  // `allow.party_of(` inside a comment is not a call
   string.contains(shop, "party_of") |> should.be_false
 
-  // Held(Shop) を持つ Roster は、店の key と Held の key を比べる
+  // Roster holding Held(Shop) compares the shop key against the Held key
   let roster = file(files, "src/gen/allow/roster.gleam")
   string.contains(
     roster,
@@ -395,7 +395,7 @@ pub fn allow_module_without_entity_test() {
   |> should.be_true
   notes |> should.equal([])
 
-  // Entity でも phase でもない allow module は AnyPhase だけ
+  // An allow module that is neither an Entity nor a phase emits only AnyPhase
   let plain =
     service(
       "ledger_list",
@@ -449,7 +449,7 @@ pub fn owner_party_rule_test() {
   allow_reader.owner_entity("ViaParty") |> should.equal(None)
 }
 
-// ── 負 ─────────────────────────────────────────────────────────────────────
+// ── Invalid cases ────────────────────────────────────────────────────────────
 
 pub fn owner_without_entity_or_party_is_exit_four_test() {
   let found =
@@ -514,7 +514,7 @@ pub fn only_across_two_entities_is_exit_four_test() {
     )
   })
   |> should.be_true
-  // 同じ Entity の phase を並べるのは 1 つと数える
+  // Multiple phases of the same Entity count as one
   let same =
     service(
       "roster_same",
@@ -547,7 +547,7 @@ pub fn is_self_without_entity_is_not_implemented_test() {
 }
 
 pub fn fixture_notes_are_unchanged_by_allow_test() {
-  // 既存の fixture に allow の注記は出ない
+  // Existing fixtures emit no allow diagnostics
   let assert Ok(#(_, notes)) = yumemi_gen.generate(fixture)
   notes
   |> list.any(fn(note) { string.starts_with(note.text, "allow.") })

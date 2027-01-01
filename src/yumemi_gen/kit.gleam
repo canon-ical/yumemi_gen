@@ -22,7 +22,7 @@ import simplifile
 import yumemi_gen/new
 import yumemi_gen/new/template
 
-/// コマンドの種。
+/// Command kind (`kit` or `gear`).
 @internal
 pub type Kind {
   Kit
@@ -42,20 +42,21 @@ pub fn main() {
   }
 }
 
-/// 置き場の dir の実体の path。包みが `${YUMEMI_HOME:-$HOME/.yumemi}` へ `cd` してから走らせるので、process の cwd が
-/// 置き場(場所を決めるのは包みの 1 か所)。
+/// Real path of the yumemi home directory. The wrapper `cd`s to `${YUMEMI_HOME:-$HOME/.yumemi}`
+/// before invoking the CLI, so the process cwd is the single source of truth.
 @internal
 pub fn home() -> String {
   real(".")
 }
 
-/// `yumemi` の 1 行の shell の包み。`cd` の前に `$PWD` を引数の頭に積み、置き場で `yumemi/kit` を呼ぶ。
+/// One-line shell wrapper for `yumemi`. Prepends `$PWD` before `cd`ing to run `yumemi/kit`.
 @internal
 pub fn wrapper() -> String {
   "yumemi() { set -- \"$PWD\" \"$@\"; (cd \"${YUMEMI_HOME:-$HOME/.yumemi}\" && gleam run --no-print-progress -m yumemi_gen/kit -- \"$@\"); }"
 }
 
-/// `yumemi kit init` に当たる最初の 1 回の手順(README に載せる形)。`minor` は yumemi の要求(`>= 0.16.0 and < 0.17.0`)。
+/// One-time bootstrap command sequence for `yumemi kit init`. `minor` is the yumemi requirement
+/// (e.g. `>= 0.16.0 and < 0.17.0`).
 @internal
 pub fn init_steps(minor: String) -> String {
   "mkdir -p ~/.yumemi/kits ~/.yumemi/src && cd ~/.yumemi\n"
@@ -125,7 +126,7 @@ fn wrapper_usage() -> String {
   "The yumemi command (first time only, in your shell's rc):\n  " <> wrapper()
 }
 
-/// `args` は `kit`・`gear` の後の語。`cwd` は面(gear ならアプリ)の dir(包みが渡した `$PWD`)の絶対 path。
+/// `args` are the tokens after `kit`/`gear`; `cwd` is the absolute path of the host package (face or app).
 @internal
 pub fn run(kind: Kind, cwd: String, home: String, args: List(String)) -> Int {
   case args {
@@ -146,9 +147,9 @@ pub fn run(kind: Kind, cwd: String, home: String, args: List(String)) -> Int {
   }
 }
 
-// ── 種で違う所 ────────────────────────────────────────────────────────────────────
+// ── Kind-specific strings and paths ───────────────────────────────────────────────
 
-/// 種の語(コマンドの語・印の鍵・文言)。
+/// Labels, marker keys, and messages specific to `kit` vs `gear`.
 @internal
 pub fn word(kind: Kind) -> String {
   case kind {
@@ -157,7 +158,7 @@ pub fn word(kind: Kind) -> String {
   }
 }
 
-/// 足す先の呼び名。
+/// Noun for the package being added to (face or app).
 fn host(kind: Kind) -> String {
   case kind {
     Kit -> "face"
@@ -165,7 +166,7 @@ fn host(kind: Kind) -> String {
   }
 }
 
-/// 足す先の呼び名に不定冠詞を付けたもの。
+/// Host package noun with indefinite article.
 fn a_host(kind: Kind) -> String {
   case kind {
     Kit -> "a face"
@@ -173,12 +174,12 @@ fn a_host(kind: Kind) -> String {
   }
 }
 
-/// 置き場の中の dir(`kits`・`gears`)。
+/// Subdirectory inside yumemi home (`kits` or `gears`).
 fn folder(kind: Kind) -> String {
   word(kind) <> "s"
 }
 
-/// check の結果を残す dir。kit は k1b の `checks/` のまま、gear は名が kit と重なっても混ざらないよう別の dir。
+/// Directory storing check results (`checks/` for kits, separate dir for gears to avoid name collisions).
 fn checks_dir(kind: Kind) -> String {
   case kind {
     Kit -> "checks"
@@ -186,7 +187,7 @@ fn checks_dir(kind: Kind) -> String {
   }
 }
 
-/// check の中身:kit は生成器の kit の段、gear は gear の条文の段。どちらも kit・gear の dir で、その lock の yumemi で走る。
+/// Generator command run inside the kit/gear directory under its own locked `yumemi`.
 fn stage(kind: Kind) -> List(String) {
   case kind {
     Kit -> ["run", "-m", "yumemi_gen", "--", "--kit", "."]
@@ -194,7 +195,7 @@ fn stage(kind: Kind) -> List(String) {
   }
 }
 
-// ── 動詞 ─────────────────────────────────────────────────────────────────────────
+// ── Subcommands ───────────────────────────────────────────────────────────────────
 
 fn new(kind: Kind, home: String, name: String) -> Int {
   let dir = kit_dir(kind, home, name)
@@ -356,7 +357,8 @@ fn already(kind: Kind, name: String) -> String {
   <> name
 }
 
-/// 他人が出した kit・gear を置き場に clone して自分の物にし(`[yumemi] from` に元の URL と commit)、check を通してから面に書く。
+/// Clones an external kit/gear into yumemi home (recording origin URL and commit in `[yumemi] from`),
+/// runs checks, and adds it to the host package.
 fn add_url(
   kind: Kind,
   face: #(String, String),
@@ -369,7 +371,7 @@ fn add_url(
   let incoming = place <> "/.incoming"
   let _ = simplifile.delete(incoming)
   let _ = simplifile.create_directory_all(place)
-  // 面で打った相対 path(`../kit_x`)は面の dir から解く。記録する URL から認証情報を落とす。
+  // Resolve relative paths (e.g. `../kit_x`) against the host dir; strip credentials from recorded URL.
   let url = case local_path(url) {
     True -> resolve(face.0, url)
     False -> url
@@ -444,7 +446,7 @@ fn add_url(
               )
               case check_kit(kind, home, name, dir) {
                 0 -> {
-                  // check の間に面の gleam.toml が直されても消さないよう、書く前に読み直す。
+                  // Re-read `gleam.toml` before writing so edits made during check are not lost.
                   use face <- with_face(kind, face.0, home)
                   case dependency_line(face.1, name) {
                     Ok(_) -> stop(already(kind, name))
@@ -664,7 +666,7 @@ fn check_named(kind: Kind, home: String, name: String) -> Int {
   check_kit(kind, home, name, dir)
 }
 
-/// kit・gear の dir で check の段を走らせ、出力をそのまま流して exit を返す。置き場の物なら結果を残す。
+/// Runs the check stage inside the kit/gear directory, streaming output and recording results if in home.
 fn check_kit(kind: Kind, home: String, name: String, dir: String) -> Int {
   io.println("check: " <> name <> " (" <> dir <> ")")
   let code = run_shown("gleam", stage(kind), dir)
@@ -712,9 +714,10 @@ fn last_check(kind: Kind, home: String, name: String, dir: String) -> String {
   }
 }
 
-// ── 面に書く行 ──────────────────────────────────────────────────────────────────────
+// ── Dependency lines written to host gleam.toml ────────────────────────────────────
 
-/// 置き場の kit・gear を面に書く行。path は置き場の絶対 path、git は origin と今の commit の sha(branch の名は書かない)。
+/// Formats the dependency line for a kit/gear: absolute path for local items, or origin URL and
+/// exact commit SHA (never a branch name) for git repos.
 fn with_line(
   kind: Kind,
   home: String,
@@ -819,7 +822,7 @@ fn write_face(
   }
 }
 
-// ── gleam.toml の 1 行の読み書き(ほかの行・並び・コメントは 1 字も変えない)─────────────────────────
+// ── Line-preserving gleam.toml editing (leaves other lines, order, and comments untouched) ──
 
 @internal
 pub type Source {
@@ -828,7 +831,7 @@ pub type Source {
   Other
 }
 
-/// `[dependencies]` の表の中の `name` の行(元の字のまま)。
+/// Raw line for `name` under `[dependencies]`.
 @internal
 pub fn dependency_line(toml: String, name: String) -> Result(String, Nil) {
   let lines = string.split(toml, "\n")
@@ -837,7 +840,7 @@ pub fn dependency_line(toml: String, name: String) -> Result(String, Nil) {
   list.drop(lines, index) |> list.first
 }
 
-/// `[dependencies]` の表の最後の鍵の行の後に `line` を 1 行足す。表が無ければ末尾に表ごと足す。既にあれば止める。
+/// Appends `line` after the last key under `[dependencies]` (creating the table if absent). Fails if already present.
 @internal
 pub fn dependency_add(
   toml: String,
@@ -850,7 +853,7 @@ pub fn dependency_add(
   }
 }
 
-/// `[dependencies]` の `name` の行を `line` に替える。無ければ止める。
+/// Replaces the `name` line under `[dependencies]` with `line`. Fails if missing.
 @internal
 pub fn dependency_replace(
   toml: String,
@@ -863,7 +866,7 @@ pub fn dependency_replace(
   }
 }
 
-/// `[dependencies]` の `name` の行を消す。無ければ止める。
+/// Removes the `name` line under `[dependencies]`. Fails if missing.
 @internal
 pub fn dependency_remove(toml: String, name: String) -> Result(String, String) {
   let lines = string.split(toml, "\n")
@@ -882,7 +885,7 @@ pub fn dependency_remove(toml: String, name: String) -> Result(String, String) {
   }
 }
 
-/// `[table]` の `key` の行を `line` にする。無ければ表の最後の鍵の行の後に、表も無ければ末尾に表ごと足す。
+/// Sets `key` in `[table]` to `line`, inserting after the last key (or appending the table) if missing.
 @internal
 pub fn table_set(
   toml: String,
@@ -939,7 +942,7 @@ pub fn dependency_source(line: String) -> Source {
   }
 }
 
-/// `[table]` の見出しの行の index と、表の終わり(次の見出しの行の index か行の数)。
+/// Header index and end index (next header or line count) of `[table]`.
 fn find_table(lines: List(String), table: String) -> Result(#(Int, Int), Nil) {
   let indexed =
     list.index_map(lines, fn(line, index) { #(index, string.trim(line)) })
@@ -956,7 +959,7 @@ fn find_table(lines: List(String), table: String) -> Result(#(Int, Int), Nil) {
   Ok(#(start, end))
 }
 
-/// `[name]`(後ろの空白と `#` のコメントは許す)の `name`。
+/// Extracts `name` from a `[name]` table header (allowing trailing whitespace and `#` comment).
 fn header(trimmed: String) -> Result(String, Nil) {
   case string.starts_with(trimmed, "[") && !string.starts_with(trimmed, "[[") {
     False -> Error(Nil)
@@ -988,7 +991,7 @@ fn find_key(
   |> result.map(fn(entry) { entry.0 })
 }
 
-/// 表の最後の鍵の行の index(鍵が無ければ見出しの行)。表の後ろの空行とコメントは次の表の物として残す。
+/// Index of the last key line in a table (or the header if empty), leaving trailing blanks/comments for the next table.
 fn last_key(lines: List(String), start: Int, end: Int) -> Int {
   lines
   |> list.index_map(fn(line, index) { #(index, line) })
@@ -1000,7 +1003,7 @@ fn last_key(lines: List(String), start: Int, end: Int) -> Int {
   })
 }
 
-/// `key = …` の行の鍵(`"key"` の引用も外す)。コメントと空行は Error。
+/// Extracts the key from a `key = ...` line (unquoting `"key"`). Returns `Error` for comments/blanks.
 fn line_key(line: String) -> Result(String, Nil) {
   let trimmed = string.trim(line)
   case trimmed == "" || string.starts_with(trimmed, "#") {
@@ -1023,15 +1026,15 @@ fn dependency_value(line: String) -> String {
   }
 }
 
-// ── kit の gleam.toml ──────────────────────────────────────────────────────────────
+// ── Template gleam.toml files ─────────────────────────────────────────────────────
 
-/// kit の雛形の gleam.toml。yumemi の要求は置き場の lock の minor 1 つ(design.v0 の「版」)。
+/// Template `gleam.toml` for a new kit, pinning `yumemi` to the locked minor version range.
 @internal
 pub fn kit_toml(name: String, requirement: String) -> String {
   package_toml(Kit, name, requirement)
 }
 
-/// gear の雛形の gleam.toml。`targets` は書かない(「宣言した全指し先」と読む。Workers の部品を使えば gear check が止める)。
+/// Template `gleam.toml` for a new gear. Omits `targets` (meaning all declared targets; Workers-only code is caught by `gear check`).
 @internal
 pub fn gear_toml(name: String, requirement: String) -> String {
   package_toml(Gear, name, requirement)
@@ -1047,7 +1050,7 @@ fn package_toml(kind: Kind, name: String, requirement: String) -> String {
   <> " = true\n"
 }
 
-/// lock の版(`0.16.2`)から、その minor 1 つの要求(`>= 0.16.0 and < 0.17.0`)。
+/// Converts a locked version (e.g. `0.16.2`) to a single-minor constraint (`>= 0.16.0 and < 0.17.0`).
 @internal
 pub fn minor_requirement(version: String) -> Result(String, Nil) {
   new.minor_requirement(version)
@@ -1073,7 +1076,7 @@ pub fn is_kit(toml: String) -> Bool {
   is_marked(Kit, toml)
 }
 
-/// gleam.toml の `[yumemi]` に種の印(`kit = true`・`gear = true`)があるか。
+/// Whether `[yumemi]` in `gleam.toml` has the marker for `kind` (`kit = true` or `gear = true`).
 @internal
 pub fn is_marked(kind: Kind, toml: String) -> Bool {
   let lines = string.split(toml, "\n")
@@ -1086,7 +1089,7 @@ pub fn is_marked(kind: Kind, toml: String) -> Bool {
   |> result.unwrap(False)
 }
 
-/// gleam.toml の頭(最初の表の前)の `name`。
+/// Top-level `name` field in `gleam.toml` (before the first table header).
 @internal
 pub fn package_name(toml: String) -> String {
   let lines = string.split(toml, "\n")
@@ -1107,7 +1110,7 @@ fn find_first_table(lines: List(String)) -> Result(Int, Nil) {
   |> result.map(fn(entry) { entry.0 })
 }
 
-// ── 小物 ──────────────────────────────────────────────────────────────────────────
+// ── Helpers ───────────────────────────────────────────────────────────────────────
 
 fn with_face(
   kind: Kind,
@@ -1152,7 +1155,7 @@ fn with_face(
   }
 }
 
-/// 置き場の kit・gear の dir。置き場に無い名は止めて、置き場の物を並べる。
+/// Resolves a kit/gear directory in yumemi home, listing available ones if not found.
 fn with_kit(
   kind: Kind,
   home: String,
@@ -1205,7 +1208,7 @@ fn not_home_kit(kind: Kind, name: String, line: String) -> String {
   <> "'s shared and other dependencies are left alone"
 }
 
-/// 行の中の `key = "…"` の字(`{ path = "/k" }` の `/k`)。
+/// Extracts the string value of `key = "..."` inside a line (e.g. `/k` from `{ path = "/k" }`).
 @internal
 pub fn inline_string(line: String, key: String) -> Result(String, Nil) {
   string.split(line, key)
@@ -1227,7 +1230,7 @@ pub fn inline_string(line: String, key: String) -> Result(String, Nil) {
   })
 }
 
-/// URL の認証情報(`https://user:token@host/…` の `user:token@`)を落とす。
+/// Strips embedded credentials from a URL (e.g. `user:token@` from `https://user:token@host/...`).
 @internal
 pub fn strip_credentials(url: String) -> String {
   case string.split_once(url, "://") {
@@ -1245,7 +1248,7 @@ pub fn strip_credentials(url: String) -> String {
   }
 }
 
-/// `://` も `git@` も持たない、面の dir から見た path か。
+/// Whether `target` is a local path relative to the host dir (contains neither `://` nor `git@`).
 fn local_path(target: String) -> Bool {
   !string.contains(target, "://") && !string.starts_with(target, "git@")
 }
@@ -1271,7 +1274,7 @@ fn kit_dir(kind: Kind, home: String, name: String) -> String {
   home <> "/" <> folder(kind) <> "/" <> name
 }
 
-/// Gleam の package の名(英小文字で始まり、英小文字・数字・`_`)。規則の置き場は `yumemi/new/template.package_name`。
+/// Validates a Gleam package name (`[a-z][a-z0-9_]*`, matching `yumemi/new/template.package_name`).
 @internal
 pub fn valid_name(name: String) -> Bool {
   template.package_name(name)
@@ -1285,7 +1288,7 @@ fn bad_name(kind: Kind, name: String) -> String {
   <> " (start with a lower-case letter; use lower-case letters, digits and _)"
 }
 
-/// 名でなく取り込み元の URL か(`://`、`git@…:`、`.git` の終わり、path)。
+/// Whether a target string looks like a URL or path rather than a bare name.
 @internal
 pub fn is_url(target: String) -> Bool {
   string.contains(target, "://")

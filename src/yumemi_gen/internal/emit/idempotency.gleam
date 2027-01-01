@@ -1,12 +1,14 @@
-//// 冪等キー(0.13)── framework が持つ表 `framework.idempotency` の DDL と SQL。
+//// Idempotency keys — DDL and SQL for `framework.idempotency`.
 ////
-//// - `db/framework/idempotency.sql` ── 表と索引の DDL。生成器が ▲ として吐き、app の DB に当てるのは DDL の便
-////   (鷹野専管)。`src/server.gleam` を宣言した app には全部吐く(書きの Service への要求がキーを持てば runtime が使う)
-//// - SQL の既定 `framework/idempotency_{find,record,repair,sweep}` ── `sql.mjs` に足す(app に ★ があれば勝つ)
+//// - `db/framework/idempotency.sql` — table and index DDL. Emitted by the generator for every app
+////   declaring `src/server.gleam`, and applied to the app database separately by the migration step.
+//// - Default SQL `framework/idempotency_{find,record,repair,sweep}` — added to `sql.mjs`
+////   (overridable by app-provided SQL).
 ////
-//// 記録は書きの transaction の先頭に入る(`yumemi/server/runtime.mjs` の finish)。(party, key) の一意の制約が、
-//// 並んで来た 2 本目を transaction ごと落とす。古い行は cron が保持期間(既定 24 時間、env
-//// `IDEMPOTENCY_RETENTION_HOURS`)の後に消す(`yumemi/server/cron.mjs` の `purgeIdempotency`)。
+//// Recorded at the start of write transactions (`yumemi/server/runtime.mjs`'s `finish`). The
+//// unique constraint on `(party, key)` rolls back concurrent duplicates. Rows older than the
+//// retention window (default 24h, env `IDEMPOTENCY_RETENTION_HOURS`) are purged by cron via
+//// `yumemi/server/cron.mjs`'s `purgeIdempotency`.
 
 import yumemi/schema
 import yumemi_gen/internal/digest
@@ -50,7 +52,7 @@ pub fn queries() -> List(#(String, String)) {
   ]
 }
 
-/// header の hash は DDL の本文から(app の入力に依らない、framework の版で変わる)。
+/// Header hash is computed from the DDL body (independent of app inputs; changes with framework version).
 pub fn ddl() -> String {
   let body = ddl_body()
   "-- GENERATED from yumemi framework.idempotency [sha256:"

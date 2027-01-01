@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-// 子の node で ES module を走らせ、標準出力を返す(gleeunit の test は同期なので、非同期の検査は子に閉じる)
+// Runs an ES module in a child Node process and returns stdout (gleeunit tests are synchronous, so async checks run in a subprocess).
 function node(code) {
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
     cwd: process.cwd(),
@@ -13,14 +13,19 @@ function node(code) {
   return `${result.stdout}${result.stderr ? `\nSTDERR ${result.stderr}` : ""}`.trim();
 }
 
-// 0.11.5 ── 門の RedirectBack(戻り先付きで面の中へ)と FixedKeep(query を保つ)
+// Gate RedirectBack (return path inside the face) and FixedKeep (preserve query string).
 export function gate_redirect_back(text) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yumemi-gate-s1-"));
-  fs.writeFileSync(path.join(dir, "gate.mjs"), text);
-  fs.writeFileSync(path.join(dir, "route.mjs"),
-    'export const routes = [{path: "/"}, {path: "/about/external"}, {path: "/me"}, {path: "/me/chats"}, {path: "/search"}, {path: "/:handle/:page"}];\n');
+  const genDir = path.join(dir, "gen");
+  fs.mkdirSync(genDir, { recursive: true });
+  fs.copyFileSync(path.resolve("build/dev/javascript/prelude.mjs"), path.join(dir, "gleam.mjs"));
+  fs.writeFileSync(path.join(genDir, "gate.mjs"), text);
+  fs.writeFileSync(
+    path.join(genDir, "route.mjs"),
+    'import { List$Empty, List$NonEmpty } from "../gleam.mjs";\nexport const routes = [{path: "/"}, {path: "/about/external"}, {path: "/me"}, {path: "/me/chats"}, {path: "/search"}, {path: "/:handle/:page"}].reduceRight((acc, item) => List$NonEmpty(item, acc), List$Empty());\n',
+  );
   const out = node(`
-import { serve } from ${JSON.stringify(path.join(dir, "gate.mjs"))};
+import { serve } from ${JSON.stringify(path.join(genDir, "gate.mjs"))};
 const sessions = {
   anonymous: { anonymous: true, declared: {}, subject: null },
   minor: { anonymous: false, declared: {}, subject: null },
@@ -61,13 +66,13 @@ check("FixedKeep only when signed-in", r.status === 200, r);
   return out;
 }
 
-// 0.11.5 ── fixture の写し(root.sql を抜く・入口を足す)
+// Copies a fixture directory for tests (e.g. removing root.sql or adding an entry).
 export function copy_app(from) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "yumemi-s1-app-"));
   const skip = (source) => !/[\\/](build|node_modules)$/.test(source);
   const dir = path.join(root, path.basename(from));
   fs.cpSync(from, dir, { recursive: true, filter: skip });
-  // fixture は隣の docs/(静的資料)を読む
+  // Fixtures read static docs from the sibling docs/ directory.
   const docs = path.join(path.dirname(from), "docs");
   if (fs.existsSync(docs)) fs.cpSync(docs, path.join(root, "docs"), { recursive: true, filter: skip });
   fs.writeFileSync(path.join(root, ".fixture"), from);
@@ -108,18 +113,18 @@ export function edit(dir, file, from, to) {
   return true;
 }
 
-// 0.11.5 ── 検査 7 の entries(yumemi/server/http.mjs の subject)
+// Checks entry restrictions (`entries` / `entry`) in `yumemi/server/http.mjs` subject stage.
 export function entries_check() {
   const http = JSON.stringify(path.resolve("build/dev/javascript/yumemi/yumemi/server/http.mjs"));
+  const gleam = JSON.stringify(path.resolve("build/dev/javascript/yumemi/gleam.mjs"));
   return node(`
 import { http } from ${http};
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
+import { Result$isOk, Result$Error$0 } from ${gleam};
 const c = { tag: (value) => value };
-const h = http({ c, registry: [], attached: [], Ok, Error: Er, hosts: {}, runtime: {}, roles: {} });
+const h = http({ c, registry: [], attached: [], hosts: {}, runtime: {}, roles: {} });
 const run = async (record, entry) => {
   const out = await h.subject({ trace: [], setCookies: [], env: {}, record, entry: { name: entry, subject: "any_subject" }, resolved: null });
-  return out instanceof Ok ? 200 : out[0].status;
+  return Result$isOk(out) ? 200 : Result$Error$0(out).status;
 };
 const check = (name, ok, got) => console.log((ok ? "ok " : "NG ") + name + (ok ? "" : " " + got));
 let got = await run({ name: "course_add", module: {}, entries: ["console", "admin"] }, "www");

@@ -1,12 +1,11 @@
-//// 面 package の発見。back の `source.load` とは別に、入口の隣の package を読む。
+//// Face package discovery. Searches sibling/child packages separately from the backend's `source.load`.
 ////
-//// 探索は app_dir の直下と dirname(app_dir) の直下だけに限る。ここで再帰すると、
-//// fixture の親を app として渡したときに別 fixture の面まで混ざる。
+//// Search is limited to direct children of `app_dir` and `dirname(app_dir)` so that passing
+//// a directory containing multiple apps/fixtures never pulls in unrelated faces recursively.
 ////
-//// app_dir の直下に面(`gleam.toml` と `src/layout.gleam` を持つ dir)が 1 つでもあれば、親の dir は見ない
-//// (0.19.0。`yumemi new` の app は `www/` を自分の中に持つ。親は人が project を並べる dir で、隣の面や
-//// Gleam の project を拾うと、隣の面へ書いたり入口の無いフォルダで止まったりした)。中に無いときだけ、
-//// 親の直下(`api/` の隣に面を並べるリポ)と app_dir の直下を見る。
+//// If `app_dir` contains at least one face directory (both `gleam.toml` and `src/layout.gleam`),
+//// the parent directory is not scanned (avoiding unrelated sibling projects). Otherwise, both
+//// direct children of the parent directory (e.g. faces placed beside `api/`) and `app_dir` are checked.
 
 import glance
 import gleam/list
@@ -19,7 +18,7 @@ import yumemi_gen/internal/source
 import yumemi_gen/internal/stop
 
 pub type Pages {
-  /// pages 欄が無い。面を持つかどうかは folder の有無で決める。
+  /// `pages` field omitted; whether the entry has a face is determined by folder presence.
   UndeclaredPages
   AllPages
   NoPages
@@ -29,7 +28,7 @@ pub type HttpEntry {
   HttpEntry(name: String, pages: Pages)
 }
 
-/// 見つけた package の候補。テストでは source 文字列から直接組める。
+/// Candidate face package. Can be constructed directly from strings in tests.
 pub type Candidate {
   Candidate(name: String, path: String, has_package: Bool, has_layout: Bool)
 }
@@ -46,7 +45,7 @@ pub type Selection {
   Selection(packages: List(Candidate), notes: List(stop.Note))
 }
 
-/// `<app>/src/entry.gleam` の Http 入口と、直下の面 package を突き合わせる。
+/// Matches `Http` entries in `<app>/src/entry.gleam` against discovered face packages.
 pub fn discover(
   app_dir: String,
   units: List(source.Unit),
@@ -74,8 +73,8 @@ pub fn discover(
   Ok(Discovery(packages: packages, notes: selection.notes))
 }
 
-/// 面の出力ディレクトリ名と、gleam package の name は別物である。
-/// shell が無いときの title の既定値には manifest の name を使う。
+/// A face directory name can differ from its Gleam package name.
+/// The manifest `name` is used as the default title when no shell specifies one.
 pub fn package_name(path: String) -> String {
   let fallback = last_segment(path)
   case simplifile.read(path <> "/gleam.toml") {
@@ -102,8 +101,8 @@ pub fn package_name(path: String) -> String {
   }
 }
 
-/// 面の候補の範囲。`inside` は app の dir の直下、`beside` は親の dir の直下。`inside` に面が 1 つでもあれば
-/// `inside` だけ、無ければ従来どおり `beside` と `inside` の両方(親が先)。
+/// Selects candidate scope: if `inside` (direct children of `app_dir`) contains any face,
+/// return `inside` only; otherwise return `beside` (parent's direct children) followed by `inside`.
 pub fn nearest(
   inside inside: List(Candidate),
   beside beside: List(Candidate),
@@ -118,7 +117,7 @@ fn is_face(candidate: Candidate) -> Bool {
   candidate.has_package && candidate.has_layout
 }
 
-/// filesystem を使わない発見。負例を source 文字列だけで検査する入口。
+/// Pure selection without filesystem access (used to unit-test negative cases).
 pub fn select(
   entries: List(HttpEntry),
   candidates: List(Candidate),
@@ -157,7 +156,7 @@ pub fn select(
   Selection(packages: packages, notes: list.append(missing, orphans))
 }
 
-/// テストや reader が entry の宣言を再利用できるように公開する。
+/// Exported so tests and readers can reuse entry parsing.
 pub fn http_entries(units: List(source.Unit)) -> List(HttpEntry) {
   case list.find(units, fn(unit) { unit.path == "entry" }) {
     Error(_) -> []
@@ -174,7 +173,7 @@ pub fn http_entries(units: List(source.Unit)) -> List(HttpEntry) {
 }
 
 fn http_entry(expression: glance.Expression) -> Result(HttpEntry, Nil) {
-  // `HttpApi` は cookie の媒体(`Session`・`SessionMcp`、0.15.0)のときだけ面を持つ入口。`ApiKey` の入口は今までどおり数えない
+  // `HttpApi` only has a face when using a cookie credential (`Session` or `SessionMcp`); `ApiKey` entries have no face.
   let faced = case g.ctor_name(expression) {
     Some("Http") -> True
     Some("HttpApi") ->

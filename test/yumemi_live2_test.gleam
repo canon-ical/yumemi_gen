@@ -1,7 +1,7 @@
-//// yumemi-live-2(0.14)── `Live` の Block を取り直して当てる(面と client の側)。
-//// ★ は Page の placements に `Live(area:, block:, cell:, edge:)` と書くだけ。生成器は loader の断片の関数・shell の
-//// 断片の口(`x-yumemi-block`)・`<yumemi-live>` の包み・門の数えない印・client.mjs の起こしを書き、宣言の矛盾を止める。
-//// client の runtime(`yumemi/front/live_block.mjs`)は Playwright で回す(`yumemi_live2_check.mjs`)。
+//// Live block refreshing and morphing (face and client side).
+//// Users declare `Live(area:, block:, cell:, edge:)` in a page's placements; the generator emits fragment loaders,
+//// the shell's fragment endpoint (`x-yumemi-block`), `<yumemi-live>` wrappers, gate pageview skips, and client boot wiring.
+//// The client runtime (`yumemi/front/live_block.mjs`) is tested in Playwright via `yumemi_live2_check.mjs`.
 
 import glance
 import gleam/list
@@ -60,7 +60,7 @@ fn fixture_text(path: String) -> String {
   text
 }
 
-/// article の頁の `Fixed(area: "page", block: blocks.Article, ..)` を `Live` に替えた頁。
+/// Page with `Fixed(area: "page", block: blocks.Article, ..)` replaced by `Live`.
 fn live_page(edge: String) -> source.Unit {
   let text =
     fixture_text(page_path)
@@ -85,8 +85,8 @@ const public_clause =
     ),
 "
 
-/// article の `article_read` から `Anyone` の句を外した写し(Staff だけが読む)。公開の読みの `Live` は exit 4
-/// (0.14.1)なので、`Live` の試験の Block の読みはこれにする。
+/// Copy of `article_read` with the `Anyone` clause removed (Staff-only read).
+/// Public reads cannot be placed in `Live` (exit 4), so `Live` tests use this variant.
 fn private_read() -> source.Unit {
   let assert Ok(text) =
     simplifile.read(article_fixture() <> "/src/service/article_read.gleam")
@@ -163,8 +163,8 @@ fn article_block_with(extra: String) -> source.Unit {
 const fresh_fn =
   "\npub fn mark() -> el.Element {\n  el.fresh(css.class([]), [el.text(\"新着\")])\n}\n"
 
-/// `Live` の Block:loader に断片の関数、置き場の要素を `<yumemi-live name edge>` で包み、shell に Page の `lives` の
-/// 表・断片の口・札の差し、門に数えない印、client.mjs に runtime の起こしと逃げ道の `yumemi.block`。
+/// `Live` block emits fragment loader, `<yumemi-live name edge>` wrapper, `lives` table and fragment endpoint in `shell.mjs`,
+/// pageview skip in `gate.mjs`, and runtime boot / `yumemi.block` wiring in `client.mjs`.
 pub fn live_emits_the_fragment_and_the_wrapper_test() {
   let #(files, notes) = emitted([live_page("Bottom")])
   let loader = text_of(files, "public/src/gen/load/article/arg_slug/page.gleam")
@@ -177,13 +177,13 @@ pub fn live_emits_the_fragment_and_the_wrapper_test() {
     loader,
     "[el.attribute(\"name\", \"article\"), el.attribute(\"edge\", \"bottom\")]",
   )
-  // 頁の置き場も同じ包み(2 か所:頁の helper と断片の関数)
+  // Same wrapper appears in both the page helper and the fragment function.
   string.split(loader, "\"yumemi-live\"") |> list.length |> should.equal(3)
-  // 生成の Gleam が compile できることは `yumemi_live2_shell_check.mjs` が面を build して見る
+  // Generated Gleam compilation is verified by `yumemi_live2_shell_check.mjs`.
   let shell = text_of(files, "public/src/gen/shell.mjs")
   has(
     shell,
-    "\"article\": { edge: \"bottom\", service: service.Service$ArticleRead$const, render: pageLoader",
+    "\"article\": { edge: \"bottom\", service: service.Service$ArticleRead(), render: pageLoader",
   )
   has(shell, ".live_article },\n    },\n")
   has(
@@ -194,7 +194,7 @@ pub fn live_emits_the_fragment_and_the_wrapper_test() {
   has(shell, "if (token) tokens.set(source.service, token);")
   has(shell, "to_string as to_fragment_string")
   has(shell, "yumemi-live { display: contents; }")
-  // Live の無い頁(/status)は lives の表を持たない
+  // Pages without `Live` (`/status`) omit the `lives` table.
   string.split(shell, "lives: {") |> list.length |> should.equal(2)
   let gate = text_of(files, "public/src/gen/gate.mjs")
   has(gate, "const blockHeader = \"x-yumemi-block\";")
@@ -204,18 +204,18 @@ pub fn live_emits_the_fragment_and_the_wrapper_test() {
     client,
     "import { block as liveBlock, start as startLive } from \"__YUMEMI_BUILD__/yumemi/yumemi/front/live_block.mjs\";",
   )
-  // 0.16.0:逃げ道のある面(article の public は clock を持つ)は `upload` も渡す
+  // Faces with escapes that use the clock also receive `upload`.
   has(client, "  yumemi: { block: liveBlock, upload: yumemiUpload },\n")
   has(
     client,
     "startLive({ socket: \"/api/_yumemi/live\", reload: reloadPage });",
   )
-  // 止めるものは無い(警告は el.fresh の無いことだけ)
+  // No blocking errors (only the missing `el.fresh` warning).
   list.filter(notes, fn(note) { note.class != stop.Warning })
   |> should.equal([])
 }
 
-/// 端の名は生成物で小文字(`top`・`anywhere`)。
+/// Edge names are lowercased in generated output (`top`, `anywhere`).
 pub fn live_edges_test() {
   let #(top, _) = emitted([live_page("Top")])
   has(
@@ -229,7 +229,7 @@ pub fn live_edges_test() {
   )
 }
 
-/// 断片も置き場の cell で包む(r2、柏木 P2-1):`Span` / `At` の `Live` は頁と断片の HTML の形が同じ。
+/// Fragments preserve the placement cell wrapper so `Span` / `At` `Live` blocks match full-page HTML structure.
 pub fn live_fragment_keeps_the_cell_test() {
   let text =
     fixture_text(page_path)
@@ -243,7 +243,7 @@ pub fn live_fragment_keeps_the_cell_test() {
     )
   let #(files, _) = emitted([unit(page_path, text)])
   let loader = text_of(files, "public/src/gen/load/article/arg_slug/page.gleam")
-  // 頁の helper と断片の関数の 2 か所で同じ包み
+  // Same wrapper appears in both the page helper and the fragment function.
   string.split(loader, "\"grid-column: span 2; grid-row: span 1;\"")
   |> list.length
   |> should.equal(3)
@@ -251,8 +251,8 @@ pub fn live_fragment_keeps_the_cell_test() {
   has(fragment, "\"grid-column: span 2; grid-row: span 1;\"")
 }
 
-/// `Live` の無い面は札・socket・`<yumemi-live>` を持たない。0.14.1 から断片の口(`Fixed` の Block の
-/// `x-yumemi-block`)と門の数えない印は `Live` の無い面にもある(`yumemi_block_door_test.gleam`)。
+/// Faces without `Live` omit tokens, sockets, and `<yumemi-live>`.
+/// Fragment doors for `Fixed` blocks and pageview skips are tested separately in `yumemi_block_door_test.gleam`.
 /// Everything after the first line (the input hash differs with the way the sources were loaded).
 fn body_after_hash(text: String) -> String {
   case string.split_once(text, "\n") {
@@ -274,7 +274,7 @@ pub fn faces_without_live_have_no_live_machinery_test() {
   )
   |> should.be_false
   notes |> should.equal([])
-  // 生成の shell と門は commit した fixture と同じ
+  // Generated shell and gate match the committed fixture.
   let assert Ok(fixture_shell) =
     simplifile.read("gen/fixtures/article/public/src/gen/shell.mjs")
   body_after_hash(shell) |> should.equal(body_after_hash(fixture_shell))
@@ -284,14 +284,14 @@ pub fn faces_without_live_have_no_live_machinery_test() {
   |> should.equal(body_after_hash(fixture_gate))
 }
 
-/// 停止コード 4:Layout の Live・Block が Service の Out を受けない・書きの Service・root の Entity の無い Service・
-/// 同じ Block の Live が 2 つ・pc の Frame の Live。
+/// Exit 4 contradictions: `Live` in a layout, block not accepting a service `Out`, write service,
+/// service without a root entity, or the same block placed `Live` twice.
 pub fn live_contradictions_stop_test() {
   let conflicts = fn(units) {
     let #(_, notes) = emitted(units)
     list.filter(notes, fn(note) { note.class == stop.Conflict }) |> texts
   }
-  // Block が Service の Out を受けない(Notice は Nil を受ける)
+  // Block does not take a service `Out` (`Notice` takes `Nil`).
   let notice =
     conflicts([
       page_with(
@@ -305,7 +305,7 @@ pub fn live_contradictions_stop_test() {
     )
   })
   |> should.be_true
-  // root の Entity の無い Service(Feed は widget_list、宛先が導けない)
+  // Service without a root entity (`Feed` uses `widget_list`).
   let feed =
     conflicts([
       page_with(
@@ -319,7 +319,7 @@ pub fn live_contradictions_stop_test() {
     )
   })
   |> should.be_true
-  // 書きの Service の Out を受ける Block
+  // Block taking the `Out` of a write service.
   let created =
     unit(
       "blocks/created",
@@ -339,7 +339,7 @@ pub fn live_contradictions_stop_test() {
     )
   })
   |> should.be_true
-  // 同じ Block の Live が 2 つ
+  // Same block placed `Live` twice.
   let twice =
     conflicts([
       page_with(
@@ -350,7 +350,7 @@ pub fn live_contradictions_stop_test() {
     string.contains(line, "the same Block Article is Live twice")
   })
   |> should.be_true
-  // Layout の Live
+  // `Live` placed inside a layout.
   let assert Ok(layout_text) =
     simplifile.read(article_fixture() <> "/public/src/layout.gleam")
   let layout =
@@ -370,8 +370,8 @@ pub fn live_contradictions_stop_test() {
   |> should.be_true
 }
 
-/// 0.14.1:公開の読み(allow に `Anyone`)の Block の `Live` は exit 4 ── 札で、ログインしていない人も同じ root の
-/// 非公開の書きの時刻を聞けるため。fixture の `article_read` は `Anyone`(Published だけ)と Staff の句を持つ。
+/// Public reads (allowing `Anyone`) cannot be `Live` (exit 4) because tokens would leak write timing
+/// on the root to unauthenticated users.
 pub fn live_on_a_public_read_stops_test() {
   let assert Ok(back_units) = source.load(article_fixture())
   let #(_, notes) = emitted_with(back_units, [live_page("Bottom")])
@@ -380,12 +380,11 @@ pub fn live_on_a_public_read_stops_test() {
   |> should.equal([
     "[exit 4 contradiction] public pages/article/arg_slug/page: Live(block: Article): the allow of the Block's Service article_read has Anyone — its token would let anyone, signed in or not, hear when the root is written, including writes the public may not see; make the read of a Live Block one only the root's parties pass",
   ])
-  // 札の表にも載らない(止まるので生成物は書かれないが、表の側でも外す)
+  // Excluded from the `live` table as well.
   live_reads_of(back_units, [live_page("Bottom")]) |> should.equal([])
 }
 
-/// 0.14.1:札を出す読み(registry の `live` の読みの行)は、Page の sp で `Live` に置かれた Block の読みだけ。
-/// `Live` の無い面は空、公開でない読みの `Live` はその Service、root の無い Service(Feed = widget_list)は載らない。
+/// Registry `live` read rows include only reads for `Live` blocks on a page's `sp` frame (excluding `Fixed` blocks and rootless services).
 pub fn live_reads_are_the_live_blocks_reads_test() {
   let assert Ok(back_units) = source.load(article_fixture())
   let private = replace(back_units, [private_read()])
@@ -398,15 +397,14 @@ pub fn live_reads_are_the_live_blocks_reads_test() {
     ),
   ])
   |> should.equal(["article_read"])
-  // Fixed の Block の読みは載らない(同じ Block でも Live でなければ札は無い)
+  // Reads backing `Fixed` blocks are excluded.
   live_reads_of(private, [
     page_with("Fixed(area: \"page\", block: blocks.Article, cell: Flow)"),
   ])
   |> should.equal([])
 }
 
-/// 0.14.1 r2(柏木 ゲート 2 P1-1):`Party` × `NoOwner` の読みの `Live` も exit 4 ── session があれば誰でも root の
-/// どの行も通るので、ログインした第三者が同じ root の書きの時刻を聞ける。写しで `Anyone` の句を `Party` に替える。
+/// `Party` with `NoOwner` on a `Live` block also stops with exit 4 because any authenticated user could observe write timing.
 pub fn live_on_any_party_read_stops_test() {
   let assert Ok(back_units) = source.load(article_fixture())
   let assert Ok(text) =
@@ -430,9 +428,8 @@ pub fn live_on_any_party_read_stops_test() {
   live_reads_of(units, [live_page("Bottom")]) |> should.equal([])
 }
 
-/// 写しの `article_read` の allow を `allow` の字に替えて、`Live(block: Article)` の allow の名指し(停止と警告)と
-/// 札の表(`live_reads`)を返す。句は `reader/clauses` で読み、App の `clauses` だけ差し替える(主体の Entity が
-/// article に無い sample の句も、句の読みと判定の道をそのまま通す)。
+/// Replace `article_read`'s allow list with `allow` and return conflicts, warnings, and `live_reads`.
+/// Parses clauses with `reader/clauses` and swaps only `app.clauses` so arbitrary entity subjects can be tested.
 fn allow_notes(allow: String) -> #(List(String), List(String), List(String)) {
   let assert Ok(back_units) = source.load(article_fixture())
   let assert Ok(app) = reader.read(replace(back_units, [private_read()]))
@@ -476,8 +473,7 @@ fn allow_notes(allow: String) -> #(List(String), List(String), List(String)) {
 const at =
   "public pages/article/arg_slug/page: Live(block: Article): the allow of the Block's Service article_read"
 
-/// 当事者の句(`owner` が `Self`・`Via<Entity>Party`)は通る:名指し無し、札の表に載る。sample の `chat_read`
-/// (a sample app's `api/src/service/chat_read.gleam` allow, copied)も通る。
+/// Party-scoped clauses (`owner: Self` or `Via<Entity>Party`) pass cleanly and appear in `live_reads`.
 pub fn live_allow_of_parties_passes_test() {
   let sample_chat_read =
     "[
@@ -498,11 +494,11 @@ pub fn live_allow_of_parties_passes_test() {
     "[allow.Clause(who: allow.Staff, at: allow.Only([article.Published]), owner: allow.ViaStaffParty)]",
   )
   |> should.equal(#([], [], ["article_read"]))
-  // System × NoOwner は browser から来ないので名指ししない
+  // `System` with `NoOwner` cannot be invoked from a browser, so it is allowed.
   allow_notes("[allow.System]") |> should.equal(#([], [], ["article_read"]))
 }
 
-/// `Party` × `NoOwner` は略記・`Clause` の形・相で絞っても止まる。`Anyone` は従来どおり(小文字の略記も揃える)。
+/// `Party` with `NoOwner` stops in shorthand, full `Clause`, or phase-filtered forms; `Anyone` stops similarly.
 pub fn live_allow_of_anyone_in_the_session_stops_test() {
   let party =
     "[exit 4 contradiction] "
@@ -518,7 +514,7 @@ pub fn live_allow_of_anyone_in_the_session_stops_test() {
     "[allow.Clause(who: allow.Party, at: allow.Only([article.Published]), owner: allow.NoOwner)]",
   )
   |> should.equal(#([party], [], []))
-  // 当事者の句と並んでいても、1 つでも Party × NoOwner があれば止まる
+  // Even alongside party-scoped clauses, any single `Party` + `NoOwner` clause stops generation.
   allow_notes(
     "[allow.Clause(who: allow.AsFan, at: allow.AnyPhase, owner: allow.ViaFanParty), allow.Party]",
   )
@@ -526,7 +522,7 @@ pub fn live_allow_of_anyone_in_the_session_stops_test() {
   allow_notes("[allow.anyone]") |> should.equal(#([anyone], [], []))
 }
 
-/// 中身を読めない句(定数の参照・spread・List でない allow)は、root の当事者に絞るか判定できないので止まる。
+/// Unreadable allow clauses (constant refs, spreads, non-list expressions) stop because party restriction cannot be verified.
 pub fn live_allow_unread_stops_test() {
   let unread = fn(text) {
     "[exit 4 contradiction] "
@@ -545,8 +541,7 @@ pub fn live_allow_unread_stops_test() {
   |> should.equal(#([unread("allow is not a List literal")], [], []))
 }
 
-/// Entity の主体 × `NoOwner` は警告(停止コード 0)で名指しし、札の表には載せる ── その役が信頼された役か、
-/// 誰でも登録できる役かは生成器には分からない。fixture の略記 `allow.staff`(`gen/allow` の句)も同じ。
+/// Entity subject with `NoOwner` emits a warning (exit 0) and remains in `live_reads`, since the generator cannot know whether signup is restricted.
 pub fn live_allow_warns_test() {
   let warned = fn(who) {
     "[exit 0 warning] "
@@ -578,11 +573,10 @@ fn live_reads_of(
   front_emit.live_reads(app, front_model)
 }
 
-/// 警告(停止コード 0):鍵の無い並び(`el.each`・`list.map`)の要素が interactive Component か素の `details` を持つ
-/// (関数を名で辿る)、`edge: Bottom` に `el.fresh`
-/// が無い。`el.each_keyed` と `el.fresh` があれば出ない。
+/// Warnings (exit 0): keyless list items (`el.each`, `list.map`) containing interactive components or bare `details`,
+/// and `edge: Bottom` without `el.fresh`. Silenced when using `el.each_keyed` and `el.fresh`.
 pub fn live_warnings_test() {
-  // 写しの `article_read` の `allow.staff`(Staff × NoOwner)の警告は `live_allow_warns_test` が見る。ここは Block の警告だけ
+  // Exclude the `allow.staff` warning tested by `live_allow_warns_test`; check block warnings only.
   let warnings = fn(units) {
     let #(_, notes) = emitted(units)
     list.filter(notes, fn(note) { note.class == stop.Warning })
@@ -604,7 +598,7 @@ pub fn live_warnings_test() {
     )
   })
   |> should.be_true
-  // r2(柏木 P1-4):`list.map` の並びと、Component の無い素の `details` も見る
+  // Also checks `list.map` lists and bare `details` without interactive components.
   let state_warning = fn(lines) {
     list.any(lines, fn(line) {
       string.contains(line, "Live(block: Article): rows of a keyless list")
@@ -659,13 +653,13 @@ pub fn live_warnings_test() {
     )
   })
   |> should.be_true
-  // Top は el.fresh が無くても警告しない
+  // `edge: Top` does not warn without `el.fresh`.
   warnings([live_page("Top")])
   |> list.any(fn(line) { string.contains(line, "Live(block: Article)") })
   |> should.be_false
 }
 
-/// `el.each_keyed` は各要素の根に `data-yumemi-key`、根が要素でなければ付けない。`el.fresh` は hidden の button。
+/// `el.each_keyed` attaches `data-yumemi-key` to element roots (skipping non-elements); `el.fresh` emits a hidden button.
 pub fn each_keyed_and_fresh_render_test() {
   el.each_keyed(["a", "b"], fn(item) { "k-" <> item }, fn(item) {
     html.li_([], [el.text(item)])
@@ -684,10 +678,9 @@ pub fn each_keyed_and_fresh_render_test() {
   string.starts_with(fresh, "<button") |> should.be_true
 }
 
-/// client の runtime(Playwright、Chromium と WebKit)。2 者の IME・details・3 つの edge・断片の CSS・stale・門・
-/// JS 無し・繋ぎ直し・期限・畳み・yumemi.block。r2:時計のずれ・倍々の待ち・5xx と通信の失敗・遷移をまたぐ CSS・
-/// 前へ探す照合の守る節・別の URL の Block・開くたびの取り直し・揺らぎ。待ちは条件が成るまで(要素が静まるまで)で、
-/// sleep の後に見る assert と時間の幅の assert は持たない(畳みは揺らぎの待ちの間と取りの最中の 2 件に分けた)。
+/// Playwright browser suite (Chromium and WebKit): two-party IME, `details`, edges, fragment CSS, stale state,
+/// gate handling, no-JS fallback, reconnect/expiry/coalescing, `yumemi.block`, clock skew, backoff, error retries,
+/// CSS re-insertion, morph safety, URL retention, refresh on open, and jitter.
 pub fn live_runtime_in_browsers_test() {
   let out = browser_check()
   string.split(out, "\n")
@@ -700,7 +693,7 @@ pub fn live_runtime_in_browsers_test() {
   |> should.equal(49)
 }
 
-/// 生成した面(article の写しの頁を Live に)の shell の断片の口を node で叩く。
+/// Exercises the generated shell's fragment endpoint for a `Live` page in Node.
 pub fn generated_shell_serves_the_fragment_test() {
   let out = shell_check()
   string.split(out, "\n")

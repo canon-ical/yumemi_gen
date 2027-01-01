@@ -1,6 +1,6 @@
-//// 0.16.0 Y0 ── 生成器の 2 つの直し(git 依存の `.git` を cache に写さない、temp build の path 依存を絶対にする)と、
-//// lock・toml の読み `locked_packages`(kit の検査 K1・K2 と gear の検査 第 53・55 条が同じ読みに乗る)。
-//// article の fixture の写しに `yumemi/gen` を走らせ(`yumemi_016_y0_check.mjs`)、1 行 1 件の ok / NG を数える。
+//// Tests two generator fixes (do not copy `.git` of git dependencies into cache; absolutize path
+//// dependencies in temp builds) and `locked_packages` lockfile/TOML parsing shared by kit and gear checks.
+//// Runs `yumemi/gen` on copies of the `article` fixture via `yumemi_016_y0_check.mjs` and tallies ok / NG lines.
 
 import gleam/list
 import gleam/string

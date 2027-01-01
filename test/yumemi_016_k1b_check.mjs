@@ -1,10 +1,10 @@
-// 0.16.0 K1b ── `yumemi kit` のコマンドと、マシンの中の置き場(`YUMEMI_HOME`)。
-// 置き場は最初の 1 回の手順(`init_steps` の形、yumemi は root の path)で作り、`gleam deps download` で lock する。
-// 置き場は process の cwd(包みが `cd` した先)。コマンドは compile 済みの `build/dev/javascript/yumemi_gen/yumemi_gen/kit.mjs` を node で呼ぶ(`add` の 1 回だけは包みの
-// shell 関数から、置き場で本物の `gleam run -m yumemi/kit` を走らせる)。生成器の kit の段(`gleam run -m yumemi_gen --
-// --kit .`、k1a が作る)は PATH の頭の stub の `gleam` が受け、`STUB_FAIL` に名のある kit で exit 4 を返す。
-// git は `file://` だけで、外のネットに出ない。面の `gleam build` は article の fixture の public の写しで見る。
-// 1 行 1 件の ok / NG。写しは `build/k1b-fx`(git の外)。
+// Checks `yumemi kit` commands and the local home store (`YUMEMI_HOME`).
+// The home store is initialized like `init_steps` (pointing `yumemi` to the repo root) and locked with `gleam deps download`.
+// Commands run via compiled `build/dev/javascript/yumemi_gen/yumemi_gen/kit.mjs` with cwd set to the store (except one `add`
+// test that runs the real `gleam run -m yumemi/kit` via the wrapper shell function). The generator kit step (`--kit .`)
+// uses a stub `gleam` on PATH that exits 4 for kit names listed in `STUB_FAIL`.
+// Git uses `file://` URLs only (no network). Face `gleam build` uses a copy of the `article` fixture's public face.
+// Emits one ok / NG per line. Work dir: `build/k1b-fx`.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -18,7 +18,7 @@ const kitModule = await import(pathToFileURL(path.join(root, "build/dev/javascri
 const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${detail}`}`);
 const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "");
-// yumemi の版と、その minor 1 つの要求は gleam.toml の版から組む(版を上げても照らしの字を替えずに済む形、0.17.0 N1r2)。
+// Derive the yumemi version and its minor requirement from `gleam.toml` so version bumps don't require updating assertions.
 const yumemiVersion = read(path.join(root, "gleam.toml")).match(/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/m)[1];
 const [vMajor, vMinor] = yumemiVersion.split(".").map(Number);
 const minorRequirement = `>= ${vMajor}.${vMinor}.0 and < ${vMajor}.${vMinor + 1}.0`;
@@ -50,7 +50,7 @@ fs.writeFileSync(
 );
 fs.writeFileSync(path.join(work, "gitconfig"), "");
 
-// 素の git(hook 無し・署名無し・名前つき)。fixture の commit と、kit のコマンドが打つ commit の両方に効かせる。
+// Plain git (no hooks, unsigned, explicit identity) for both fixture commits and commits made by `yumemi kit`.
 const gitEnv = {
   GIT_CONFIG_GLOBAL: path.join(work, "gitconfig"),
   GIT_CONFIG_NOSYSTEM: "1",
@@ -75,7 +75,7 @@ function log(name, text) {
   fs.writeFileSync(path.join(work, `${String(logCount).padStart(2, "0")}-${name}.txt`), text);
 }
 
-/** `yumemi kit <args>` を面の dir `cwd` で打った形(node で kit.mjs を呼ぶ)。 */
+/** Runs `yumemi kit <args>` in `cwd` by invoking `kit.mjs` directly under Node. */
 function kit(cwd, args, extra = {}) {
   const result = spawnSync(process.execPath, [runner, cwd, "kit", ...args], {
     cwd: extra.home ?? home,
@@ -95,7 +95,7 @@ function run(command, args, cwd, name, env = {}) {
   return { status: result.status, text };
 }
 
-// Hex の API は続けて叩くと rate limit で落ちる(poc-4points の 1)。落ちたら間を置いてやり直す。
+// Back off and retry on Hex API rate limits.
 function gleamRetry(args, cwd, name) {
   let result = run("gleam", args, cwd, name);
   for (let attempt = 0; attempt < 5 && result.status !== 0 && /rate limit|Hex API/i.test(result.text); attempt += 1) {
@@ -105,7 +105,7 @@ function gleamRetry(args, cwd, name) {
   return result;
 }
 
-/** article の fixture の public の写し(yumemi は root の絶対 path、lock は fixture のまま)。 */
+/** Copies the `article` fixture's public face (yumemi pointed at repo root, preserving the fixture lockfile). */
 function copyFace(name) {
   const face = path.join(work, name);
   fs.cpSync(path.join(root, "gen/fixtures/article/public"), face, { recursive: true });
@@ -117,7 +117,7 @@ function copyFace(name) {
   return face;
 }
 
-/** 他人が出した kit の形(`[yumemi]` の表と 1 つの関数)を `dir` に置いて commit する。 */
+/** Creates and commits a minimal third-party kit (`[yumemi]` table plus one function) in `dir`. */
 function otherKit(dir, name, table) {
   fs.mkdirSync(path.join(dir, "src", name), { recursive: true });
   fs.writeFileSync(
@@ -133,7 +133,7 @@ function otherKit(dir, name, table) {
 
 const lockedCommit = (face, name) => read(path.join(face, "manifest.toml")).match(new RegExp(`name = "${name}"[^\\n]*commit = "([0-9a-f]+)"`))?.[1] ?? "";
 
-// ── 置き場:最初の 1 回の手順 ─────────────────────────────────────────────────────
+// ── Home store: initial setup ────────────────────────────────────────────────
 {
   fs.mkdirSync(path.join(home, "kits"), { recursive: true });
   fs.mkdirSync(path.join(home, "src"), { recursive: true });
@@ -141,7 +141,7 @@ const lockedCommit = (face, name) => read(path.join(face, "manifest.toml")).matc
     path.join(home, "gleam.toml"),
     `name = "yumemi_home"\nversion = "0.1.0"\ntarget = "javascript"\n\n[dependencies]\nyumemi = { path = ${JSON.stringify(yumemiDir(root))} }\nyumemi_gen = { path = ${JSON.stringify(root)} }\n`,
   );
-  // yumemi の依存の版は fixture の lock を借りて Hex の解決を減らす。
+  // Reuse the fixture lockfile for yumemi's dependency versions to minimize Hex resolution.
   const manifest = read(path.join(root, "gen/fixtures/article/public/manifest.toml"))
     
     .replace(/\n\[requirements\][\s\S]*$/, `\n[requirements]\nyumemi = { path = ${JSON.stringify(yumemiDir(root))} }\nyumemi_gen = { path = ${JSON.stringify(root)} }\n`);
@@ -199,7 +199,7 @@ const kitA = path.join(home, "kits/kit_a");
   kit(work, ["check", "kit_a"]);
 }
 
-// ── add(path)── 包みから、置き場で本物の `gleam run -m yumemi/kit` を走らせる ──────────────────
+// ── add(path) — run the real `gleam run -m yumemi/kit` in the store ──────────
 const face = copyFace("face");
 const faceToml = path.join(face, "gleam.toml");
 const original = read(faceToml);
@@ -282,7 +282,7 @@ const originA = path.join(work, "origin/kit_a.git");
   check("add --git: stops on a kit without an origin", noOrigin.status === 1 && noOrigin.text.includes("has no origin") && !read(toml).includes("kit_b"), noOrigin.text);
 }
 
-// ── 置き場の kit でない行には触らない ─────────────────────────────────────────────────
+// ── Non-kit entries in the store are left untouched ──────────────────────────
 {
   const faceOther = copyFace("face_other");
   const toml = path.join(faceOther, "gleam.toml");

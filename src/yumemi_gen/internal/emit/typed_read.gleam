@@ -1,35 +1,41 @@
-//// 行の写しを生成器が書く読み(B1a・B1b、0.16.0、`server.reads` の `Read`)。`returns` が Entity(`List(e.E)`・`Option(e.E)`・
-//// `e.E`)の読みは、codec の Entity の decoder(`storage` の写像を通した列)で行を写す ── runtime の読みの表に
-//// `'<service>/<query>':{key,args,allow:[],out,columns}` の行を足し、口は `gen/reads/<service>.gleam` に `ManualRead` と
-//// 同じ形で並べる。SQL は ★ の `db/queries/<service>/<query>.sql`(`$n` は `args` の並びの順)。
+//// Generated row-mapping reads (`server.reads` `Read`). When `returns` is an Entity
+//// (`List(e.E)`, `Option(e.E)`, or `e.E`), rows are decoded with the codec's Entity
+//// decoder (through `storage` column mappings): a row `'<service>/<query>':{key,args,allow:[],out,columns}`
+//// is added to the runtime read table, and the Gleam wrapper is placed in
+//// `gen/reads/<service>.gleam` alongside `ManualRead`. SQL lives in the app's
+//// `db/queries/<service>/<query>.sql` (`$n` follows `args` order).
 ////
-//// `args` の型の字は手書きの verb の口と同じ写しの表(`manual_verb.slot_of`)で引く。`List(…)` は jsonb の穴で、中の値型は
-//// 要素ごとに hook `encode_<名>` を通す。`yumemi.At`・`yumemi.NewKey` は読みには書けない。
-//// `e.E` は 1 行を要り、0 行なら 404 `not_found`。`Option(e.E)` は先頭の 1 行。runtime は先頭の行に decoder の読む列が
-//// 揃うかを見て、欠ければ列を名指して落ちる(`SELECT *` の読みもここで止まる)。
+//// `args` type strings use the same mapping table as manual verbs (`manual_verb.slot_of`).
+//// `List(...)` becomes a jsonb parameter whose value-type elements pass through `encode_<name>`.
+//// `yumemi.At` and `yumemi.NewKey` are not allowed in read arguments.
+//// `e.E` requires exactly one row (404 `not_found` when empty); `Option(e.E)` takes the first row.
+//// At runtime, the first row is checked to contain all columns required by the decoder (catching `SELECT *`).
 ////
-//// B1b:`returns` がアプリの record(`src/` の下の構成子 1 つの record、Entity でない)なら欄の名で列を引き、欄の型を
-//// 写しの表(値型・`Option`・`List`・`Key(<Entity>)`)で写す。値型(`Option(値型)`・`List(値型)`・素の型)は 1 列で写す。
-//// 型は `imports` と、record の module の import・型の別名(`pub type X = …`)を辿って引く。写しは runtime の表の
-//// `out` に `['row', r=>…]`(行から値を組む JS の式)で書き、record の module は `gen/runtime.mjs` が import する。
+//// When `returns` is an app record (a single-variant non-Entity record under `src/`),
+//// columns are matched by field name and decoded via the value mapping table (value types,
+//// `Option`, `List`, `Key(<Entity>)`). Scalar value types (`Option(T)`, `List(T)`, bare types)
+//// map from a single column. Types are resolved through `imports`, the record module's imports,
+//// and type aliases (`pub type X = ...`). Runtime `out` emits `['row', r => ...]`, and
+//// `gen/runtime.mjs` imports the record module.
 ////
-//// B1c:組 `#(…)`(字のままと、別名 `pub type X = #(…)` を辿ったもの)は列の位置で写す ── 組の各欄は record の欄と同じ
-//// 写しの表、`width` は組の大きさ。Option でない欄・素の値型・組の欄の列が NULL なら黙って値にしない:runtime の表の
-//// `nonnull`(列の名か位置)を runtime が見て、列を名指して落ちる(`read.columns` と同じ 503)。`List` の欄の要素の NULL
-//// も写しが名指して落ちる。Entity の `Read` も、Option でない Property の列を `nonnull` に書く(codec の decoder は
-//// 変えない ── 宣言の無い app の読みは変わらない)。`List` の Property(jsonb の並び)の NULL は codec と同じく `[]`。
+//// Tuples `#(...)` (inline or via `pub type X = #(...)`) map by column position; `width` is
+//// the tuple arity. Non-optional fields, bare value types, and tuple elements reject NULL via
+//// `nonnull` (column name or position) with 503 rather than silently coercing. Element NULLs in
+//// `List` fields also fail loudly. Entity `Read` declarations similarly record non-optional
+//// property columns in `nonnull` (while `List` properties map NULL to `[]`, matching codec).
 ////
-//// 第 68 条 型から写す読み(exit 4、SQL の file が無いのは exit 3):`service` が宣言に無い、Service の query と同じ名・
-//// 同じ Service に同じ `query` が 2 つ(`ManualRead` と合わせて)、`query`・`args` の名が口に使えない、`args` の型の字が
-//// 写しの表に無い、`returns` の module が `imports` に無い、Entity の decoder が無い・Durable Object に置く Entity、
-//// SQL が生成の SQL か root の 1 文を指す、`args` より多い `$n`、SELECT の列が Entity の欄の列と食い違う(欠けた欄・
-//// 余った列)、列の名が字から分からない式(`AS` が無い)。`SELECT *`・`t.*` は生成では見ず、runtime が列を見る。
-//// B1b で足したもの:`returns` の型が引けない・写せない(sum・opaque・型の引数を持つ型、Entity を包む別名、中の
-//// `Option`・`List`)、record の欄が写せない(入れ子の record・sum・組・Entity、2 段の包み)、SELECT の列が record の欄と
-//// 食い違う、値型の読みの SELECT の列が 2 つ以上。
-//// B1c で足したもの:組の欄が写せない(入れ子の組・record・sum・Entity、2 段の包み)、SELECT の列の数が組の大きさと
-//// 違う、組の読みの SELECT の列の名が重なる(行の object で 1 つに潰れる)・数字だけ(JS が鍵を並べ替える)。
-//// 宣言の無い app は 1 行も出さず、生成物も変えない。
+//// Validation rules (exit 4, or exit 3 when the SQL file is missing): unknown `service`,
+//// duplicate `query` name within a service (including collisions with Service queries and
+//// `ManualRead`), invalid `query` or `args` identifiers, unknown `args` type strings,
+//// `returns` module missing from `imports`, missing Entity decoder or DO-backed Entity,
+//// SQL pointing to generated or root SQL, more `$n` placeholders than `args`, SELECT columns
+//// mismatching Entity/record fields, or unnamed expressions without `AS` (`SELECT *` / `t.*`
+//// are checked at runtime). Additional checks reject unresolvable/unsupported return types
+//// (sums, opaque/generic types, Entity aliases, nested `Option`/`List`), unsupported field
+//// types (nested records/sums/tuples/Entities, double wrappers), multi-column scalar reads,
+//// tuple arity mismatches, duplicate tuple column names, and numeric-only column names
+//// (which JS objects reorder as array indices).
+//// Apps without `Read` declarations emit nothing extra.
 
 import glance
 import gleam/int
@@ -46,15 +52,15 @@ import yumemi_gen/internal/source.{type Unit}
 import yumemi_gen/internal/stop.{type Note, Note}
 import yumemi_gen/internal/storage
 
-/// `returns` の形。`List(e.E)`・`Option(e.E)`・`e.E`
+/// Cardinality wrapper for `returns`: `List(e.E)`, `Option(e.E)`, or `e.E`.
 pub type Shape {
   Many
   Maybe
   One
 }
 
-/// `returns` の読み。Entity は `Rows`、Entity の module が `imports` に無ければ `Unimported`、ほかは `Typed`(アプリの
-/// record・値型・組。`inner` は包みを外した字で、`target` が units で引く)
+/// Parsed `returns` target: `Rows` for an Entity, `Unimported` when its module is missing
+/// from `imports`, or `Typed` for app records, value types, and tuples (`inner` is unwrapped).
 pub type Returns {
   Rows(entity: Entity, shape: Shape)
   Unimported(entity: Entity, written: String)
@@ -76,7 +82,7 @@ pub fn returns_of(app: App, read: model.Read) -> Returns {
     Ok(#(alias, name)) -> #(Some(alias), name)
     Error(_) -> #(None, inner)
   }
-  // 型の名は `imports` で引く ── Entity と同じ名の app の型(`digest.Note`)は Entity でない(B1b のゲート 2 の P1-2)
+  // Resolve type names via `imports` so an app type sharing an Entity's name (e.g. `digest.Note`) is not treated as an Entity.
   let found = case string.contains(text, "#(") {
     True -> Error(Nil)
     False -> lookup(Scope(None, read_imports(app, read)), alias, name)
@@ -98,8 +104,8 @@ pub fn returns_of(app: App, read: model.Read) -> Returns {
   }
 }
 
-/// 宣言の `imports` の行を glance の import に。置き場を移した Service・Entity の道は内の鍵へ写す(0.17.0、
-/// `gen/layout` が手書きの import に掛けるのと同じ規則)
+/// Parse declared `imports` lines with glance, rewriting relocated Service/Entity paths
+/// to internal keys (same rule `gen/layout` applies to handwritten imports).
 fn read_imports(app: App, read: model.Read) -> List(glance.Import) {
   case
     glance.module(string.join(
@@ -122,8 +128,8 @@ fn wrapped(text: String, head: String) -> Result(String, Nil) {
   }
 }
 
-/// Service の `Read` のうち口を書くもの(`returns` が Entity か、アプリの record・値型・組)と、口に `Option` の import を
-/// 足すか。module が `imports` に無い Entity は口を書かない(第 68 条で止まる)
+/// `Read` entries for a Service that get generated wrappers (Entity, app record, value type, or tuple),
+/// paired with whether `Option` must be imported. Entities missing from `imports` are skipped (reported during validation).
 pub fn mouth_reads(app: App, service: String) -> List(#(model.Read, Bool)) {
   app.server.generated_reads
   |> list.filter(fn(read) { read.service == service })
@@ -135,8 +141,8 @@ pub fn mouth_reads(app: App, service: String) -> List(#(model.Read, Bool)) {
   })
 }
 
-/// 口の returns の綴りに `Option` が要るか ── `Option(…)` の returns と、組の欄の `Option(…)`(B1c)。`Option` の import は
-/// 生成器が入れる(args の型の import と同じ)
+/// Whether the wrapper's return signature requires an unqualified `Option` import
+/// (top-level `Option(...)` or `Option(...)` inside a tuple field).
 fn needs_option(app: App, read: model.Read) -> Bool {
   case returns_of(app, read) {
     Rows(_, Maybe) | Typed(Maybe, _) -> True
@@ -145,14 +151,14 @@ fn needs_option(app: App, read: model.Read) -> Bool {
   }
 }
 
-/// 修飾の無い `Option(` が字に在るか(`option.Option(` は宣言の import で入る)
+/// Return true if `text` contains an unqualified `Option(` (`option.Option(` comes from declared imports).
 fn option_written(read: model.Read) -> Bool {
   let parts = string.split(read.returns, "Option(")
   list.take(parts, list.length(parts) - 1)
   |> list.any(fn(before) { !string.ends_with(before, ".") })
 }
 
-/// 口の module の入力の hash に足す `Read` の行(宣言を替えれば header の hash が変わる)
+/// `Read` lines included in the wrapper module's input hash.
 pub fn hash_rows(reads: List(model.Read)) -> String {
   reads
   |> list.map(fn(read) {
@@ -170,11 +176,11 @@ pub fn hash_rows(reads: List(model.Read)) -> String {
   |> string.join("\n")
 }
 
-/// runtime の読みの表の行(`emit/runtime` の `reads` に足す)。穴は `args` の順に `['enc', 値型]`(`Key` と素の型は
-/// `['enc']`)、`List(…)` は `['json', 値型]`。Entity の `out` は `['list'|'option'|'single',['entity','<module>']]`、
-/// `columns` は decoder が読む列(hook `decode_<module>` の Entity は書かない)。record・値型・組の `out` は
-/// `['row', r=>…]` の写しで、record は `columns` に欄の名、値型は `width:1`(1 列)、組は `width:<組の大きさ>`。
-/// `nonnull` は NULL を許さない列(Entity・record は列の名、値型・組は列の位置。B1c)
+/// Rows appended to the `reads` table in `emit/runtime`.
+/// Parameters map in `args` order to `['enc', valueType]` (`['enc']` for `Key`/primitives) or `['json', valueType]` for `List(...)`.
+/// Entities use `['list'|'option'|'single', ['entity', '<module>']]` with `columns` (omitted when overridden by `decode_<module>`).
+/// Records/value types/tuples use `['row', r => ...]` with `columns` (record) or `width` (1 for scalar, arity for tuple).
+/// `nonnull` lists columns that must not be NULL (names for Entity/record, positions for scalar/tuple).
 pub fn runtime_rows(app: App, units: List(Unit)) -> List(String) {
   app.server.generated_reads
   |> list.filter_map(fn(read) {
@@ -239,9 +245,9 @@ fn row(app: App, read: model.Read, entity: Entity, shape: Shape) -> String {
   <> "},\n"
 }
 
-/// Entity の Option でない Property の列(decoder が NULL を値にする列)。`Split` の列・payload の列・`Link` は見ない
-/// (NULL を持ちうる)。`List` の Property(jsonb の並び)も見ない ── codec は NULL を `[]` に読むので、宣言した読みも
-/// 揃える(B1c のゲート 2 の P1-1)。payload を持つ sum は `<prop>_kind`。hook `decode_<module>` の Entity は空
+/// Non-optional Entity property columns checked for NULL at runtime.
+/// Excludes `Split`, payload, `Link`, and `List` properties (codec decodes NULL `List` JSONB as `[]`).
+/// Payload sums check `<prop>_kind`. Returns empty for entities with a `decode_<module>` hook.
 fn entity_nonnull(app: App, entity: Entity) -> List(String) {
   case codec.read_columns(app, entity) {
     None -> []
@@ -279,7 +285,7 @@ fn nonnull(items: List(String)) -> String {
   }
 }
 
-/// 写しが Option でない並びの要素を持つか(行の写しは要素の NULL を runtime の `n` で名指して落とす)
+/// Whether the mapping contains a non-optional list whose element NULLs are reported via runtime `n`.
 fn guarded(copy: Copy) -> Bool {
   case copy {
     Listed(Optional(_)) -> False
@@ -303,8 +309,9 @@ fn optional(copy: Copy) -> Bool {
   }
 }
 
-/// record・値型・組の読みの行。record は `new <module>.<構成子>(欄ごとの写し)`、値型は行の唯一の列の写し、組は列の
-/// 位置ごとの写しの並び(Gleam の組は JS の配列)。`Option(値型)` は先頭の行の列が NULL でも None(行が無いのと同じ)
+/// Build the runtime table row for record, value-type, and tuple reads.
+/// Records emit `<module>.<Type>$<Variant>(...)`, scalars read the sole column, and tuples emit a JS array by position.
+/// For `Option(<scalar>)`, a NULL value in the first row yields `None`.
 fn typed_row(
   app: App,
   read: model.Read,
@@ -323,9 +330,10 @@ fn typed_row(
       #(
         many,
         lambda(copies)
-          <> "new "
           <> record_alias(path)
           <> "."
+          <> name
+          <> "$"
           <> name
           <> "("
           <> string.join(
@@ -413,7 +421,7 @@ fn typed_row(
   <> "},\n"
 }
 
-/// `gen/runtime.mjs` の頭に足す record の module の import(record を返す `Read` が無ければ空)
+/// Record module imports prepended to `gen/runtime.mjs` (empty when no `Read` returns a record).
 pub fn runtime_imports(app: App, units: List(Unit)) -> String {
   app.server.generated_reads
   |> list.filter_map(fn(read) {
@@ -442,10 +450,9 @@ fn record_alias(path: String) -> String {
   "rec_" <> string.replace(path, "/", "$")
 }
 
-// ── 型から写す値(B1b)───────────────────────────────────────────────────────────
+// ── Typed value mapping ─────────────────────────────────────────────────────
 
-/// 1 つの値の写し。`Leaf` は `String`・`Int`・`Float`・`Bool`・`Datetime`・`Date`・`PartyId`・`Key`、`ValueOf` は値型
-/// (`int` は Int を背負う値型)。`Optional`・`Listed` は包み(列の値の NULL は None、配列か JSON の字の並びは List)
+/// Mapping descriptor for a single value (`Leaf`, `ValueOf`, `Optional`, `Listed`).
 pub type Copy {
   Leaf(String)
   ValueOf(name: String, int: Bool)
@@ -453,8 +460,7 @@ pub type Copy {
   Listed(Copy)
 }
 
-/// `returns` の中身。`RecordOf` は record の module の道・構成子の名・欄(写せない欄は Error に型の字)、`Single` は値型、
-/// `TupleOf` は組の欄(位置の順、写せない欄は Error に型の字と理由。B1c)
+/// Resolved `returns` target: `RecordOf`, `Single` scalar/value type, or `TupleOf` (fields in positional order).
 pub type Target {
   RecordOf(
     path: String,
@@ -465,12 +471,12 @@ pub type Target {
   TupleOf(elements: List(Result(Copy, #(String, String))))
 }
 
-/// 型の引けなさ。`Unwritable` は写せない理由
+/// Type resolution failure; `Unwritable` carries the reason the type cannot be mapped.
 pub type Problem {
   Unwritable(String)
 }
 
-/// 型を読む場所。`path` は record の module(`None` は宣言の `imports` だけ)、`imports` はその場所の import
+/// Type lookup scope (`path` is `None` when using only the declaration's `imports`).
 type Scope {
   Scope(path: Option(String), imports: List(glance.Import))
 }
@@ -486,7 +492,7 @@ type Resolved {
   Elements(types: List(glance.Type), scope: Scope)
 }
 
-/// 欄が写せるか(record・組の写しを書くのは全部の欄が写せるときだけ)
+/// Return true if all fields are mappable.
 fn written(found: Target) -> Bool {
   case found {
     RecordOf(_, _, fields) ->
@@ -496,7 +502,7 @@ fn written(found: Target) -> Bool {
   }
 }
 
-/// `returns` の包みを外した字を、宣言の `imports` と record の module の import・型の別名を辿って引く
+/// Resolve the unwrapped `returns` type through declared imports, module imports, and type aliases.
 pub fn target(
   app: App,
   units: List(Unit),
@@ -543,7 +549,7 @@ pub fn target(
   }
 }
 
-/// record・組の欄 1 つの写し。写せなければ理由
+/// Resolve one record or tuple field mapping, returning an error reason if unsupported.
 fn slot(
   app: App,
   units: List(Unit),
@@ -563,7 +569,7 @@ fn slot(
   }
 }
 
-/// 欄の包み:素の値・`Option(値)`・`List(値)`・`Option(List(値))`
+/// Field wrapper shapes: bare value, `Option(T)`, `List(T)`, or `Option(List(T))`.
 fn allowed(copy: Copy) -> Bool {
   case copy {
     Leaf(_) | ValueOf(..) -> True
@@ -686,14 +692,14 @@ fn named(
             <> name
             <> " cannot be mapped (write an Entity as e.E in returns)",
           ))
-        // `entity/` の下の Entity でない型は app の型と同じに引く(B1b のゲート 2 の P1-2)
+        // Non-Entity types placed under `entity/` resolve like regular app types.
         False -> local_type(app, units, path, name, parameters, written, depth)
       }
     _, _, _ -> local_type(app, units, path, name, parameters, written, depth)
   }
 }
 
-/// `src/` の下の module の型:別名は辿り、record は欄を引く
+/// Look up a type in a module under `src/`: follow aliases and extract fields for records.
 fn local_type(
   app: App,
   units: List(Unit),
@@ -732,7 +738,7 @@ fn local_type(
   }
 }
 
-/// 構成子 1 つの、欄に全部名のある、型の引数の無い pub の record
+/// Public single-variant record with all fields labeled and no type parameters.
 fn record_type(
   path: String,
   custom: glance.CustomType,
@@ -775,7 +781,7 @@ fn record_type(
   }
 }
 
-/// 型の名の module。`module` は修飾の名(import の別名か道の末尾)、無ければ unqualified の import か record の module の中
+/// Resolve a type's module from its qualifier, unqualified imports, or the enclosing record module.
 fn lookup(
   scope: Scope,
   module: Option(String),
@@ -823,7 +829,7 @@ fn import_alias(item: glance.Import) -> String {
   }
 }
 
-/// 型の字(第 68 条の文言)
+/// Format a type reference for diagnostic messages.
 fn type_text(type_: glance.Type) -> String {
   case type_ {
     glance.NamedType(name: name, module: module, parameters: parameters, ..) ->
@@ -845,8 +851,8 @@ fn type_text(type_: glance.Type) -> String {
   }
 }
 
-/// 列の値 `value`(JS の式)から Gleam の値を組む JS の式。codec の Entity の decoder と同じ写し。`where` は欄の名か組の
-/// 位置(`#1`)── Option でない並びの要素の NULL を runtime の `n` が名指す(B1c)
+/// JS expression converting column value `value` into a Gleam value (matching codec decoders).
+/// `where` labels the field name or tuple slot (`#1`) for non-null list element errors.
 fn js(copy: Copy, value: String, depth: Int, where: String) -> String {
   let next = "v" <> int.to_string(depth)
   case copy {
@@ -891,16 +897,16 @@ fn js(copy: Copy, value: String, depth: Int, where: String) -> String {
   }
 }
 
-// ── SELECT の列の名 ─────────────────────────────────────────────────────────────
+// ── SELECT column names ────────────────────────────────────────────────────
 
-/// SELECT の 1 列。`Named` は列の名(引用の無い名は小文字)、`Star` は `*`・`t.*`、`Unnamed` は名が字から分からない式
+/// One SELECT item: `Named` (unquoted names lowercased), `Star` (`*` / `t.*`), or `Unnamed` expression.
 pub type Column {
   Named(String)
   Star
   Unnamed(String)
 }
 
-/// SQL の最初の深さ 0 の SELECT の列。SELECT が深さ 0 に無ければ Error(生成では見ない)
+/// Column items from the first depth-0 SELECT list (returns `Error` if no top-level SELECT exists).
 pub fn select_columns(sql: String) -> Result(List(Column), Nil) {
   let #(code, quoted) = lex(string.to_graphemes(sql), [], [])
   let items = depths(code, 0, [])
@@ -921,8 +927,9 @@ pub fn select_columns(sql: String) -> Result(List(Column), Nil) {
   }
 }
 
-/// 注記と字を空白 1 つに替え、引用の名 `"…"` を `"<番号>"` に替えた字(名は `quoted` に順に)── 引用の名の中の空白・`,`・
-/// `'`・`--` で列を割らない(B1a のゲート 2 の P1-3)。閉じない注記・字・引用は終わりまで外す
+/// Replace comments with spaces, strings with empty `''`, and quoted identifiers with `"<index>"`
+/// (saving originals in `quoted`) so delimiters inside them do not split columns.
+/// Unterminated comments, strings, or quotes run to EOF.
 fn lex(
   chars: List(String),
   kept: List(String),
@@ -937,7 +944,7 @@ fn lex(
         quoted,
       )
     ["/", "*", ..rest] -> lex(block_comment(rest, 1), [" ", ..kept], quoted)
-    // `E'…'` は `\'` で字が閉じない(B1b のゲート 2 の P1-3)
+    // PostgreSQL `E'...'` strings escape quotes with backslashes.
     [e, "'", ..rest] if e == "E" || e == "e" ->
       case kept {
         [before, ..] ->
@@ -947,7 +954,7 @@ fn lex(
           }
         [] -> lex(escaped(rest), ["'", "'", ..kept], quoted)
       }
-    // 字は空の字 `''` 1 つに(列の数を変えない ── `SELECT 'a', 1` は 2 列。B1c)
+    // Keep an empty literal `''` so column counts stay accurate (e.g. `SELECT 'a', 1` remains 2 columns).
     ["'", ..rest] -> lex(literal(rest), ["'", "'", ..kept], quoted)
     ["$", ..rest] ->
       case dollar_tag(rest, []) {
@@ -971,7 +978,7 @@ fn lex(
   }
 }
 
-/// `/* */` の後ろ(PostgreSQL の注記は入れ子になる)。注記と字の外し方は `manual_verb.code` と同じ
+/// Advance past a `/* ... */` block comment (supporting PostgreSQL nesting).
 fn block_comment(chars: List(String), depth: Int) -> List(String) {
   case chars {
     [] -> []
@@ -982,7 +989,7 @@ fn block_comment(chars: List(String), depth: Int) -> List(String) {
   }
 }
 
-/// `'…'` の後ろ(`''` は字の中の `'`)
+/// Advance past a `'...'` string literal (`''` escapes a single quote).
 fn literal(chars: List(String)) -> List(String) {
   case chars {
     [] -> []
@@ -992,7 +999,7 @@ fn literal(chars: List(String)) -> List(String) {
   }
 }
 
-/// `E'…'` の後ろ(`\` の次の字と `''` は字の中)
+/// Advance past an `E'...'` escape string literal (`\x` and `''` are escaped).
 fn escaped(chars: List(String)) -> List(String) {
   case chars {
     [] -> []
@@ -1003,7 +1010,7 @@ fn escaped(chars: List(String)) -> List(String) {
   }
 }
 
-/// `$` の後ろが `tag$`(tag は空か、数字で始まらない英字・数字・`_`)なら tag とその後ろ。`$1` は Error
+/// Parse a PostgreSQL dollar-quote tag (`$tag$`) starting after `$`; returns `Error` for `$1`.
 fn dollar_tag(
   chars: List(String),
   tag: List(String),
@@ -1025,7 +1032,7 @@ fn dollar_tag(
   }
 }
 
-/// `"…"` の中身(`""` は名の中の `"`)と後ろ
+/// Read the body of a `"..."` quoted identifier (`""` escapes a double quote).
 fn quoted_name(
   chars: List(String),
   kept: List(String),
@@ -1038,7 +1045,7 @@ fn quoted_name(
   }
 }
 
-/// 字ごとの括弧の深さ。`(` と `)` は外の深さ
+/// Annotate each character with its parenthesis nesting depth (`(` and `)` use the outer depth).
 fn depths(
   chars: List(String),
   depth: Int,
@@ -1062,7 +1069,7 @@ fn word_char(char: String) -> Bool {
   )
 }
 
-/// 深さ 0 の語(英字・数字・`_`・`$`・`"` の続き)の頭なら、その語と後ろ
+/// Read a depth-0 word token (ASCII letters, digits, `_`, `$`, or `"`).
 fn word_at(
   items: List(#(String, Int)),
   previous: String,
@@ -1084,7 +1091,7 @@ fn word_at(
   }
 }
 
-/// 深さ 0 の語 `word` の後ろ
+/// Advance past a depth-0 keyword `word`.
 fn after_word(
   items: List(#(String, Int)),
   word: String,
@@ -1102,8 +1109,8 @@ fn after_word(
   }
 }
 
-/// SELECT の列の並びの終わり(深さ 0 の FROM ほかの語か `;`)まで。`last` は直前の深さ 0 の語か記号 ── `IS [NOT] DISTINCT
-/// FROM` の FROM では終わらない(B1a のゲート 2 の P1-3)。`SELECT DISTINCT * FROM` は `*` が挟まるので終わる
+/// Slice until the end of the SELECT list (depth-0 FROM/clause keyword or `;`).
+/// Tracks `last` so `IS [NOT] DISTINCT FROM` does not terminate the list early.
 fn until_end(
   items: List(#(String, Int)),
   kept: List(#(String, Int)),
@@ -1144,7 +1151,7 @@ const ends = [
   "except", "order", "limit", "offset", "fetch", "for",
 ]
 
-/// 頭の `DISTINCT`(`ON (…)` を含む)・`ALL` を外す
+/// Strip a leading `DISTINCT [ON (...)]` or `ALL`.
 fn drop_quantifier(items: List(#(String, Int))) -> List(#(String, Int)) {
   let trimmed = list.drop_while(items, fn(item) { is_space(item.0) })
   case word_at(trimmed, " ") {
@@ -1184,8 +1191,8 @@ fn split_commas(
   }
 }
 
-/// 1 列の名。`… AS 名`、`[t.]列`、`[t.]列::型`(`::double precision` ほか空白を含む型も)、`CAST([t.]列 AS 型)`、
-/// `式 名`(AS の無い別名 ── 式の終わりの後の名)。ほかは名が分からない式。`quoted` は引用の名(`lex`)
+/// Derive a column's output name from `... AS name`, `[t.]col`, `[t.]col::type`
+/// (including multi-word types), `CAST([t.]col AS type)`, or bare trailing alias `expr name`.
 fn column_of(text: String, quoted: List(String)) -> Column {
   let tokens = joined_types(top_tokens(text), [])
   let count = list.length(tokens)
@@ -1203,7 +1210,7 @@ fn column_of(text: String, quoted: List(String)) -> Column {
             None -> Unnamed(text)
           }
         [_, _, ..], [before, name] ->
-          // `'字' AS 名` は `lex` が字を外すので `AS 名` の 2 塊になる
+          // `'lit' AS alias` becomes two tokens `[AS, alias]` because `lex` drops the literal.
           case string.lowercase(before) == "as" {
             True ->
               case identifier(name) {
@@ -1225,7 +1232,7 @@ fn column_of(text: String, quoted: List(String)) -> Column {
   }
 }
 
-/// 名が付く式:`[t.]列`、`式::型`(式が名を持てばその名)、`CAST(式 AS 型)`
+/// Named expression: `[t.]col`, `expr::type` (inherits name from `expr`), or `CAST(expr AS type)`.
 fn expression_name(token: String, quoted: List(String)) -> Option(String) {
   case reference(token) {
     True -> Some(last_part(token, quoted))
@@ -1238,7 +1245,7 @@ fn expression_name(token: String, quoted: List(String)) -> Option(String) {
               string.lowercase(part) != "as"
             })
           {
-            // split_while の後ろの頭は AS
+            // First token after `split_while` is `AS`.
             #([single], [_, _, ..]) -> expression_name(single, quoted)
             _ -> None
           }
@@ -1252,7 +1259,7 @@ fn expression_name(token: String, quoted: List(String)) -> Option(String) {
   }
 }
 
-/// 深さ 0 の最初の `sep` の前
+/// Tokens before the first depth-0 occurrence of `sep`.
 fn top_split(text: String, sep: String) -> Result(String, Nil) {
   let items = depths(string.to_graphemes(text), 0, [])
   find_top(items, sep, [])
@@ -1279,8 +1286,8 @@ fn find_top(
   }
 }
 
-/// `::` の後ろの空白を含む型(`double precision`・`timestamp [(n)] with[out] time zone`・`character varying`・
-/// `char varying`・`national character varying`・`interval second`・`interval day to second` ほか)を 1 つの塊へ
+/// Collapse multi-word SQL type names after `::` (e.g. `double precision`, `timestamp with time zone`,
+/// `character varying`, `interval day to second`) into a single token.
 fn joined_types(tokens: List(String), kept: List(String)) -> List(String) {
   case tokens {
     [] -> list.reverse(kept)
@@ -1333,7 +1340,7 @@ fn joined_types(tokens: List(String), kept: List(String)) -> List(String) {
   }
 }
 
-/// `interval` の後ろの欄の語(`second(3)` も)
+/// Valid field keyword after `interval` (including precision like `second(3)`).
 fn interval_field(word: String) -> Bool {
   let base = case string.split_once(word, "(") {
     Ok(#(head, _)) -> head
@@ -1342,7 +1349,7 @@ fn interval_field(word: String) -> Bool {
   list.contains(["year", "month", "day", "hour", "minute", "second"], base)
 }
 
-/// AS の無い別名の前の塊が式の途中(演算子か、後ろに式が続く語)か
+/// Return true if the token before an implicit alias looks like an incomplete expression operator/keyword.
 fn operator(token: String) -> Bool {
   list.contains(operator_words, string.lowercase(token))
   || case string.last(token) {
@@ -1360,7 +1367,7 @@ const operator_words = [
   "date", "timestamp", "row", "operator", "unique", "select",
 ]
 
-/// AS の無い別名にならない語
+/// Keywords that cannot serve as implicit (non-`AS`) column aliases.
 const not_labels = [
   "null", "true", "false", "end", "and", "or", "not", "is", "as", "in", "like",
   "ilike", "between", "current_date", "current_time", "current_timestamp",
@@ -1369,7 +1376,7 @@ const not_labels = [
   "notnull",
 ]
 
-/// 深さ 0 の空白で割った字の塊(括弧の中の空白では割らない)
+/// Split on depth-0 whitespace (keeping parenthesized groups intact).
 fn top_tokens(text: String) -> List(String) {
   depths(string.to_graphemes(text), 0, [])
   |> list.fold([[]], fn(tokens, item) {
@@ -1385,7 +1392,7 @@ fn top_tokens(text: String) -> List(String) {
   |> list.reverse
 }
 
-/// `名` か `t.名`(`.` で繋いだ名)
+/// Simple `col` or qualified `t.col` identifier.
 fn reference(text: String) -> Bool {
   case string.split(text, ".") {
     [] -> False
@@ -1414,7 +1421,7 @@ fn identifier(text: String) -> Bool {
   }
 }
 
-/// 名の字。引用の名は `lex` が覚えた中身、引用の無い名は小文字
+/// Extract identifier text (preserved for quoted names, lowercased for unquoted names).
 fn unquote(name: String, quoted: List(String)) -> String {
   case string.starts_with(name, "\"") {
     True -> {
@@ -1439,17 +1446,17 @@ fn last_part(text: String, quoted: List(String)) -> String {
   }
 }
 
-// ── 第 68 条 ────────────────────────────────────────────────────────────────
+// ── Validation ─────────────────────────────────────────────────────────────
 
-/// 口の中で使う名と Gleam の予約語(口の名・引数の名に使うと口が壊れる)
+/// Identifiers reserved inside generated wrappers and Gleam keywords.
 const reserved = [
   "ctx", "query", "step", "then", "as", "assert", "auto", "case", "const",
   "delegate", "derive", "echo", "else", "fn", "if", "implement", "import", "let",
   "macro", "opaque", "panic", "pub", "test", "todo", "type", "use",
 ]
 
-/// 第 68 条の行。`app_queries` は app の `db/queries/**`(道は `.sql` 無し)、`keyed` は生成の key の在る
-/// Entity の型名(第 63 条と同じ判定)
+/// Validate `Read` declarations. `app_queries` lists `db/queries/**` paths (without `.sql`);
+/// `keyed` lists Entity type names with generated keys.
 pub fn notes(
   app: App,
   units: List(Unit),
@@ -1749,10 +1756,10 @@ fn type_note(
   )
 }
 
-/// 組の読みの SELECT の列(B1c)。列の数が字から分かれば組の大きさと突き合わせ、列の名が重なれば止める ── 行は列の名を
-/// 鍵にした object で来るので、同じ名の列は 1 つに潰れ、位置がずれる。`*` の在る SELECT は runtime が列の数を見る。
-/// 数字だけの列の名(`AS "2"`)も止める ── JS の object は数字の鍵を数の順に先へ並べ替えるので、型が同じ欄どうしなら
-/// 値が黙って入れ替わる(B1c のゲート 2 の P1-2)
+/// Validate SELECT columns for tuple reads: compare arity when statically known,
+/// reject duplicate column names (which collapse in JS row objects), and reject
+/// all-digit column names like `AS "2"` (which JS objects reorder numerically).
+/// Queries with `*` are checked for width at runtime.
 fn positions(
   label: String,
   place: String,
@@ -1846,10 +1853,10 @@ fn sized(
   }
 }
 
-/// PostgreSQL が列に付ける名(近似):名の在る列はその名、名の無い式は関数の名(後ろは `FILTER (…)`・`OVER …`・
-/// `WITHIN GROUP (…)` だけ)・`CASE … END` の `case`・`ARRAY` の `array`・型の付いた字の型の名、字・数と演算の式は
-/// `?column?`。名が字から決まらない式は見ない(Error)── `::型` の式・括弧で始まる式(副問い合わせ)・`CAST`・関数の後ろの
-/// 演算・語の後ろの括弧(`EXISTS (…)`)・`COLLATE`・`AT TIME ZONE`・`x[1]`・語の後ろの字。見落としは runtime の `width` が拾う
+/// Approximate PostgreSQL default output column names: explicit aliases, function names
+/// (followed only by `FILTER`, `OVER`, or `WITHIN GROUP`), `case`, `array`, typed literals,
+/// or `?column?` for literals/numbers/binary ops. Returns `Error` when statically ambiguous
+/// (casts, subqueries, `EXISTS`, `COLLATE`, `AT TIME ZONE`, indexing, etc.); runtime `width` catches misses.
 fn row_name(column: Column) -> Result(String, Nil) {
   case column {
     Named(name) -> Ok(name)
@@ -1910,8 +1917,7 @@ fn row_name(column: Column) -> Result(String, Nil) {
   }
 }
 
-/// 関数の呼びの後ろに続いてよい塊(`FILTER (…)`・`OVER w`・`OVER (…)`・`WITHIN GROUP (…)`)。ほか(演算・`IS`・
-/// `COLLATE`・`AT TIME ZONE` ほか)が続けば、列の名は関数の名でない
+/// Allowed trailing clauses after a function call whose column name remains the function name.
 fn call_tail(words: List(String)) -> Bool {
   case words {
     [] -> True
@@ -1923,8 +1929,8 @@ fn call_tail(words: List(String)) -> Bool {
   }
 }
 
-/// 語の後ろに字が続く(`interval '1' day`・`timestamp with time zone '…'`・`LIKE '…'`)── 型の付いた字は名が型から決まり、
-/// 演算の語と字からは見分けない
+/// Keyword followed by a string literal (e.g. `interval '1' day`, `LIKE '...'`), where the
+/// default column name cannot be distinguished from operator keywords lexically.
 fn typed_literal(words: List(String)) -> Bool {
   case words {
     [word, "''", ..rest] -> identifier(word) || typed_literal(["''", ..rest])
@@ -1933,8 +1939,8 @@ fn typed_literal(words: List(String)) -> Bool {
   }
 }
 
-/// SELECT の列と、写しが読む列(Entity の欄の列・record の欄の名)の突き合わせ。`*` の在る SELECT は runtime が見る。
-/// `owner` は「Entity Note」「record <module>.<名>」、`hint` は名の無い式に付ける `AS` の名の言い方
+/// Match SELECT columns against the columns expected by the decoder (Entity columns or record fields).
+/// Queries containing `*` are deferred to runtime validation.
 fn compare(
   label: String,
   place: String,
@@ -2036,9 +2042,8 @@ fn compare(
   }
 }
 
-/// `ManualRead` に戻す 1 行の書き替え。`ManualRead` の口は args の型の字と `imports` をそのまま書くので、args は写しの表の
-/// Gleam の綴り(`yumemi.Datetime` は `Datetime`)にし、生成の口が入れていた import(args の型と `Option(e.E)` の
-/// `Option`)を `imports` に足して module ごとに 1 行へ束ねる(そのまま貼って build が通る形)
+/// Format a suggested `ManualRead` fallback declaration: converts `args` types to Gleam spelling
+/// and merges any generated imports (including `Option` for `Option(e.E)`) per module.
 fn back(app: App, read: model.Read) -> String {
   let hook = "read_" <> read.service <> "_" <> read.query
   let slots =
@@ -2086,9 +2091,9 @@ fn back(app: App, read: model.Read) -> String {
   <> "\", …) to hooks and write it in ★)"
 }
 
-/// import の行の中身(`<module>[.{…}][ as <名>]`)を、module と入る名(別名か道の末尾)の組ごとに 1 行へ(最初に出た順、
-/// 名は和)。同じ module を同じ名で 2 度入れると Gleam の build が落ちるが、別名の違う 2 行は警告で通るので束ねない
-/// (束ねると片方の名が消える)。`{…}` の中の `as`(`type Note as N`)は名の側に残す。`emit/reads` の口の import の束ねも引く
+/// Merge import entries (`<module>[.{...}][ as <alias>]`) grouped by `(module, local_name)`
+/// preserving order and combining unqualified imports. Distinct aliases remain separate lines.
+/// Also preserves inline `as` inside `{...}` (e.g. `type Note as N`). Shared with `emit/reads`.
 pub fn merge_imports(lines: List(String)) -> List(String) {
   let parsed =
     list.map(lines, fn(line) {
@@ -2137,7 +2142,7 @@ pub fn merge_imports(lines: List(String)) -> List(String) {
   })
 }
 
-/// SQL が生成の SQL(1 行目が `-- GENERATED`)か root の 1 文(`root.sql`)
+/// Return true if the SQL is a generated file (`-- GENERATED` first line) or `root.sql`.
 fn foreign(label: String, read: model.Read, text: String) -> List(Note) {
   case
     read.query == "root",
@@ -2181,7 +2186,7 @@ fn conflict(text: String) -> Note {
   Note(class: stop.Conflict, text: located(text))
 }
 
-/// 止めの字:条を「なぜ」の後ろ、直し方(` — ` の後)の前に置く
+/// Format a validation error message placing the rule reference before the ` — ` fix hint.
 fn located(text: String) -> String {
   "server.gleam: "
   <> case string.split_once(text, " — ") {

@@ -1,24 +1,27 @@
-//// 行ごとの時刻の起床(B5、`server.wakes`)の生成(0.16.0、yumemi-016-b5)。設計の正典は tech `_drafts/yumemi-lambda/design.v0.md` の
-//// 「B5 行ごとの時刻の起床」「契約の働き 4」。
+//// Per-row scheduled wake emission (`server.wakes`).
 ////
-//// `Wake(service:, query:)` は FW の決め打ちの毎分の式 `* * * * *` の `EachDue` に写す。正本は Postgres の行と時刻で、粒度は 1 分。
-//// 写した式は `server.cron` の表に混ぜて殻・仕事・deploy の表(`targets.json`)まで同じ道で流す ── Workers の Cron Triggers の式と
-//// Scheduler の `cron(* * * * ? *)` が 1 つずつ足り、両方の指し先で起きても C5 の鍵(`framework/cron_lease`)で 1 回だけ走る。
-//// `server.cron` に同じ式があればその行の仕事に足し、式を重ねない。`wakes` を宣言しない app の表は `server.cron` のまま。
+//// Each `Wake(service:, query:)` maps to an `EachDue` job on the fixed per-minute schedule `* * * * *`.
+//// Postgres rows and timestamps are the source of truth at 1-minute granularity.
+//// The synthesized entry is merged into `server.cron` so it flows through the same shell, job,
+//// and deploy-target (`targets.json`) pipeline: Workers Cron Triggers and Scheduler
+//// `cron(* * * * ? *)` each get the rule, and the cron lease (`framework/cron_lease`) ensures
+//// a single execution even when both targets fire. If `server.cron` already has `* * * * *`,
+//// the jobs are appended to that row instead of duplicating the schedule.
 ////
-//// 第 79 条 行ごとの時刻の起床(exit 4):`wakes` の `service` が Service に無い、同じ `(service, query)` を 2 度並べた。
-//// `server.cron` の `EachDue` が `wakes` と同じ読みなら警告(exit 0)── 毎分の起床が同じ行を拾うので、その行は要らない。
-//// 第 80 条 行ごとの時刻の起床の読み(exit 3):読みが無い ── ★ の SQL `db/queries/<service>/<query>.sql` も、Service の module の
-//// `pub const <query>: q.Select`(生成の SQL、既存アプリの `store_blog_release.due`)も無い。
+//// Article 79 (exit 4): `service` does not exist, or the same `(service, query)` is listed twice.
+//// An `EachDue` in `server.cron` with the same read as a wake emits a warning (exit 0) because
+//// the per-minute wake already picks up the same rows.
+//// Article 80 (exit 3): missing SQL -- neither an app query `db/queries/<service>/<query>.sql`
+//// nor a `pub const <query>: q.Select` in the service module exists.
 
 import gleam/list
 import yumemi_gen/internal/model.{type App}
 import yumemi_gen/internal/stop.{type Note, Note}
 
-/// FW の決め打ちの式(Workers の 5 欄、UTC)。利用者に書かせない(design.v0 B5)。
+/// Fixed per-minute cron expression (5-field Workers syntax, UTC); not user-configurable.
 pub const schedule = "* * * * *"
 
-/// `server.cron` に `wakes` を混ぜた表。`wakes` が無ければ `server.cron` そのまま。
+/// Returns `server.cron` merged with `wakes` (unchanged when `wakes` is empty).
 pub fn cron(app: App) -> List(model.Cron) {
   case jobs(app) {
     [] -> app.server.cron
@@ -57,9 +60,10 @@ fn jobs(app: App) -> List(model.CronJob) {
   |> list.unique
 }
 
-// ── 第 79・80 条 ─────────────────────────────────────────────────────────────
+// ── Articles 79 & 80 ─────────────────────────────────────────────────────────
 
-/// 第 79・80 条。`app_queries` は app の `db/queries/**`(道は `.sql` 無し)。`wakes` を宣言しない app は 1 行も出さない
+/// Validates articles 79 and 80. `app_queries` holds the app's `db/queries/**` entries
+/// (keys without `.sql`). Returns nothing for apps without `wakes`.
 pub fn notes(app: App, app_queries: List(#(String, String))) -> List(Note) {
   let wakes = app.server.wakes
   let services = list.map(app.services, fn(service) { service.module })

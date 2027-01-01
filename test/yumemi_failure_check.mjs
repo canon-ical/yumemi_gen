@@ -1,8 +1,8 @@
-// failure-page(0.14.3)── 面の失敗の頁。article の fixture の写しの public 面に、門(全頁 sign-in・`/article` は
-// member だけ・全頁に CSP)と失敗の頁(`src/failure.gleam` + Block `failure_note`)を足して生成器を走らせ(compile
-// 済みの `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)、面を `gleam build` し、生成の `shell.mjs` を偽の APP で叩く。
-// 後半は同じ shell を node の HTTP で立て、束ねた client.mjs(navigate)を Chromium で回す(client 遷移の差し替え)。
-// 1 行 1 件の ok / NG。写しは `build/failure-fx`(git の外)。
+// Tests custom face failure pages. Copies `article`'s public face, adds a gate (sign-in on all pages,
+// member-only `/article`, CSP on all pages) and a failure page (`src/failure.gleam` + Block `failure_note`),
+// runs the prebuilt generator JS, builds with `gleam build`, and calls `shell.mjs` against a fake APP.
+// The second half serves the same shell over Node HTTP and exercises bundled `client.mjs` navigation in Chromium.
+// Emits one ok / NG per line. Work dir: `build/failure-fx`.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -23,7 +23,7 @@ function run(command, args, cwd, log) {
   return result.status;
 }
 
-// ── 写しと生成 ─────────────────────────────────────────────────────────────────
+// ── Copy and generate ────────────────────────────────────────────────────────
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const app = path.join(work, "article");
@@ -115,8 +115,8 @@ for (const name of ["public", "admin"]) {
   fs.mkdirSync(path.join(app, name, "node_modules/.bin"), { recursive: true });
   fs.symlinkSync(path.join(root, "node_modules/.bin/esbuild"), path.join(app, name, "node_modules/.bin/esbuild"));
   fs.symlinkSync(path.join(root, "node_modules/esbuild"), path.join(app, name, "node_modules/esbuild"));
-  // gleam.toml と manifest.toml の両方の yumemi を手元の path にする(片方だけだと gleam が版を解き直し、Hex の API に
-  // 問う ── 並んだ便と同じ時間だと rate limit で落ちる。k3f と同じ形)
+  // Point `yumemi` to the local path in both `gleam.toml` and `manifest.toml` so Gleam does not
+  // re-resolve versions against the Hex API and hit rate limits.
   for (const file of ["gleam.toml", "manifest.toml"]) {
     const toml = path.join(app, name, file);
     if (fs.existsSync(toml)) fs.writeFileSync(toml, localizeYumemi(fs.readFileSync(toml, "utf8"), root));
@@ -140,19 +140,19 @@ const built = path.join(app, "public/build/dev/javascript/public");
 const gateFile = path.join(built, "gen/gate.mjs");
 const gateText = fs.readFileSync(gateFile, "utf8");
 check("gate: serve takes the failure page, exports plain / isPlain / wantsPage", gateText.includes("export function serve(dispatch, failure = null)") && gateText.includes("export {text as plain};") && gateText.includes("export function isPlain(response)") && gateText.includes("export function wantsPage(request)"));
-// 数える頁の印:門は pageview を宣言しないので、build の写しの表に入れて見る(失敗の頁には差さない)
+// Pageview counting marker: the gate does not declare pageviews, so inject it into the copied table (not failure pages).
 fs.writeFileSync(gateFile, gateText.replace("const pageviewRoutes = [];", 'const pageviewRoutes = ["/article/:slug", "/status"];'));
 const shellFile = path.join(built, "gen/shell.mjs");
 const shellText = fs.readFileSync(shellFile, "utf8");
-check("shell: the failure spec reads only the Layout's Widget, Vars are Failure / CurrentRoute(\"\") / Layout's Origin", shellText.includes("const failureSpec = {") && shellText.includes('{ name: "failure", optional: false, from: { type: "failure" } }') && shellText.includes('{ name: "route", optional: false, from: { type: "route", value: "" } }') && /sources: \[\n    \{ service: service\.Service\$WidgetList\$const, [^\n]*optional: true, root: false \},\n  \]/.test(shellText), shellText.slice(shellText.indexOf("const failureSpec"), shellText.indexOf("const failureSpec") + 700));
-// 描画の例外を起こす写し(失敗の頁が描けない ── 平文に落ちて回らない)
+check("shell: the failure spec reads only the Layout's Widget, Vars are Failure / CurrentRoute(\"\") / Layout's Origin", shellText.includes("const failureSpec = {") && shellText.includes('{ name: "failure", optional: false, from: { type: "failure" } }') && shellText.includes('{ name: "route", optional: false, from: { type: "route", value: "" } }') && /sources: \[\n    \{ service: service\.Service\$WidgetList\(\), [^\n]*optional: true, root: false \},\n  \]/.test(shellText), shellText.slice(shellText.indexOf("const failureSpec"), shellText.indexOf("const failureSpec") + 700));
+// Copy whose failure page throws during render (falls back to plain text without looping).
 fs.writeFileSync(path.join(built, "gen/shell_broken.mjs"), shellText.replace("  loader: failureLoader,\n", "  loader: {load() { return null; }, render() { failureRenders += 1; throw new Error(\"broken failure page\"); }},\n").replace("// 0.14.3: the failure page (", "let failureRenders = 0;\nexport function renders() { return failureRenders; }\n// 0.14.3: the failure page ("));
 
 const shellModule = await import(pathToFileURL(shellFile).href);
 const shell = shellModule.default;
 const broken = await import(pathToFileURL(path.join(built, "gen/shell_broken.mjs")).href);
 
-// ── 偽の APP ──────────────────────────────────────────────────────────────────
+// ── Fake APP ─────────────────────────────────────────────────────────────────
 const article = {
   article: { slug: "42", title: "本日の記事", body: "本文", version: 1, order: 0, category: "news", tags: { keys: ["fixture"] } },
   category: { name: "news" },
@@ -194,9 +194,9 @@ async function get(target, pathname, headers = pageHeaders, init = {}) {
   const response = await target.fetch(new Request("https://www.example" + pathname, { headers, ...init }), env, { waitUntil() {} });
   return { status: response.status, headers: response.headers, text: await response.text(), requests: [...requests] };
 }
-// framed:門を通った後の失敗は Layout つき(帯 `header` の area)。門が返す失敗(r2)は Layout なしで中身の Block だけ
-// (`data-yumemi-failure="bare"`、帯も Layout の Widget も無く、中身の「トップへ戻る」は残る)
-// 本文(SSR の `<style>` の後ろ)。style には Layout の grid の規則(`data-yumemi-area="header"` の字)が出るので本文で見る
+// Framed: post-gate failures render with Layout (`header` area). Gate-returned failures render bare without Layout
+// (`data-yumemi-failure="bare"`, no header or Layout Widgets, keeping the inner return-home link).
+// Inspect the body after SSR `<style>` because the stylesheet itself contains `data-yumemi-area="header"`.
 const bodyOf = (item) => item.text.slice(item.text.lastIndexOf("</style>"));
 const isFailurePage = (item, status, kind, framed = true) =>
   item.status === status
@@ -213,11 +213,11 @@ const isPlain = (item, status, body) => item.status === status && (item.headers.
 const summary = (item) => `${item.status} ${item.headers.get("content-type")} ${item.headers.get("x-yumemi-failure")} ${JSON.stringify(item.requests)} ${item.text.slice(0, 160)}`;
 const CSP = "img-src 'self' https://img.example";
 
-// ── 頁(200)は今のまま ───────────────────────────────────────────────────────────
+// ── Normal 200 pages are unchanged ───────────────────────────────────────────
 const ok = await get(shell, "/article/42");
 check("page 200: no failure mark, the counting mark is on the page", ok.status === 200 && !ok.headers.has("x-yumemi-failure") && ok.text.includes('<meta name="yumemi-pageview">'), summary(ok));
 
-// ── 状態の写し(shell の失敗):頁を求める要求は失敗の頁、求めない要求は今の平文 ─────────────
+// ── Shell failure status mapping: HTML requests get failure page; others get plain text ─
 const table = [
   ["root read 404", { read: 404 }, 404, "not_found", "not found"],
   ["root read 403", { read: 403 }, 403, "forbidden", "forbidden"],
@@ -238,7 +238,7 @@ reset();
 const reads41 = await get(shell, "/article/41");
 check("the failure page reads the Layout's Widget once more (and nothing else) after the page's reads", JSON.stringify(reads41.requests) === '["/fixture/session","/api/widgets","/api/articles/41","/api/widgets"]', summary(reads41));
 
-// ── 頁を求める要求の判定 ─────────────────────────────────────────────────────────
+// ── Detection of requests expecting an HTML page ─────────────────────────────
 reset();
 mode.read = 404;
 const byAccept = await get(shell, "/article/42", { accept: "text/html" });
@@ -260,8 +260,8 @@ mode.read = "bad";
 const fragment500 = await get(shell, "/article/42", { ...pageHeaders, "x-yumemi-block": "summary" });
 check("fragment door: a render exception is a plain 500 unavailable (not the Worker's exception)", isPlain(fragment500, 500, "unavailable"), summary(fragment500));
 
-// ── Layout の Widget の読みの失敗:その Widget だけ欠けて頁は出る ───────────────────────
-// 頁の読みを持たない route に当たらない path の失敗の頁で見る(頁の読みの中の Widget の失敗は、今までどおり頁の失敗)
+// ── Layout Widget read failure: omit only that Widget and keep rendering ─────
+// Tested on an unmatched-route failure page with no page reads (failures inside page reads still fail the page).
 reset();
 const withFeed = await get(shell, "/nowhere");
 check("Layout Widget read 200: the failure page draws the Layout's Widget", isFailurePage(withFeed, 404, "not_found") && withFeed.text.includes("記事の件数: 0"), summary(withFeed));
@@ -272,7 +272,7 @@ for (const widget of [403, 500, "throw", "bad"]) {
   check(`Layout Widget read ${widget}: the failure page is still 404 with the header and the content, without the Widget`, isFailurePage(page, 404, "not_found") && !page.text.includes("記事の件数") && page.text.includes("トップへ戻る"), summary(page));
 }
 
-// ── 描けないときは平文へ(失敗の頁から失敗の頁へ回さない)──────────────────────────────
+// ── Render errors fall back to plain text (never recurse into failure page) ──
 reset();
 mode.read = 404;
 const brokenPage = await get(broken.default, "/article/42");
@@ -284,7 +284,7 @@ const noOriginResponse = await shell.fetch(new Request("https://www.example/arti
 const noOriginText = await noOriginResponse.text();
 check("Origin env missing: the plain 500 (the env name stays out of HTML)", noOriginResponse.status === 500 && (noOriginResponse.headers.get("content-type") ?? "").startsWith("text/plain") && !noOriginText.includes("<html"), `${noOriginResponse.status} ${noOriginText}`);
 
-// ── route に当たらない path ─────────────────────────────────────────────────────
+// ── Unmatched route paths ────────────────────────────────────────────────────
 reset();
 const lost = await get(shell, "/nowhere/at/all");
 check("unmatched path, signed-in (the gate passed): the failure page 404 with the Layout and the Every CSP", isFailurePage(lost, 404, "not_found") && lost.headers.get("content-security-policy") === CSP, summary(lost));
@@ -298,7 +298,7 @@ check("an excepted page (/status) still opens for anonymous", status.status === 
 const lostExcept = await get(shell, "/status/nothing");
 check("unmatched path under an excepted page: Every still applies (except is for routes)", lostExcept.status === 302, summary(lostExcept));
 
-// ── 門の失敗 ──────────────────────────────────────────────────────────────────
+// ── Gate failures ────────────────────────────────────────────────────────────
 reset();
 mode.kind = "visitor";
 const deny = await get(shell, "/article/42");
@@ -314,8 +314,8 @@ mode.session = 404;
 const gateGone = await get(shell, "/article/42");
 check("gate session read 404: the failure page 404 without the Layout", isFailurePage(gateGone, 404, "not_found", false), summary(gateGone));
 
-// ── r2:門が返す失敗は外枠なし、門を通った後の失敗は外枠あり(柏木のゲート 2 の probe の表) ─────────────
-// route に当たらない path で `Every` が止めたもの(session の読みの失敗)も、Layout なしで `Every` の CSP を付ける
+// ── Gate failures render bare; post-gate failures render with Layout ─────────
+// Unmatched paths blocked by `Every` (e.g. session read failure) also render bare with `Every`'s CSP.
 const gateRows = [
   ["unmatched path, session read 500 (identity unknown)", { session: 500 }, 503, "unavailable"],
   ["unmatched path, session read 404", { session: 404 }, 404, "not_found"],
@@ -335,7 +335,7 @@ reset();
 mode.kind = "visitor";
 const denyRow = await get(shell, "/article/42");
 check("gate stops a signed-in party by Deny: 403 without the Layout and without reading the Layout's Widget", isFailurePage(denyRow, 403, "forbidden", false) && !denyRow.requests.includes("/api/widgets"), summary(denyRow));
-// 門を通った後の失敗は Layout つき(shell の読みの 403・404・5xx・例外、route に当たらない path で門を通った人の 404)
+// Post-gate failures render with Layout (403/404/5xx/exceptions from shell reads, 404 after passing gate).
 const passedRows = [
   ["shell read 403", { read: 403 }, "/article/42", 403, "forbidden"],
   ["shell read 404", { read: 404 }, "/article/42", 404, "not_found"],
@@ -351,14 +351,14 @@ for (const [name, set, pathname, status, kind] of passedRows) {
   check(`after the gate, ${name}: the failure page ${status} with the Layout`, isFailurePage(page, status, kind) && page.headers.get("content-security-policy") === CSP, summary(page));
 }
 
-// ── 入口のための口 ────────────────────────────────────────────────────────────────
+// ── Entry-point helpers ──────────────────────────────────────────────────────
 reset();
 const entryPage = await shellModule.failure(new Request("https://www.example/me/sign-out", { headers: pageHeaders }), env, 503);
 const entryPageText = await entryPage.text();
 const entryApi = await shellModule.failure(new Request("https://www.example/me/sign-out", { headers: apiHeaders }), env, 503);
 check("export failure(request, env, status): the page for a page request, plain for the rest", entryPage.status === 503 && entryPage.headers.get("x-yumemi-failure") === "503" && entryPageText.includes('data-failure="unavailable"') && entryApi.status === 503 && (await entryApi.text()) === "unavailable", entryPageText.slice(0, 120));
 
-// ── Chromium:client 遷移の差し替え ──────────────────────────────────────────────────
+// ── Chromium: replacement during client navigation ───────────────────────────
 const client = fs.readFileSync(path.join(app, "public/priv/static/_yumemi/client.mjs"), "utf8");
 const state = { documents: [], fetches: [] };
 const server = http.createServer(async (incoming, response) => {
@@ -421,12 +421,12 @@ try {
   await page.click("#top");
   await page.waitForFunction(() => document.querySelector("[data-failure]") === null && location.pathname === "/status", null, { timeout: 5000 }).catch(() => {});
   check("SPA: the failure page's link back to the top moves by the client transition", (await page.evaluate(() => location.pathname)) === "/status" && state.documents.length === 0, JSON.stringify({ documents: state.documents, fetches: state.fetches }));
-  // 頁の読み込みの失敗の頁(直に開く)は失敗の頁の HTML で、client が起き、そこから 200 の頁へ client 遷移できる
+  // Direct navigation to a failing page returns the failure page HTML, boots the client, and can navigate to a 200 page.
   mode.read = 404;
   const direct = await page.goto(base + "/article/40");
   const directShown = await page.evaluate(() => document.querySelector("[data-failure]")?.getAttribute("data-failure") ?? null);
   check("page load: a 404 opens the failure page with the original status", direct.status() === 404 && directShown === "not_found", String(direct.status()));
-  // r2:直に開いた頁でも、門が返す失敗は外枠なし、門を通った後の失敗は外枠あり
+  // Direct navigation also renders gate failures bare and post-gate failures framed with Layout.
   const frameOf = () => page.evaluate(() => ({ failure: document.querySelector("[data-failure]")?.getAttribute("data-failure") ?? null, header: document.querySelector('[data-yumemi-area="header"]') !== null, bare: document.querySelector('[data-yumemi-failure="bare"]') !== null, top: document.querySelector("#top") !== null }));
   reset();
   mode.session = 500;

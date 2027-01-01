@@ -1,24 +1,28 @@
-//// back の codec(WGy、0.11.1)── `src/gen/codec.mjs`。行(Postgres の JSON)と Gleam の値の間の写しを、
-//// Entity と値型の宣言から書く。共通の口(checked・parse・option・encode・phase …)は framework の
-//// `yumemi/server/codec.mjs` が持ち、生成物は表(scalar・整数の値型)と Entity ごとの decoder だけを持つ。
+//// Backend codec module (`src/gen/codec.mjs`). Maps between Postgres JSON rows
+//// and Gleam values from Entity and value-type declarations. Shared helpers
+//// (`checked`, `parse`, `option`, `encode`, `phase`, etc.) live in
+//// `yumemi/server/codec.mjs`; the generated file only contains the scalar/integer
+//// tables and per-Entity decoders.
 ////
-//// 導く規則(Property の型ごと、列は reader の FieldDef と同じ):
+//// Derivation rules (by Property type):
 ////
-//// | 型 | 写し |
+//// | Type | Mapping |
 //// |---|---|
-//// | 値型(`gen/types/*`) | `parse('<名>', v)`(整数の値型は `Number(v)`、文字列は `String(v)`) |
+//// | Value type (`gen/types/*`) | `parse('<name>', v)` (`Number(v)` for ints, `String(v)` for strings) |
 //// | `PartyId` / `Blob` / `Color` / `Secret` | `checked(party.parse(v))` / `checked(blob.parse(String(v)))` / `checked(color.parse(String(v)))` / `secret.hmac(String(v))` |
 //// | `Datetime` / `Date` / `Time` | `cDatetime(v)` / `cDate(v)` / `cTime(v)` |
 //// | `Int` / `Float` / `Bool` / `String` | `Number(v)` / `Number(v)` / `Boolean(v)` / `String(v)` |
 //// | `Held(E)` / `Has(E)` / `Link(E)` | `er.held_from_row({key:r.<prop>_id})` / `er.from_row(..)` / `option(r.<prop>_id, v=>er.key(String(v)))` |
-//// | 構成子だけの sum | `phase(<module>, v)` |
-//// | payload を持つ sum | `<型>.decode<型>(r)`(`src/gen/<型>.mjs`) |
-//// | 欄を持つ record(1 構成子) | `new <module>.<型>(<欄ごとに同じ規則>)`(jsonb の object) |
+//// | Fieldless sum | `phase(<module>, v)` |
+//// | Sum with payloads | `<Type>.decode<Type>(r)` (`src/gen/<Type>.mjs`) |
+//// | Single-variant record | `<module>.<Type>$<Variant>(...)` (jsonb object) |
 //// | `Option(T)` / `List(T)` | `option(v, ..)` / `list(v, ..)` |
 ////
-//// 宣言から導けない decoder(列の形が宣言と違う、ER の外の集計など)は、`server.hooks` に `decode_<名>` の
-//// hook を宣言すると、生成物がその ★ を名指しで re-export する(導いた decoder より hook が勝つ)。
-//// 規則で導けない Property を持つ Entity は decoder を出さず、file の頭に名指しする。
+//// For decoders that cannot be derived from declarations (custom column shapes,
+//// aggregates outside ER, etc.), declare a `decode_<name>` hook in `server.hooks`;
+//// the generated module re-exports the user-written hook (taking precedence over
+//// any derived decoder). Entities with underivable properties are skipped and
+//// listed in a header comment.
 
 import glance
 import gleam/list
@@ -113,8 +117,6 @@ pub fn text(app: App, units: List(Unit), input: String) -> String {
       <> string.join(skipped, ", ")
       <> "\n"
   }
-  <> "import { Some, None } from '../../gleam_stdlib/gleam/option.mjs';\n"
-  <> "import { toList, List } from '../gleam.mjs';\n"
   <> "import * as party from '"
   <> framework
   <> "party.mjs';\n"
@@ -149,9 +151,12 @@ pub fn text(app: App, units: List(Unit), input: String) -> String {
   <> string.concat(type_imports)
   <> string.concat(sum_imports)
   <> string.concat(hook_exports)
-  <> "export { Some, None, toList, "
-  <> string.join(names, ", ")
-  <> ", party, time, page, er, blob };\n"
+  <> "export { "
+  <> string.join(
+    list.append(names, ["party", "time", "page", "er", "blob"]),
+    ", ",
+  )
+  <> " };\n"
   <> "export const scalar = {"
   <> string.join(
     list.map(app.value_types, fn(value) { value.name <> ":t_" <> value.name }),
@@ -166,34 +171,33 @@ pub fn text(app: App, units: List(Unit), input: String) -> String {
     ",",
   )
   <> "]);\n"
-  <> "const base=codec({scalar,integerKeys,Some,None,List,time});\n"
-  <> "export const {checked,parse,option,unwrap,text,tag,encode,phase,timeText,dateText}=base;\n"
-  <> "const {cDate,cDatetime,cTime,list}=base;\n"
+  <> "const base=codec({scalar,integerKeys,time});\n"
+  <> "export const {checked,parse,option,unwrap,text,tag,encode,phase,timeText,dateText,list,toList}=base;\n"
+  <> "const {cDate,cDatetime,cTime}=base;\n"
   <> string.concat(derived)
 }
 
-/// `decode_<名>` と `cursor_args` の hook(生成物が名指しで re-export する)
+/// `decode_<name>` and `cursor_args` hooks re-exported explicitly by the generated module.
 fn codec_hooks(app: App) -> List(model.Hook) {
   list.filter(app.server.hooks, fn(hook) {
     string.starts_with(hook.name, "decode_") || hook.name == "cursor_args"
   })
 }
 
-/// `codec.mjs` が自分で持つ top-level の名(import・`base` から取り出す口・表)。`runtime.mjs` などは `c.tag(..)` の形で
-/// この名を引くので、替えられない。
+/// Top-level names owned by `codec.mjs` (imports, destructured helpers, tables).
+/// Callers like `runtime.mjs` access these via `c.<name>`, so they cannot be renamed.
 const own_names = [
-  "Some", "None", "toList", "List", "party", "time", "blob", "color", "er",
-  "page", "secret", "codec", "sealedOwner", "scalar", "integerKeys", "base",
-  "checked", "parse", "option", "unwrap", "text", "tag", "encode", "phase",
-  "timeText", "dateText", "cDate", "cDatetime", "cTime", "list",
+  "toList", "party", "time", "blob", "color", "er", "page", "secret", "codec",
+  "sealedOwner", "scalar", "integerKeys", "base", "checked", "parse", "option",
+  "unwrap", "text", "tag", "encode", "phase", "timeText", "dateText", "cDate",
+  "cDatetime", "cTime", "list",
 ]
 
-/// Entity・集合の module を `codec.mjs` で指す名(import の名と export の名。`runtime.mjs` の `phaseModules` も `c.` の
-/// 後にこの名を書く)。ふつうは module の名の camel(`article` -> `article`)。`codec.mjs` が自分で持つ名(`tag`・`page`・
-/// `text` …)、JS で束縛の名にできない語(`class`・`package` …)、payload を持つ sum の名、hook の名、decoder の名に当たる
-/// module だけ `module_` を前に付ける
-/// (`tag` -> `module_tag`。前は `export { tag }` と `export const {tag}=base` が重なり、esbuild でも node でも読めなかった)。
-/// `module_` で始まる名はほかに出ないので、付けた名は重ならない。当たらない app の字は変わらない。
+/// JS identifier used in `codec.mjs` for an entity or collection module (imported,
+/// exported, and referenced by `runtime.mjs` as `c.<name>`). Normally the camelCase
+/// module name (`article` -> `article`); prefixed with `module_` only when it collides
+/// with `codec.mjs`'s own names (`tag`, `page`, `text`, ...), JS reserved words,
+/// payload-sum aliases, hook names, or decoder names.
 pub fn module_alias(app: App, module: String) -> String {
   let name = camel(module)
   case list.contains(taken_names(app), name) {
@@ -227,7 +231,7 @@ fn camel(snake: String) -> String {
   }
 }
 
-/// payload を持つ sum の型の名(`back.sum_files` と同じ集合)。
+/// Names of sum types that carry payloads (matches the set in `back.sum_files`).
 fn sum_types(app: App) -> List(String) {
   app.entities
   |> list.flat_map(fn(entity) {
@@ -255,9 +259,11 @@ fn decoder(
   Ok(
     "export function decode"
     <> entity.name
-    <> "(r) {\n return new "
+    <> "(r) {\n return "
     <> alias(app, entity.module)
     <> "."
+    <> entity.type_name
+    <> "$"
     <> entity.type_name
     <> "(\n  "
     <> string.join(values, ",\n  ")
@@ -272,13 +278,14 @@ fn column(entity: Entity, prop: Prop) -> String {
   }
 }
 
-/// Entity の decoder が生成の codec に在るか ── hook `decode_<module>` か、宣言から導けるか(B1a の `Read`)
+/// Whether the entity has a decoder in the generated codec (via `decode_<module>` hook or derivation).
 pub fn decodable(app: App, units: List(Unit), entity: Entity) -> Bool {
   hooked(app, entity) || result.is_ok(decoder(app, units, entity))
 }
 
-/// 宣言から導いた decoder が行から読む列(Property, 列)。`prop_value` と同じ規則 ── `Split` は割った列、
-/// payload を持つ sum は `<prop>_kind` と payload の列。hook `decode_<module>` の Entity は None(★ が読む列は分からない)
+/// Columns read by the derived decoder as `(property, column)` pairs.
+/// `Split` yields its split columns; payload sums yield `<prop>_kind` and payload columns.
+/// Returns `None` when a `decode_<module>` hook overrides the decoder (user-written columns are unknown).
 pub fn read_columns(
   app: App,
   entity: Entity,
@@ -316,7 +323,7 @@ fn prop_value(
   entity: Entity,
   prop: Prop,
 ) -> Result(String, String) {
-  // `Split` の宣言(record の欄 -> 列)を持つ record は、列から欄の object を組み直してから読む
+  // Records with `Split` annotations reconstruct the field object from individual columns.
   let raw = case storage.split_columns(app, entity, prop.name) {
     [] -> "r." <> column(entity, prop)
     [first, ..] as pairs -> {
@@ -333,7 +340,7 @@ fn prop_value(
       }
     }
   }
-  // `Text` の宣言(列の値 -> 構成子)を持つ sum は、列の値を構成子の snake 名へ戻してから読む
+  // Sums with `Text` annotations map stored column values back to snake_case variant names.
   let raw = case storage.text_values(app, entity, prop.name) {
     [] -> raw
     pairs ->
@@ -371,7 +378,7 @@ fn prop_value(
     model.SumProp(type_ref: type_ref, payloads: []) ->
       value_of(app, units, type_ref.module, type_ref.name, [])
       |> result.map(fn(each) { wrap(prop.optional, prop.repeated, raw, each) })
-    // 持ち主ごとの鍵(0.16.0 B12a):閉じた値(`SealedValue`)にし、読みの Service の allow が通ったときだけ runtime が開く
+    // Per-owner sealed value: keep wrapped until the runtime opens it under the read service's allow rule.
     model.ValueProp(type_ref: type_ref) ->
       case seals.owner_type(type_ref), prop.optional || prop.repeated {
         True, False ->
@@ -408,7 +415,7 @@ fn value_prop(
   |> result.map(fn(each) { wrap(prop.optional, prop.repeated, raw, each) })
 }
 
-/// 型の module が無い(同じ Entity の module に在る)ときは Entity の module。
+/// Fall back to the entity's own module when a type has no explicit module qualifier.
 fn own_module(
   units: List(Unit),
   entity: Entity,
@@ -445,7 +452,7 @@ fn wrap(
   }
 }
 
-/// 型 1 つの写し(値の JS の式を受けて、Gleam の値の式を返す)。
+/// Mapping expression builder for a single type (JS value expression -> Gleam value expression).
 fn value_of(
   app: App,
   units: List(Unit),
@@ -491,7 +498,7 @@ fn value_of(
   }
 }
 
-/// ★ の module の custom type。構成子だけなら相と同じ写し、欄を持つ 1 構成子なら record として写す。
+/// Custom type from an app-owned module: fieldless sums map like phases; single-variant records map field by field.
 fn custom_of(
   app: App,
   units: List(Unit),
@@ -549,9 +556,10 @@ fn custom_value(
             }),
           )
           Ok(fn(v) {
-            "new "
-            <> owner
+            owner
             <> "."
+            <> custom.name
+            <> "$"
             <> variant.name
             <> "("
             <> string.join(
@@ -566,7 +574,7 @@ fn custom_value(
   }
 }
 
-/// record の欄の型注釈(`Option(Color)` など)を写しに。import から module を解く。
+/// Map a record field type annotation (e.g. `Option(Color)`) using module imports.
 fn annotation_of(
   app: App,
   units: List(Unit),

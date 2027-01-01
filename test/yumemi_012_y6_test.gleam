@@ -1,6 +1,6 @@
-//// yumemi-012-y6(0.12 段 C)── publish の前に門・数える口・器・柵を固める。
-//// 第 35〜37 条の足した検査は fixture `gen/fixtures/cms` の写しを 1 か所ずつ壊して生成し、停止コードを見る。
-//// runtime(node)は `yumemi/server/http.mjs` を偽の spec で、門は fixture cms の生成 `gate.mjs` を起こす。
+//// Harden gate, analytics endpoint, Store, and runtime guards prior to publishing.
+//// Checks added for rules 35-37 copy `gen/fixtures/cms`, break one spot each, and assert exit codes.
+//// Runtime checks invoke `yumemi/server/http.mjs` with a fake spec; gate checks invoke the cms fixture's generated `gate.mjs`.
 
 import gleam/list
 import gleam/string
@@ -24,7 +24,7 @@ fn remove_app(dir: String) -> Nil
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "edit")
 fn edit(dir: String, path: String, from: String, to: String) -> Bool
 
-/// fixture の写しの `path` の `from` を `to` に替えて生成し、(停止コード, 診断の文の並び, 書いた file)。
+/// Copy the fixture, replace `from` with `to` in `path`, generate, and return (exit_code, diagnostic_lines, written_files).
 fn generated(
   edits: List(#(String, String, String)),
 ) -> #(Int, List(String), List(#(String, String))) {
@@ -62,7 +62,7 @@ const store_sink =
 
 const resolve = "src/service/page_resolve.gleam"
 
-/// 数える口を `ToService("page_resolve")` に替え、page_resolve の Args を `args` に替える。
+/// Switch the pageview endpoint to `ToService("page_resolve")` and set `page_resolve`'s Args to `args`.
 fn to_service(args: String) -> List(#(String, String, String)) {
   [
     #(gate, store_sink, "sink: ToService(\"page_resolve\"),"),
@@ -76,10 +76,10 @@ fn to_service(args: String) -> List(#(String, String, String)) {
   ]
 }
 
-// ── 第 35 条:FromQuery の name に受け口の event の欄の名を使えない ───────────────
+// ── Rule 35: FromQuery.name cannot collide with sink event field names ───────
 
 pub fn from_query_name_must_not_be_an_event_field_test() {
-  // 同じ名の欄を fields から外し、FromQuery だけがその名を持つ形(「2 つある」の検査には当たらない)
+  // Remove the same-named field from `fields` so only `FromQuery` carries that name (bypassing the duplicate check)
   [
     #("NavKind,\n", "kind"),
     #("ClientAt,\n", "client_at"),
@@ -105,7 +105,7 @@ pub fn from_query_name_must_not_be_an_event_field_test() {
   })
 }
 
-// ── 第 36 条:ToService の Args の id と型 ──────────────────────────────────
+// ── Rule 36: ToService Args ids and types ────────────────────────────────────
 
 pub fn to_service_args_need_id_test() {
   let #(code, lines) =
@@ -131,7 +131,7 @@ pub fn to_service_needs_anyone_or_party_clause_test() {
     "ToService(\"page_resolve\"): the Service's allow has no `Anyone` or `Party` clause",
   )
   |> should.be_true
-  // 句が Party なら通る(Anyone は上の Args の test が通している)
+  // A `Party` allow clause passes (the test above already covers `Anyone`)
   let #(code, lines) =
     broken(
       list.append(to_service(args), [
@@ -143,14 +143,14 @@ pub fn to_service_needs_anyone_or_party_clause_test() {
 }
 
 pub fn to_service_args_take_app_types_test() {
-  // sample の pageview_record の形:値型・Datetime・3 値の列挙・Option の値型
+  // Same shape as `pageview_record`: value type, Datetime, 3-variant enum, and Option value type
   let #(code, lines) =
     broken(to_service(
       "Args(id: title.Title, client_at: time.Datetime, kind: NavKind, path: title.Title, prev: option.Option(title.Title), referrer_path: option.Option(String), referrer_host: option.Option(title.Title), source_key: option.Option(title.Title))",
     ))
   code |> should.equal(0)
   lines
-  // 0.12 段 C:ToService は警告の 1 行でなく面の逃げ道の数えの 1 行(Y3)に入る
+  // `ToService` is reported in the per-surface escape-hatch count line rather than as a standalone warning
   |> list.filter(fn(line) { !string.contains(line, "ToService counting sinks") })
   |> should.equal([])
 }
@@ -191,7 +191,7 @@ pub fn to_service_args_type_must_decode_from_event_test() {
     )
     |> should.be_true
   })
-  // 3 値の全部を持たない列挙は kind を受けられない
+  // An enum missing any of the three variants cannot accept `kind`
   let #(code, lines) =
     broken(
       list.append(
@@ -209,7 +209,7 @@ pub fn to_service_args_type_must_decode_from_event_test() {
   |> should.be_true
 }
 
-// ── 第 37 条:Store の fields は Path を持つ ─────────────────────────────────
+// ── Rule 37: Store fields must include Path ──────────────────────────────────
 
 pub fn store_needs_path_field_test() {
   let #(code, lines) = broken([#(gate, "      Path,\n", "")])
@@ -218,7 +218,7 @@ pub fn store_needs_path_field_test() {
   |> should.be_true
 }
 
-// ── Args の Color ─────────────────────────────────────────────────────────
+// ── Color in Args ────────────────────────────────────────────────────────────
 
 pub fn service_args_take_color_test() {
   let #(code, lines, files) =
@@ -240,7 +240,7 @@ pub fn service_args_take_color_test() {
   string.contains(runtime, "['accent',['color']]") |> should.be_true
 }
 
-// ── 門・CSP・受け口(node)──────────────────────────────────────────────
+// ── Gate, CSP, and sink endpoint (Node) ──────────────────────────────────────
 
 @external(javascript, "./yumemi_012_y6_test_ffi.mjs", "gate_checks")
 fn gate_checks() -> String
@@ -306,7 +306,7 @@ pub fn shell_read_5xx_is_unavailable_test() {
   |> should.be_true
 }
 
-// ── 柵 ───────────────────────────────────────────────────────────────────
+// ── Guards ───────────────────────────────────────────────────────────────────
 
 pub fn form_action_takes_the_url_fence_test() {
   [

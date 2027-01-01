@@ -1,4 +1,4 @@
-//// IdP 短命署名トークン・IdentityClient・Viewer SQL 辞書(spec-05、F12b)。
+//// IdP short-lived signed token, IdentityClient, and Viewer SQL dictionary.
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -13,7 +13,7 @@ fn has_identity_clients(auth: model.Auth) -> Bool {
   })
 }
 
-/// 短命署名トークン・IdentityClient・Viewer SQL エントリ `(key, sql)` の一覧。
+/// List of short-lived signed token, IdentityClient, and Viewer SQL entries as `(key, sql)`.
 pub fn entries(app: App) -> List(#(String, String)) {
   case app.server.auth {
     None -> []

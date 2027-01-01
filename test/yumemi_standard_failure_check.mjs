@@ -1,13 +1,13 @@
-// standard-failure(0.19.0)── fixture の生成し直し。生成器(compile 済みの `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)で
-// fixture の写しを生成し直し:
+// Fixture regeneration check for standard failure pages: regenerates copies of the fixtures with the compiled generator
+// (`build/dev/javascript/yumemi_gen/yumemi_gen.mjs`) and verifies:
 //
-// - どの fixture も、commit した fixture と file ごとに 1 字も違わない
-// - 失敗の頁を宣言した面(`article_failure` の public)は、宣言した頁を使い、標準の失敗の頁を import しない
-// - 宣言の無い面(article・cms・article_domain・both_targets の面と article_failure の admin)は、標準の失敗の頁を import する
-// - `plain_area` の穴(D0 の T4):Layout の Area(`page` を含む)を `style: []` にした面が生成でき、`gleam build` が通る
+// - Every fixture matches its committed copy byte-for-byte.
+// - Faces declaring a failure page (`article_failure/public`) use it and do not import the standard failure page.
+// - Faces without a declared failure page import the standard failure page.
+// - Faces whose layout areas (including `page`) use `style: []` generate a `plain_area` helper and pass `gleam build`.
 //
-// 比べないのは `src/gen/reads/*.gleam` と写しのために書き換えた `gleam.toml`・`manifest.toml`・`build`・`node_modules`。
-// 1 行 1 件の ok / NG。写しは `build/standard-failure`(esbuild の `.bin` を写しの面へ symlink する)。
+// Excludes `src/gen/reads/*.gleam`, rewritten `gleam.toml`/`manifest.toml`, `build`, and `node_modules`.
+// Outputs one ok/NG line per check under `build/standard-failure` (with esbuild symlinked per copied face).
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -35,7 +35,7 @@ fs.mkdirSync(work, { recursive: true });
 const runner = path.join(work, "gen-run.mjs");
 fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href)};\nmain();\n`);
 
-// [名, 面, 失敗の頁を宣言したか]
+// [fixture name, faces, faces with a declared failure page]
 const table = [
   ["article", ["public", "admin"], []],
   ["cms", ["public", "admin"], []],
@@ -76,7 +76,7 @@ for (const [name, faces, declared] of table) {
   }
 }
 
-// ── T4:Layout の Area を `style: []` にした面 ─────────────────────────────────────────
+// ── Layout areas with `style: []` (`plain_area` generation) ─────────────────────────
 const plainRows = [
   ["the Layout's page Area", 'front.area("page", css.Stack(gap: style.s2))\n        |> front.with_area_style(style.page)', 'front.area("page", css.Stack(gap: style.s2))\n        |> front.with_area_style([])'],
   ["the Layout's bars (header, footer)", "front.with_area_style(style.bar)", "front.with_area_style([])"],

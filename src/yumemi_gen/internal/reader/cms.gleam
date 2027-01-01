@@ -1,12 +1,13 @@
-//// 業務付き CMS の機能の宣言の検査(0.12、51 v6 第 32・33・36・37・39・40 条)。
+//// Validation of CMS-related declarations (articles 32, 33, 36, 37, 39, and 40).
 ////
-//// - 申告:門の `Declared` / `WhenDeclared`・要件の `Declared`・役の `Declare` / `NeedsDeclared` の kind が
-////   `browser.declarations` に無い、`browser` の宣言が無い(第 32 条)。`Declaration` の重なり・綴り・期間(第 33 条)
-//// - 数える口:`ToService` の Service と Args(第 36 条)、`Store` の `resolve` と欄・`browser` の宣言(第 37 条)
-//// - media の variant の名と `theme_background`(第 39 条)
-//// - 同意:要件と門の `Consented` / `ConsentedFor` の kind が `consents` に無い(第 40 条)
+//// - Browser declarations: `Declared` / `WhenDeclared` / `Declare` / `NeedsDeclared` kinds must exist
+////   in `browser.declarations` (article 32); checks duplicates, spelling, and max age (article 33)
+//// - Pageview counters: `ToService` service and `Args` (article 36); `Store` `resolve`, fields, and
+////   `browser` declaration (article 37)
+//// - `media` variant names and `theme_background` (article 39)
+//// - Consents: `Consented` / `ConsentedFor` kinds must exist in `consents` (article 40)
 ////
-//// 面の門の検査(`gate_notes`)は面ごとに、back の宣言の検査(`notes`)は app に 1 回。
+//// `gate_notes` runs once per frontend surface; `notes` runs once per app.
 
 import glance
 import gleam/int
@@ -21,13 +22,13 @@ import yumemi_gen/internal/reader/gate
 import yumemi_gen/internal/source.{type Unit}
 import yumemi_gen/internal/stop.{type Note, Note}
 
-/// Service の `pub const requires` の 1 項(`Declared` / `Consented` / `ConsentedFor`、0.16.0 の `Challenged`)。
-/// `Challenged` は `kind` を持たず、`action` を `kind` に入れる(0.16.0 B8)。
+/// One entry of a Service's `pub const requires` (`Declared`, `Consented`, `ConsentedFor`, or `Challenged`).
+/// `Challenged` has no `kind`, so its `action` is stored in `kind`.
 pub type Requirement {
   Requirement(service: String, constructor: String, kind: String)
 }
 
-/// back の Service の要件を読む。kind が文字列の literal でない項は kind "" で返す(検査で名指す)。
+/// Reads backend Service requirements. Non-literal `kind` values yield `""` so validation reports them.
 pub fn requirements(units: List(Unit)) -> List(Requirement) {
   units
   |> list.filter(fn(unit) { string.starts_with(unit.path, "service/") })
@@ -104,7 +105,7 @@ fn consent_note(app: model.App, kind: String, where: String) -> List(Note) {
   }
 }
 
-/// 面の門の申告と同意の綴り(第 32・40 条)。
+/// Checks declaration and consent names used by a frontend gate (articles 32 and 40).
 pub fn gate_notes(
   app: model.App,
   face_name: String,
@@ -138,7 +139,7 @@ pub fn gate_notes(
   |> list.unique
 }
 
-/// back の宣言の検査(第 32・33・36・37・39・40 条)と、`ToService` の逃げ道の数(警告)。
+/// Validates backend CMS declarations (articles 32, 33, 36, 37, 39, and 40).
 pub fn notes(app: model.App, units: List(Unit)) -> List(Note) {
   list.flatten([
     requirement_notes(app, units),
@@ -183,9 +184,10 @@ fn requirement_notes(app: model.App, units: List(Unit)) -> List(Note) {
   })
 }
 
-/// 人の確かめ(0.16.0 B8、第 70 条)。要件 `Challenged(action)` は業者の宣言 `challenge` を要し、`action` は業者が
-/// widget に載せられる字(英数字・`_` の 32 字まで ── Turnstile は `-` も通すが reCAPTCHA は通さない)の literal。token は本文で運ぶので、読みの Service(GET で本文を
-/// 持たない)には置けず、`challenge.field` は Service の Args の欄と重ならない。`field` は英小文字・数字・`_` の名。
+/// Human verification (article 70). `Challenged(action)` requires a `challenge` provider declaration;
+/// `action` must be a literal of up to 32 ASCII letters, digits, or `_` (Turnstile allows `-`, reCAPTCHA does not).
+/// Because the token travels in the request body, `Challenged` cannot be used on read Services (GET),
+/// and `challenge.field` must not collide with the Service's `Args`. `field` must be lowercase snake_case.
 fn challenge_notes(app: model.App, units: List(Unit)) -> List(Note) {
   let field_notes = case app.server.challenge {
     Some(challenge) ->
@@ -263,11 +265,12 @@ fn challenge_notes(app: model.App, units: List(Unit)) -> List(Note) {
 @external(javascript, "../../gen_ffi.mjs", "iana_zone")
 fn iana_zone(name: String) -> Bool
 
-/// 回数の天井(0.16.0 B6、第 71 条)。名は英小文字・数字・`_` の名で `quotas` の中で 1 つ、`services` は 1 つ以上で全部が
-/// 在る Service、上限は 0 以上(0 は「その主体には使わせない」)、`zone` は IANA の時刻帯の名(`Area/Location` の形か
-/// `UTC`)。`+09:00` のようなずれの字・`JST` のような略称は受けない ── 夏時刻の在る地域で暦日の区切りがずれ、略称は
-/// 地域で意味が割れる。綴りは大文字小文字まで正しいものだけ(`Asia/tokyo` は断る)。`browser` が 0 より大きい天井は
-/// browser の印(`browser: BrowserCookie`)の宣言を要する ── 無ければ印が焼かれず、上限は飾りで匿名の要求はいつも 429。
+/// Rate-limit quotas (article 71). Names must be unique lowercase snake_case; `services` must be
+/// non-empty and reference existing Services; limits must be >= 0 (`0` denies that subject); and
+/// `zone` must be a case-sensitive IANA time zone (`Area/Location` or `UTC`). Numeric offsets like
+/// `+09:00` and abbreviations like `JST` are rejected because DST boundaries and regional meanings vary.
+/// A `browser` limit > 0 requires a `BrowserCookie` declaration; otherwise no cookie is issued and
+/// anonymous requests always receive 429.
 fn quota_notes(app: model.App) -> List(Note) {
   let quotas = app.server.quotas
   list.flat_map(quotas, fn(quota) {
@@ -324,7 +327,7 @@ fn quota_notes(app: model.App) -> List(Note) {
   })
 }
 
-/// `<事実> (article N) — <直し方>`。直し方(` — ` の後)が無ければ条を末尾に置く。
+/// Inserts ` (article N)` before ` — ` (or appends it if there is no fix separator).
 fn article_in(text: String, number: Int) -> String {
   let article = " (article " <> int.to_string(number) <> ")"
   case string.split_once(text, " — ") {
@@ -432,7 +435,7 @@ fn declaration_notes(app: model.App) -> List(Note) {
   }
 }
 
-/// `ConsentDeclaration` の同意の名(0.16.0 B9)は `consents` の名(第 32 条の同意の綴りと同じ止め)。
+/// Consent names on `ConsentDeclaration` must exist in `consents` (same rule as article 32).
 fn consent_declaration_notes(app: model.App) -> List(Note) {
   case app.server.browser {
     None -> []
@@ -453,7 +456,7 @@ fn consent_declaration_notes(app: model.App) -> List(Note) {
   }
 }
 
-/// 送る本文の欄の名 -> 必ず載るか(`kind`・`client_at`・`path` と framework の `id` は必ず、他は載らないことがある)。
+/// Maps event payload field name -> always present (`id`, `kind`, `client_at`, `path` are required; others optional).
 fn event_fields(fields: List(model.PageviewField)) -> List(#(String, Bool)) {
   [
     #("id", True),
@@ -472,7 +475,7 @@ fn service_unit(units: List(Unit), service: String) -> Option(Unit) {
   |> option.from_result
 }
 
-/// custom type `name` の最初の構成子の (欄の名, 型) の並び。
+/// `(field_name, type)` pairs of the first constructor of custom type `name`.
 fn record_fields(unit: Unit, name: String) -> List(#(String, glance.Type)) {
   case g.find_custom_type(unit.module, name) {
     Some(custom) ->
@@ -540,7 +543,7 @@ fn counted_notes(app: model.App, units: List(Unit)) -> List(Note) {
                   where <> ": ToService(\"" <> service <> "\"): " <> text,
                 )
               })
-            // 第 36 条:event の id は必ず受ける(id の再送の検出は Service の側)。欄の型は event の値から decode できる型
+            // Article 36: `id` is required so the Service can detect resends, and field types must decode from the event payload.
             let id = case list.key_find(args, "id") {
               Ok(_) -> []
               Error(_) -> [
@@ -553,8 +556,7 @@ fn counted_notes(app: model.App, units: List(Unit)) -> List(Note) {
                 ),
               ]
             }
-            // 第 36 条:受け口は句を `anyone` / `party` に絞るので、どちらも無い Service には event が届かない
-            // (`As(..)` だけ・`system` の Service は記録が黙って全部消える)
+            // Article 36: the receiver only forwards `anyone` / `party` clauses, so Services without either would silently drop events.
             let clause = case list.key_find(app.clauses, service) {
               Error(_) -> []
               Ok(clauses) ->
@@ -640,7 +642,7 @@ fn counted_notes(app: model.App, units: List(Unit)) -> List(Note) {
               ]
               _, _ -> []
             }
-            // 逃げ道 ToService の数は面ごとの逃げ道の 1 行に入る(0.12 段 C、emit/front の surface_notes)
+            // The `ToService` escape-hatch count is included in per-face surface notes (`emit/front`).
             list.flatten([id, clause, mismatched, typed, mark])
           }
         }
@@ -659,7 +661,7 @@ fn counted_notes(app: model.App, units: List(Unit)) -> List(Note) {
           ]
           Some(_) -> []
         }
-        // 第 37 条:器は path で数える(訪問の入口・path の次元)。fields に `Path` が無い Store は止める
+        // Article 37: the store aggregates per path, so `Path` must be included in `fields`.
         let browser = case list.contains(counted.fields, model.PathField) {
           True -> browser
           False ->

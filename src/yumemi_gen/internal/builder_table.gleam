@@ -1,16 +1,17 @@
-//// 1.0 のビルダー関数(`entry.http`・`front.page`・`server.route` など)と、旧い構成子(`Http(..)`・`Page(..)`・`Route(..)`)の対応表。
-//// `yumemi` 1.0 の `pub fn` の本体から機械的に起こした(欄の並びと既定値は構成子と同じ)。生成器の reader は、ビルダーの式を
-//// この表で旧い構成子の式へ畳んでから読む(`yumemi_gen/internal/builders`)。
+//// Mapping table between builder functions (e.g. `entry.http`, `front.page`, `server.route`)
+//// and their underlying record constructors (`Http(..)`, `Page(..)`, `Route(..)`).
+//// Generated from the `pub fn` bodies of `yumemi` so the reader can fold builder expressions
+//// into constructor expressions before parsing (`yumemi_gen/internal/builders`).
 
 import gleam/option.{type Option, None, Some}
 
-/// 構成子の関数。`variant` は構成子の名、`fields` は欄の並び(宣言順)で、`#(欄, 既定値の式)`。既定値が "" の欄は引数で渡す。
-/// `params` は関数の引数の並び(欄の名)
+/// Constructor metadata: `variant` is the constructor name, `fields` lists `(field, default_expr)`
+/// in declaration order (`""` means passed as a parameter), and `params` lists parameter field names.
 pub type Ctor {
   Ctor(variant: String, params: List(String), fields: List(#(String, String)))
 }
 
-/// `with_*` の 1 手。`wrap` が "Some" なら `Some(値)` で欄に入れる
+/// A single `with_*` builder step. If `wrap` is `"Some"`, the argument is wrapped as `Some(value)`.
 pub type Step {
   Step(field: String, wrap: String)
 }
@@ -508,7 +509,7 @@ pub fn step(name: String) -> Option(Step) {
   }
 }
 
-/// 手の名として読めるか(表の手、`yumemi_auth` の手、特別扱いの手)。
+/// Whether `name` is a recognized builder step (table steps, `yumemi_auth` steps, or special-cased steps).
 pub fn is_known_step(name: String) -> Bool {
   case step(name) {
     Some(_) -> True
@@ -528,7 +529,7 @@ pub fn is_known_step(name: String) -> Bool {
   }
 }
 
-/// `yumemi_auth` の構成子(`idp`・`auth`・`text`)。`idp.new` は `gate.new` と同名なので "idp_new" で引く。
+/// Constructors from `yumemi_auth` (`idp`, `auth`, `text`). `idp.new` is keyed as `"idp_new"` to avoid clashing with `gate.new`.
 fn extra_constructor(name: String) -> Option(Ctor) {
   let human_all =
     "[SignUpGate, SignInGate, ResetRequestGate, VerifyResendGate, ResetResendGate, PhoneSendGate, PhoneResendGate]"

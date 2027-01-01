@@ -1,12 +1,12 @@
-// standard-failure(0.19.0)── 失敗の頁を書かない面の標準の失敗のページ。article の fixture の写しの public 面に門(全頁
-// sign-in・`/article` は member だけで `Deny(403, "members only")`・全頁に CSP)を足して生成器を走らせ(compile 済みの
-// `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)、面を `gleam build` し、生成の `shell.mjs` を偽の APP で叩く。
-// `src/failure.gleam` は置かない。後半は同じ shell を node の HTTP で立て、Chromium で開く(外の資源を読まないこと、
-// client 遷移で当たらない読みの 404 に移ったときにページを読み直して標準のページが出ること、戻ること)。
+// End-to-end check for the standard failure page on faces without `src/failure.gleam`.
+// Copies the `article` fixture, adds a gate to `public` (sign-in on all pages, `member` check with `Deny(403, "members only")`
+// under `/article`, and CSP on all pages), runs the compiled generator, builds the face, and exercises the generated `shell.mjs`
+// against a fake `APP` binding. The second half serves the shell over Node HTTP in Chromium to verify no external requests
+// are made and that client-side navigation to a 404 page reloads to display the standard 404 page.
 //
-// 見るのは「status と種類が合うか」:ページを求める要求は標準のページ(元の status、`text/html`、yumemi の名と印、種類の
-// 文言)、求めない要求は 0.18 と同じ字(status・`text/plain`・body)。秒・回数・byte の数は合否に置かない。
-// 1 行 1 件の ok / NG。写しは `build/standard-failure-fx`(git の外、esbuild の symlink は写しの中だけ)。
+// Asserts status and response kind: page requests get the standard HTML page (original status, yumemi branding, matching message),
+// while non-page requests keep the plain text response. No timing, retry-count, or byte-size thresholds.
+// Prints one ok/NG line per check; temp copy lives under `build/standard-failure-fx`.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -27,7 +27,7 @@ function run(command, args, cwd, log) {
   return result.status;
 }
 
-// ── 写しと生成 ─────────────────────────────────────────────────────────────────
+// ── Copy and generate ──────────────────────────────────────────────────────────
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const app = path.join(work, "article");
@@ -81,7 +81,7 @@ const shellFile = path.join(built, "gen/shell.mjs");
 const shellText = fs.readFileSync(shellFile, "utf8");
 check("shell: imports the standard page from yumemi, no failure page spec", shellText.includes('import * as standardFailure from "../../yumemi/yumemi/front/standard_failure.mjs";') && !shellText.includes("failureSpec") && !shellText.includes("x-yumemi-failure"));
 check("client.mjs: the standard page stays out of the client bundle", !fs.readFileSync(path.join(app, "public/priv/static/_yumemi/client.mjs"), "utf8").includes("This page could not be found"));
-// 描画の例外を起こす写し(renderPage の中で投げる)
+// Copy that throws inside `renderPage` to exercise render exceptions.
 fs.writeFileSync(path.join(built, "gen/shell_broken.mjs"), shellText.replace("async function renderPage(request, env, matched, gateSession) {\n", "async function renderPage(request, env, matched, gateSession) {\n  if (new URL(request.url).pathname === \"/status\") throw new Error(\"broken render\");\n"));
 check("shell_broken: the render exception is planted", fs.readFileSync(path.join(built, "gen/shell_broken.mjs"), "utf8").includes("broken render"));
 
@@ -89,7 +89,7 @@ const shellModule = await import(pathToFileURL(shellFile).href);
 const shell = shellModule.default;
 const broken = (await import(pathToFileURL(path.join(built, "gen/shell_broken.mjs")).href)).default;
 
-// ── 偽の APP ──────────────────────────────────────────────────────────────────
+// ── Fake APP binding ───────────────────────────────────────────────────────────
 const article = {
   article: { slug: "42", title: "本日の記事", body: "本文", version: 1, order: 0, category: "news", tags: { keys: ["fixture"] } },
   category: { name: "news" },
@@ -132,7 +132,7 @@ const messages = {
   not_found: "This page could not be found.",
 };
 const STANDARD_CSP = "default-src 'none'; style-src 'unsafe-inline'";
-// 標準のページ:元の status、HTML、yumemi の名と印(SVG)、status の数と種類の文言。Layout・client・失敗の頁の印は無い
+// Standard page: original status, HTML, yumemi logo SVG, matching message, and no layout, client script, or failure header.
 const isStandard = (item, status, kind) =>
   item.status === status
   && (item.headers.get("content-type") ?? "").startsWith("text/html")
@@ -150,11 +150,11 @@ const isPlain = (item, status, body) => item.status === status && (item.headers.
 const summary = (item) => `${item.status} ${item.headers.get("content-type")} ${item.headers.get("content-security-policy")} ${JSON.stringify(item.requests)} ${item.text.slice(0, 120)}`;
 const CSP = "img-src 'self' https://img.example";
 
-// ── 頁(200)は今のまま ───────────────────────────────────────────────────────────
+// ── Normal 200 page is unchanged ───────────────────────────────────────────────
 const ok = await get(shell, "/article/42");
 check("page 200: the page itself, not the standard page", ok.status === 200 && ok.text.includes("本日の記事") && !ok.text.includes("This page"), summary(ok));
 
-// ── 殻の失敗(門を通った後)──────────────────────────────────────────────────────────
+// ── Shell failures after passing the gate ──────────────────────────────────────
 const table = [
   ["root read 404", { read: 404 }, 404, "not_found", "not found"],
   ["root read 403", { read: 403 }, 403, "forbidden", "forbidden"],
@@ -177,7 +177,7 @@ const thrownApi = await get(broken, "/status", apiHeaders);
 check("render exception: a page request gets the standard 500, not the Worker's exception", isStandard(thrown, 500, "unavailable"), summary(thrown));
 check("render exception: a request that does not want a page gets the plain 500 unavailable", isPlain(thrownApi, 500, "unavailable"), summary(thrownApi));
 
-// ── 頁を求める要求の判定 ─────────────────────────────────────────────────────────
+// ── Page-request detection ─────────────────────────────────────────────────────
 reset();
 mode.read = 404;
 const byAccept = await get(shell, "/article/42", { accept: "text/html" });
@@ -202,7 +202,7 @@ mode.read = "bad";
 const fragment500 = await get(shell, "/article/42", { ...pageHeaders, "x-yumemi-block": "summary" });
 check("fragment door: a render exception is a plain 500 unavailable (not the Worker's exception)", isPlain(fragment500, 500, "unavailable"), summary(fragment500));
 
-// ── route に当たらない path(門を通さない、0.18 のまま)──────────────────────────────────
+// ── Unmatched route (bypasses the gate) ────────────────────────────────────────
 reset();
 const lost = await get(shell, "/nowhere/at/all");
 check("unmatched path: a page request gets the standard 404 with its own CSP, without reading the session", isStandard(lost, 404, "not_found") && lost.headers.get("content-security-policy") === STANDARD_CSP && lost.requests.length === 0, summary(lost));
@@ -212,7 +212,7 @@ mode.signedIn = false;
 const lostAnon = await get(shell, "/nowhere/at/all");
 check("unmatched path, anonymous: the standard 404 too (no Every rule on unmatched paths, as in 0.18)", isStandard(lostAnon, 404, "not_found") && lostAnon.requests.length === 0, summary(lostAnon));
 
-// ── 門の失敗(gate の前)──────────────────────────────────────────────────────────
+// ── Gate failures (before the shell) ───────────────────────────────────────────
 reset();
 mode.kind = "visitor";
 const deny = await get(shell, "/article/42");
@@ -242,7 +242,7 @@ check("gate redirect: an anonymous page request is still 302 to sign-in", anon.s
 const status = await get(shell, "/status");
 check("an excepted page (/status) still opens for anonymous", status.status === 200, summary(status));
 
-// ── 入口のための口 ────────────────────────────────────────────────────────────────
+// ── Exported helper for entry points ───────────────────────────────────────────
 reset();
 const entryPage = await shellModule.failure(new Request("https://www.example/me/sign-out", { headers: pageHeaders }), env, 503);
 const entryPageText = await entryPage.text();
@@ -294,23 +294,23 @@ try {
   const seen = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("request", (request) => seen.push(request.url()));
-  // 外の資源を読まない:標準のページを直に開くと、ブラウザの要求はページ自身の 1 本だけ
+  // No external resources: loading the standard page directly makes only the document request itself.
   state.all = [];
   seen.length = 0;
   const opened = await page.goto(base + "/nowhere");
   await page.waitForLoadState("load");
-  // load の時点で資源の読み(<link>・<img>・CSS の url() など)は終わっている。待ちの時間を置かず、ブラウザの記録で見る
+  // By `load`, all resource fetches (<link>, <img>, CSS url(), etc.) are recorded; check via Performance API without waiting.
   const resources = await page.evaluate(() => performance.getEntriesByType("resource").map((entry) => entry.name));
   check("Chromium: after load the page has no resource entries (performance)", resources.length === 0, JSON.stringify(resources));
   const html = await opened.text();
   const shown = await page.evaluate(() => ({ title: document.title, h1: document.querySelector("h1")?.textContent ?? null, logo: document.querySelector('svg[aria-label="yumemi"]') !== null, width: document.documentElement.scrollWidth, inner: innerWidth }));
   check("Chromium: the standard 404 opens with the original status, the yumemi logo and the title", opened.status() === 404 && shown.title === "404 Not Found" && shown.h1 === "404" && shown.logo && shown.width <= shown.inner, JSON.stringify(shown));
   check("Chromium: the page makes no request but itself (server and browser)", JSON.stringify(state.all) === '["/nowhere"]' && JSON.stringify(seen) === JSON.stringify([base + "/nowhere"]), JSON.stringify({ server: state.all, browser: seen }));
-  // `url(` はロゴの SVG の `mask="url(#k)"`・`fill="url(#g)"`(同じ文書の中の参照、外を読まない)だけを許す
+  // Only allow `url(#...)` in-document references in the logo SVG (no external fetches).
   const external = ["<link", "<script", "src=", "@import"].filter((part) => html.includes(part));
   const urls = html.match(/url\([^)]*\)/g) ?? [];
   check("HTML: no <link, <script, src= or @import, and url( only for in-document #fragments", external.length === 0 && urls.length > 0 && urls.every((url) => /^url\(#[A-Za-z]+\)$/.test(url)), JSON.stringify({ external, urls }));
-  // client 遷移:200 の頁から読みが 404 の頁へ移ると、ページの読み直しで標準のページが出て、戻るで前の頁に戻る
+  // Client navigation: navigating from a 200 page to a 404 page triggers a full reload showing the standard 404 page.
   await page.goto(base + "/status");
   await page.waitForFunction(() => document.querySelector('[data-yumemi-area="header"]') !== null);
   state.documents = [];
@@ -320,9 +320,8 @@ try {
   await page.waitForFunction(() => document.querySelector('svg[aria-label="yumemi"]') !== null && location.pathname === "/article/41", null, { timeout: 5000 }).catch(() => {});
   const moved = await page.evaluate(() => ({ h1: document.querySelector("h1")?.textContent ?? null, header: document.querySelector('[data-yumemi-area="header"]') !== null, path: location.pathname }));
   check("SPA: a link to a page whose read is 404 reloads the page and shows the standard 404", moved.h1 === "404" && !moved.header && moved.path === "/article/41" && JSON.stringify(state.fetches) === '["/article/41"]' && JSON.stringify(state.documents) === '["/article/41"]', JSON.stringify({ moved, documents: state.documents, fetches: state.fetches }));
-  // 戻る:URL は前の頁(/status)へ戻る。中身は、読み直しで来た文書(script の無い標準のページ)が持つ同じ文書の entry
-  // への戻るになり、ブラウザが読み直さない ── 0.18 の字の 404 でも同じ(`navigate.mjs` の `stale` は client の script の
-  // ある文書でだけ読み直す)。読み直すと前の頁が出る
+  // Back navigation returns the URL to `/status`; because the standard failure page has no client script,
+  // the browser does not auto-reload until reloaded explicitly (matching plain-text 404 behavior).
   state.documents = [];
   await page.goBack();
   await page.waitForFunction(() => location.pathname === "/status", null, { timeout: 5000 }).catch(() => {});
@@ -331,7 +330,7 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-yumemi-area="header"]') !== null, null, { timeout: 5000 }).catch(() => {});
   const back = await page.evaluate(() => ({ header: document.querySelector('[data-yumemi-area="header"]') !== null, logo: document.querySelector('svg[aria-label="yumemi"]') !== null, path: location.pathname }));
   check("SPA: back returns the URL to the previous page, and its load shows that page", backPath === "/status" && back.header && !back.logo && back.path === "/status" && JSON.stringify(state.documents) === '["/status"]', JSON.stringify({ backPath, back, documents: state.documents }));
-  // 門の Deny も直に開くと標準の 403
+  // Gate `Deny` directly serves the standard 403 page.
   reset();
   mode.kind = "visitor";
   const denyLoad = await page.goto(base + "/article/42");

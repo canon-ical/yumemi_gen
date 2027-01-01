@@ -1,15 +1,17 @@
-//// DB の口の宣言(`server.database`、0.20.0、D1・D2)の条文 ── 第 91 条。`database` を宣言しない app は 1 行も出さず、
-//// 生成物も止まり方も 0.19.0 と変わらない。
+//// Validation and emitter helpers for the `server.database` declaration (article 91).
+//// Apps without `server.database` emit no diagnostics and keep default Neon HTTP behavior.
 ////
-//// - 第 91 条 DB の口の宣言(exit 4):`Postgres(env)` の env の名が `[A-Z][A-Z0-9_]*` でない。名が framework の読む名・予約の頭
-////   (`system.framework_name`:`SECRET_HMAC`・`OUTBOX` ほか、`YUMEMI_`・`AWS_`・`LAMBDA_` の頭。ただし `DATABASE_URL` は使える
-////   ── Postgres を宣言した app では Neon の口がそれを読まない)と重なる、`Lambda` を宣言した app で Lambda が定義する名
-////   (`targets.lambda_defined`)と重なる、app の他の宣言が読む・作る名(`targets.declared_env_rows`、第 69 条の入口と
-////   `SystemCall` の名)と重なる(D2、D1 のゲート 2 の P1-2)
+//// - Article 91 (exit 4): `Postgres(env)` must match `[A-Z][A-Z0-9_]*`, must not collide with
+////   framework-read or reserved names/prefixes (`system.framework_name`: `SECRET_HMAC`, `OUTBOX`, etc.,
+////   or `YUMEMI_`, `AWS_`, `LAMBDA_` -- except `DATABASE_URL`, which is allowed because the Neon driver
+////   is not used when `Postgres` is declared), must not collide with Lambda-defined names
+////   (`targets.lambda_defined`) when `Lambda` is declared, and must not collide with other declared
+////   env or binding names (`targets.declared_env_rows` and `SystemCall` names).
 ////
-//// 生成の殻が import する DB の口もここで決める(`NeonHttp`・宣言無し → `driver.mjs` の `database`、`Postgres(env)` → Workers の
-//// `shell.mjs` は `postgres.mjs` の `postgres(env)`(文ごとに 1 本)、Lambda の `shell.lambda.mjs` は `postgresPool(env)`
-//// (実行環境の中で接続を持ち越す、D2))。
+//// Also selects the database import line for generated shells:
+//// `NeonHttp` / undeclared -> `driver.mjs` `database`;
+//// `Postgres(env)` -> `postgres.mjs` `postgres(env)` on Workers (one connection per statement)
+//// and `postgresPool(env)` on Lambda (reusing connections across invocations).
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -19,10 +21,10 @@ import yumemi_gen/internal/model.{type App}
 import yumemi_gen/internal/stop.{type Note, Note}
 import yumemi_gen/internal/targets
 
-/// framework の名のうち `Postgres(env)` に使ってよい名(Lambda の人が接続文字列に自然に付ける名)
+/// Framework-reserved name explicitly permitted for `Postgres(env)` (the standard connection string variable on Lambda).
 const allowed = "DATABASE_URL"
 
-/// 第 91 条
+/// Validates article 91.
 pub fn notes(app: App) -> List(Note) {
   case app.server.database {
     Some(model.PostgresDatabase(env: env)) -> {
@@ -41,7 +43,7 @@ pub fn notes(app: App) -> List(Note) {
   }
 }
 
-/// 名の重なり(D2)。framework の名と頭、Lambda が定義する名(`Lambda` を宣言した app)、app の他の宣言の名
+/// Checks collisions against framework names/prefixes, Lambda-defined names, and other app-declared env/binding names.
 fn overlaps(app: App, env: String, what: String) -> List(Note) {
   let framework = case env != allowed && system.framework_name(env) {
     True -> [
@@ -99,7 +101,7 @@ fn lambda_declared(app: App) -> Bool {
   }
 }
 
-/// 殻が `database` を得る import の行(`framework` は FW の server の道の頭)。宣言の無い app は 0.19.0 と同じ字
+/// Import line that provides `database` in the Workers shell (`framework` is the server runtime path prefix).
 pub fn import_line(app: App, framework: String) -> String {
   case app.server.database {
     Some(model.PostgresDatabase(env: env)) ->
@@ -113,8 +115,8 @@ pub fn import_line(app: App, framework: String) -> String {
   }
 }
 
-/// Lambda の殻(`shell.lambda.mjs`)が `database` を得る import の行。`Postgres(env)` は実行環境の中で接続を持ち越す
-/// `postgresPool(env)`。宣言の無い app は Workers の殻と同じ字(0.19.0 と同じ)
+/// Import line that provides `database` in the Lambda shell (`shell.lambda.mjs`).
+/// Uses `postgresPool(env)` for `Postgres(env)` to reuse connections across invocations; otherwise matches the Workers shell.
 pub fn lambda_import_line(app: App, framework: String) -> String {
   case app.server.database {
     Some(model.PostgresDatabase(env: env)) ->

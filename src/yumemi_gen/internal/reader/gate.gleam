@@ -1,11 +1,11 @@
-//// 面の門の宣言(`<face>/src/gate.gleam` の `pub const gate`、型は `yumemi/gate`)を読む。
+//// Reads a frontend gate declaration (`pub const gate` of type `yumemi/gate` in `<face>/src/gate.gleam`).
 ////
-//// 宣言が無い面は、入口 `Http` の `admit` / `subject` から既定の門を組む(`Authenticated` の面だけ)。
-//// CSP は門の `csp`(Page 群と閉じた指令の組、0.12)。host の綴りが外れれば exit 4(51 v6 第 38 条)。
-//// 数える口 `pageview` の欄の重なりと綴り(第 35 条)、`pages` の指し先(第 34 条)もここで見る。
-//// session を読む口は `api/src/server.gleam` の `attached_roles` の `ReadSession` が指す attached の path
-//// (framework は app の口の名を知らない)。門が session を読むのに `ReadSession` が無ければ exit 3。
-//// Page の指し先(`Exact` / `Prefix`)が面の route に無ければ exit 4。
+//// When omitted on an `Authenticated` entry, a default gate is constructed from the entry's `admit`
+//// and `subject`. CSP directives are checked against the allowed host spelling (article 38, exit 4).
+//// Also checks `pageview` field uniqueness/spelling (article 35) and page match targets (article 34).
+//// The session-read endpoint comes from `ReadSession` in `attached_roles` of `src/server.gleam`;
+//// if the gate reads the session without one, generation stops with exit 3.
+//// `Exact` / `Prefix` targets missing from the face's routes exit 4.
 
 import glance
 import gleam/int
@@ -21,7 +21,7 @@ import yumemi_gen/internal/stop.{type Note, Note}
 
 pub type Gate {
   Gate(
-    /// `src/gate.gleam` から読んだか(False は入口からの既定か、門無し)。
+    /// Whether loaded from `src/gate.gleam` (`False` for entry default or no gate).
     declared: Bool,
     sign_in_path: String,
     sign_in_fallback: String,
@@ -29,7 +29,7 @@ pub type Gate {
     redirects: List(Redirect),
     csp: List(Csp),
     pageview: Option(Pageview),
-    /// session を読む口の path(`ReadSession` の attached)。宣言が無ければ None。
+    /// Path of the session-read endpoint (`ReadSession` in `attached_roles`); `None` if undeclared.
     session_path: Option(String),
   )
 }
@@ -49,7 +49,7 @@ pub type Check {
   Declared(kind: String, fail: Fail)
   SubjectKind(kinds: List(String), fail: Fail)
   Consented(kind: String, fail: Fail)
-  /// 入口の `admit: Authenticated` からの既定。session の読みの失敗は生成 shell の読みの失敗と同じ本文で返す。
+  /// Default check derived from `admit: Authenticated`. Session-read errors match the generated shell's response body.
   Admitted(kinds: List(String))
 }
 
@@ -57,7 +57,7 @@ pub type Fail {
   ToSignIn(status: Int, back: Bool)
   Deny(status: Int, body: String)
   RedirectTo(location: String)
-  /// 0.11.5:面の中の `location` へ、query `param` に要求の path + search を付けて返す。
+  /// Redirects to `location` within the face, attaching the request path + search under query `param`.
   RedirectBack(location: String, param: String)
 }
 
@@ -68,7 +68,7 @@ pub type Redirect {
 pub type To {
   SafeParam(param: String, fallback: String)
   Fixed(location: String)
-  /// 0.11.5:決まった path に要求の query を保って返す。
+  /// Redirects to a fixed path while preserving the request query string.
   FixedKeep(location: String)
 }
 
@@ -85,7 +85,7 @@ pub type Pageview {
   )
 }
 
-/// 門が session を読むか(rules・redirects か、条件 `only` を持つ pageview のどれかを持つ)。
+/// Whether the gate reads the session (has rules, redirects, or a `pageview` with `only` conditions).
 pub fn reads_session(gate: Gate) -> Bool {
   gate.rules != []
   || gate.redirects != []
@@ -95,7 +95,7 @@ pub fn reads_session(gate: Gate) -> Bool {
   }
 }
 
-/// 門が何かを持つか。持たない面の `gate.mjs` は素通しになる。
+/// Whether the gate has no directives at all (an empty gate emits a pass-through `gate.mjs`).
 pub fn is_empty(gate: Gate) -> Bool {
   gate.rules == []
   && gate.redirects == []
@@ -192,9 +192,9 @@ fn default_gate(face_name: String, entries: List(model.Entry)) -> Gate {
   }
 }
 
-// ── 宣言の読み ───────────────────────────────────────────────────
+// ── Declaration parsing ──────────────────────────────────────────
 
-/// ラベル付きならラベルで、無ければ位置で引く。
+/// Looks up an argument by label if the call uses labels, otherwise by position.
 fn field(
   expression: glance.Expression,
   label: String,
@@ -410,8 +410,9 @@ fn fail_field(
   }
 }
 
-/// 面の中の path(`/` で始め、`//` で始めず、`\` も制御文字も持たない ── 門の `safeParam` と同じ判定)。
-/// browser は `\` を `/` に読み、tab・改行を捨てるので、`/\evil.example` も `/<tab>/evil.example` も外の origin になる。
+/// Validates a path inside the face (starts with `/`, not `//`, no `\` or control chars — matching
+/// `safeParam` in the generated gate). Browsers rewrite `\` to `/` and strip tabs/newlines, so
+/// `/\evil.example` and `/<tab>/evil.example` would otherwise navigate to an external origin.
 fn face_path(location: String) -> Bool {
   string.starts_with(location, "/")
   && !string.starts_with(location, "//")
@@ -421,7 +422,7 @@ fn face_path(location: String) -> Bool {
   })
 }
 
-/// query の名に URL 符号化の要らない字だけ。
+/// Characters allowed in query parameter names without URL encoding.
 fn param_name(param: String) -> Bool {
   param != ""
   && string.to_graphemes(param)
@@ -615,7 +616,7 @@ fn sink_of(
   }
 }
 
-/// 欄の名(送る本文の鍵)。`Referrer` は `referrer_path` / `referrer_host` の 2 つ。
+/// Payload field names emitted for a `PageviewField`. `Referrer` emits `referrer_path` and `referrer_host`.
 pub fn field_names(field: model.PageviewField) -> List(String) {
   case field {
     model.NavKindField -> ["kind"]
@@ -627,9 +628,9 @@ pub fn field_names(field: model.PageviewField) -> List(String) {
   }
 }
 
-// ── CSP と数える口の検査 ──────────────────────────────────────────
+// ── CSP and pageview validation ──────────────────────────────────
 
-/// host の綴り(`[a-z0-9.-]+`、先頭に `*.` を 1 つ許す)。51 v6 第 38 条。
+/// Validates CSP host spelling (`[a-z0-9.-]+`, allowing one leading `*.`). Article 38.
 pub fn host_spelling(host: String) -> Bool {
   let body = case string.starts_with(host, "*.") {
     True -> string.drop_start(host, 2)
@@ -729,12 +730,12 @@ fn pageview_notes(face_name: String, gate: Gate) -> List(Note) {
   }
 }
 
-/// 受け口の event の欄の名(framework の `id` と `fields` の欄)。`FromQuery` の name には使えない(51 v6 第 35 条)。
+/// Reserved field names on the pageview receiver event (`id` plus built-in fields). Disallowed for `FromQuery`.
 pub const event_names = [
   "id", "kind", "client_at", "path", "prev", "referrer_path", "referrer_host",
 ]
 
-/// `[a-z][a-z0-9_]*`(申告の kind・欄の名・variant の名の綴り)。
+/// `[a-z][a-z0-9_]*` (used for declaration kinds, field names, and variant names).
 pub fn slug_name(name: String) -> Bool {
   case string.to_graphemes(name) {
     [first, ..rest] ->
@@ -746,7 +747,7 @@ pub fn slug_name(name: String) -> Bool {
   }
 }
 
-// ── 指し先の検査 ─────────────────────────────────────────────────
+// ── Match target validation ──────────────────────────────────────
 
 fn gate_matches(gate: Gate) -> List(Match) {
   list.flatten([
@@ -799,7 +800,7 @@ pub fn prefix_covers(prefix: String, route: String) -> Bool {
   route == prefix || string.starts_with(route, prefix <> "/") || prefix == "/"
 }
 
-/// `match` が route `path` を指すか(生成時の判定。実行時は gate.mjs が同じ規則で見る)。
+/// Whether `match` covers route `path` (matches the runtime rule in `gate.mjs`).
 pub fn covers(match: Match, path: String) -> Bool {
   case match {
     Every -> True

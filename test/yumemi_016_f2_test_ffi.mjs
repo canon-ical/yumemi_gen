@@ -1,15 +1,15 @@
-// yumemi-016-f2 ── 門の振る舞いを子の node で回す(globals を汚さない)。
+// Runs gate cookie-forwarding checks in a child node process (isolates globals).
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-/// `test/yumemi_016_f2_check.mjs <which>` の出力(1 行 1 件の ok / NG)。
+/// Output of `test/yumemi_016_f2_check.mjs <which>` (one ok/NG per line).
 export function check(which) {
   const result = spawnSync(process.execPath, [path.resolve("test/yumemi_016_f2_check.mjs"), which], { encoding: "utf8", timeout: 60000 });
   return `${result.stdout}${result.stderr ? `\nSTDERR ${result.stderr}` : ""}`.trim();
 }
 
-/// `build/f2-gate/<variant>/gate.mjs` に門の字を書く(route.mjs は check が書く)。
+/// Writes generated gate source to `build/f2-gate/<variant>/gate.mjs` (`route.mjs` is written by the check script).
 export function write_gate(variant, text) {
   const dir = path.resolve("build/f2-gate", variant);
   fs.mkdirSync(dir, { recursive: true });

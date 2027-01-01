@@ -1,9 +1,10 @@
-//// 0.11.3(H4)── HTTP の応答が 202 Accepted になる Service を宣言から決める。
+//// Determines from declarations which Services return 202 Accepted over HTTP.
 ////
-//// runtime の `commit` は、commit を解釈の境だけにする consumer(`boundaries`)でなければ outbox を
-//// 書いて `False` を返し、step は `Accepted` で終わる。HTTP はそれを 202 と `{<root>: id}` で返す
-//// (framework `server/http.mjs` の `outcomeResponse`。欄の名は ★ `respond` が替えてよい)。
-//// だから「source に `step.commit(` が在り、boundary でない Service」が 202 を返す。
+//// Unless a consumer treats `commit` solely as an interpretation boundary (`boundaries`), the
+//// runtime writes to the outbox and returns `False`, ending the step with `Accepted`. HTTP turns
+//// that into 202 with `{<root>: id}` (in framework `server/http.mjs`'s `outcomeResponse`; the field
+//// name may be overridden by a `respond` hook).
+//// Therefore, any Service whose source contains `step.commit(` and is not a boundary returns 202.
 
 import gleam/list
 import gleam/string
@@ -13,7 +14,7 @@ import yumemi_gen/internal/source.{type Unit}
 @external(javascript, "../../gen_ffi.mjs", "queue_calls")
 fn queue_calls(source: String) -> List(String)
 
-/// commit の後に続きを持ち、HTTP で 202 Accepted を返す Service。
+/// Returns whether the Service has work after `commit` and responds with 202 Accepted over HTTP.
 pub fn accepts(app: App, units: List(Unit), service: Service) -> Bool {
   let source = source_of(units, service.module)
   string.contains(source, "step.commit(")
@@ -22,8 +23,9 @@ pub fn accepts(app: App, units: List(Unit), service: Service) -> Bool {
   }
 }
 
-/// queue の kind(`step.call_write(queue.<kind>(` で呼ばれる Service)のうち、send の connector を
-/// import するもの。commit は解釈の境だけで、受け手へ送り終えてから outbox を閉じる(runtime の `boundaries`)。
+/// Returns whether the queue kind (a Service invoked via `step.call_write(queue.<kind>(`) imports
+/// a send connector. For these consumers, `commit` is only an interpretation boundary and the
+/// outbox entry is closed after delivery completes (the runtime's `boundaries`).
 pub fn boundary(app: App, units: List(Unit), kind: String) -> Bool {
   let source = source_of(units, kind)
   app.server.connectors

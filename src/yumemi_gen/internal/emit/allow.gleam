@@ -1,15 +1,20 @@
-//// `src/gen/allow/<module>.gleam`。root が `import gen/allow/<m> as allow` で指す先を生成物にする。
+//// Emits `src/gen/allow/<module>.gleam`, targeted by `import gen/allow/<m> as allow` in roots.
 ////
-//// 名は ★ の用法に合わせる(`reader/allow`):
-//// - `Who` / `Owner` は ★ の句に書かれた構成子。`Owner` は `NoOwner` を常に持つ
-//// - `At` は `AnyPhase` と、phase があれば `Only(List(<entity>.Phase))`。phase の Entity は
-////   ★ の `Only([...])` の要素の module、無ければ allow module と同名の Entity
-//// - `Actor` は、この allow module を使う root のうち Actor が別名(`root.actor_is_sum`)の
-////   Service の主体の和。Entity は `<Type>Actor(<entity>.<Type>)`、`Party` は
-////   `AuthenticatedActor(party: PartyId)`、`System` は `SystemCaller`、最後に `AnyActor`
-//// - 判定は ★ が呼ぶものだけ出す ── `is_self` / `is_<entity>` / `party_of`
+//// Generated names follow the usage in allow policies (`reader/allow`):
+//// - `Who` / `Owner` contain the constructors referenced in policy clauses; `Owner` always
+////   includes `NoOwner`
+//// - `At` has `AnyPhase`, plus `Only(List(<entity>.Phase))` when phases are used. The phase
+////   Entity comes from the module of elements in `Only([...])`, or defaults to the Entity sharing
+////   the allow module's name
+//// - `Actor` is the sum of actors across Services using this allow module whose root Actor is an
+////   alias (`root.actor_is_sum`): `<Type>Actor(<entity>.<Type>)` for Entities,
+////   `AuthenticatedActor(party: PartyId)` for `Party`, `SystemCaller` for `System`, and `AnyActor`
+////   last
+//// - Only predicates actually called by allow policies are emitted: `is_self` / `is_<entity>` /
+////   `party_of`
 ////
-//// 入力ハッシュは、この allow module を使う Service と `src/types.gleam` と `src/entity/*` 全部。
+//// Input hash covers the Services using this allow module, `src/types.gleam`, and all
+//// `src/entity/*` files.
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -123,7 +128,7 @@ fn who_order(whos: List(String)) -> List(String) {
   ])
 }
 
-/// who の名が指す Entity module。reader.gleam の `who_subject` と同じ読み。
+/// Entity module referenced by a `who` name; matches `who_subject` in `reader.gleam`.
 fn who_module(who: String) -> Option(String) {
   case who {
     "Anyone" | "Party" | "System" -> None
@@ -182,7 +187,7 @@ fn ok_pair(
   }
 }
 
-// ── 注記 ─────────────────────────────────────────────────────────────────────
+// ── Diagnostics ──────────────────────────────────────────────────────────────
 
 fn plan_notes(app: App, plan: Plan) -> List(Note) {
   let where = "allow." <> plan.module
@@ -308,7 +313,7 @@ fn is_self_notes(app: App, plan: Plan, where: String) -> List(Note) {
   }
 }
 
-// ── 本文 ─────────────────────────────────────────────────────────────────────
+// ── Body ─────────────────────────────────────────────────────────────────────
 
 fn text(app: App, plan: Plan, units: List(Unit)) -> String {
   let #(functions, function_imports) = functions(app, plan)
@@ -396,7 +401,7 @@ fn variant_pattern(variant: Variant, binding: String) -> String {
   }
 }
 
-/// ★ が呼ぶ判定だけを、呼ばれた順に出す。
+/// Emits only the predicates called by allow policies, in call order.
 fn functions(app: App, plan: Plan) -> #(String, List(String)) {
   let parts =
     list.filter_map(plan.usage.calls, fn(name) {
@@ -459,8 +464,9 @@ fn is_self(app: App, plan: Plan) -> Result(#(String, List(String)), Nil) {
   }
 }
 
-/// `it`(allow module の Entity)に対して、主体 `module` が本人か。
-/// 同じ Entity なら key の欄を比べ、`Held(<主体>)` の欄を持つならその key と主体の key を比べる。
+/// Checks whether actor `module` matches `it` (the allow module's Entity).
+/// Compares key fields directly when same Entity, or compares the `Held(<actor>)` field's key
+/// against the actor's key.
 fn self_arm(app: App, it: Entity, module: String) -> SelfArm {
   case module == it.module, it.key_props {
     True, [] -> SelfError("the Entity " <> module <> " has no key")
@@ -502,7 +508,7 @@ fn self_arm(app: App, it: Entity, module: String) -> SelfArm {
   }
 }
 
-/// 主体の key を文字列にする式。`er.Key` の文字列と比べるため。
+/// Expression that converts an actor's key to a string for comparison against `er.Key`.
 fn key_string(
   entity: Entity,
   binding: String,
@@ -615,10 +621,10 @@ fn entity_by_type(app: App, type_name: String) -> Option(Entity) {
   }
 }
 
-// ── 入力ハッシュ ─────────────────────────────────────────────────────────────
+// ── Input hash ───────────────────────────────────────────────────────────────
 
-/// この allow module を使う Service と、`src/types.gleam`・`src/entity/*` 全部。
-/// `emit/hash` の `services` と同じ綴り方で、Service を束ねる口だけここに置く。
+/// Hashes Services using this allow module together with `src/types.gleam` and all `src/entity/*`.
+/// Uses the same format as `emit/hash.services`; only the Service aggregation lives here.
 fn input_hash(plan: Plan, units: List(Unit)) -> String {
   units
   |> list.filter(fn(unit) {
@@ -635,7 +641,7 @@ fn input_hash(plan: Plan, units: List(Unit)) -> String {
   |> digest.short
 }
 
-/// 初出の順を保った和。
+/// Union preserving first-occurrence order.
 fn union(left: List(String), right: List(String)) -> List(String) {
   list.unique(list.append(left, right))
 }

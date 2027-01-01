@@ -1,13 +1,13 @@
-// yumemi-016-f2(0.16.0 F2)── 門(`build/f2-gate/<variant>/gate.mjs`、`yumemi_016_f2_test.gleam` が書く)の `serve` を、
-// session の読み(`/api/session`)を B9 の `http.mjs`(`judge` と `execute` の `consentBake`)で返す偽の APP で回す。
-// 読みの応答には browser の cookie の他に、session の cookie・別の名・名の頭が同じ別の名(`_fxx`)の `Set-Cookie` も足す。
-// `yumemi_016_f2_test_ffi.mjs` が `node test/yumemi_016_f2_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。
-// `page`:同意を持つログイン済みの人の頁に `_fx` の行だけが載る。cookie を持って来た 2 回目からは焼きも行も無い。
-// `stops`:門の redirect(sign-in・`Redirect`)・Deny の 403 と 404 にも載る。匿名・同意の無い人・読みの 5xx では載らない。
-// `failure`:失敗の頁に替えた後(門の失敗・route に当たらない path)にも載る。`Every` が読んだ `env.SVELTE` の
-//   `public` の応答に載るときは `cache-control` が `private, no-store` に替わり、載らない応答は元のまま(r2)。
-// `shell`:門が session を読まない面で、shell が自分で読んで預けた行が載る(URL の `-` を `_` に戻した要求でも)。
-// `none`:名を持たない門(宣言しない app)は何も通さない。
+// Tests the generated gate (`build/f2-gate/<variant>/gate.mjs`) by serving requests against a fake APP that delegates
+// `/api/session` to `http.mjs` (`judge` and `execute` consent baking). The session response also appends a session cookie,
+// another cookie, and a similarly prefixed cookie (`_fxx`) to verify only the browser cookie is forwarded.
+// Invoked by `yumemi_016_f2_test_ffi.mjs` as `node test/yumemi_016_f2_check.mjs <which>`, printing one ok / NG line per check.
+// `page`: a signed-in user with consent receives only `_fx`; once sent back, no cookie or DB row is written again.
+// `stops`: gate redirects (sign-in / `Redirect`) and Deny 403/404 also carry `_fx`; anonymous, non-consented, and 5xx reads do not.
+// `failure`: failure-page replacements and unmatched paths keep `_fx`. Public `env.SVELTE` responses carrying `_fx` switch
+//   `cache-control` to `private, no-store`, while responses without it keep their original header.
+// `shell`: when the gate skips reading the session, cookies held by the shell's own read are still forwarded (even for dashed URLs).
+// `none`: a gate without a configured browser cookie name forwards nothing.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,13 +16,12 @@ const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { target } = await import("../build/dev/javascript/yumemi/yumemi/server/target.mjs");
 
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
 const c = {
-  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), None: class {}, Some: class {}, toList: (items) => items,
+  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), toList: (items) => items,
   checked: (value) => value, scalar: {}, parse: (_scalar, value) => value, encode: (value) => value ?? null,
 };
 const targetWith = () => target({
@@ -38,7 +37,7 @@ const browserCookie = {
 const sessionRecord = { name: "session_read", method: "GET", path: "/api/session", who: "anyone" };
 let rows = [];
 const h = http({
-  c, registry: [], attached: [], Ok, Error: Er, hosts: {}, roles: { session_read: ["read_session"] }, ports: {},
+  c, registry: [], attached: [], hosts: {}, roles: { session_read: ["read_session"] }, ports: {},
   runtime: { run: async (_db, key, args) => { rows.push([key, args]); return []; }, resolveSession: async () => null },
   accepted: {}, args: {}, modules: {}, phaseGates: {}, browserCookie, hooks: {}, entryCredential: (entry) => entry.credential,
 });
@@ -47,7 +46,7 @@ const resolved = (consents, kind = "guest") => ({
   party: 7, subject_kind: kind, subject_id: "u1", handle: "hana", phase: "onboarded",
   consents: consents.map((name) => ({ kind: name, subject: null })), suspended: false,
 });
-// session の cookie の値 → 読みの主体
+// Session cookie value -> resolved principal.
 const sessions = { consent: resolved(["identity", "use"]), member: resolved(["identity"], "member"), plain: resolved(["use"]) };
 const others = ["session=renewed; Path=/; HttpOnly; Secure", "other=1; Path=/", "_fxx=1; Path=/"];
 let mode;
@@ -74,7 +73,7 @@ const APP = {
     const browser = cookies._fx ? await h.verifyBrowser(targetWith(), cookies._fx, at) : null;
     const s = { target: targetWith(), trace: [], setCookies: [], at, entry: { name: "www", credential: null }, resolved: sessions[cookies.session] ?? null, browser, args: {}, record: sessionRecord };
     const judged = await h.judge(s);
-    if (!(judged instanceof Ok)) return judged[0];
+    if (!Result$isOk(judged)) return Result$Error$0(judged);
     const response = await h.execute(s);
     const headers = new Headers(response.headers);
     for (const line of others) headers.append("set-cookie", line);
@@ -84,14 +83,19 @@ const APP = {
 const env = { APP, PUBLIC_IDP_ORIGIN: "https://id.example" };
 const pageHeaders = { accept: "text/html", "sec-fetch-dest": "document" };
 
+fs.copyFileSync(path.join(root, "build/dev/javascript/prelude.mjs"), path.join(root, "build/f2-gate/gleam.mjs"));
 for (const variant of ["plain", "failure", "unread", "none"]) {
-  fs.writeFileSync(path.join(root, "build/f2-gate", variant, "route.mjs"),
-    "export const routes = " + JSON.stringify(["/article/:slug", "/enter", "/for_stores", "/forbidden", "/home", "/members", "/open"].map((p) => ({ path: p }))) + ";\n");
+  fs.writeFileSync(
+    path.join(root, "build/f2-gate", variant, "route.mjs"),
+    'import { List$Empty, List$NonEmpty } from "../gleam.mjs";\nexport const routes = '
+      + JSON.stringify(["/article/:slug", "/enter", "/for_stores", "/forbidden", "/home", "/members", "/open"].map((p) => ({ path: p })))
+      + ".reduceRight((acc, item) => List$NonEmpty(item, acc), List$Empty());\n",
+  );
 }
 const load = (variant) => import(pathToFileURL(path.join(root, "build/f2-gate", variant, "gate.mjs")).href);
 
-// 偽の shell:`shellReads` なら門の後に自分で session を読み、行を門に預ける(生成の shell の session の Vars と同じ字)
-// `svelte` なら route に当たらない `/_app/` の path は `env.SVELTE` の形(200・`public, max-age=3600`)で返す
+// Fake shell: when `shellReads` is true, reads session after the gate and hands cookies to `holdBrowserCookies`.
+// When `svelte` is true, unmatched `/_app/` paths return a public asset response (`public, max-age=3600`).
 function page(gate, { shellReads = false, svelte = false } = {}) {
   return async (request, env, before) => {
     if (svelte && before.route === null && new URL(request.url).pathname.startsWith("/_app/")) return new Response("asset", { status: 200, headers: { "content-type": "text/javascript", "cache-control": "public, max-age=3600" } });
@@ -106,7 +110,7 @@ function page(gate, { shellReads = false, svelte = false } = {}) {
     return new Response("<html><head></head><body>page</body></html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
   };
 }
-// 偽の失敗の頁(shell の `gateFailurePage`):門の平文の失敗を html に替える(元の header は持たない)
+// Fake failure page (`gateFailurePage`): replaces plain gate error responses with HTML (without copying original headers).
 function failurePage(gate) {
   return async (request, _env, response) => {
     if (!gate.isPlain(response) || !gate.wantsPage(request)) return response;
@@ -120,7 +124,7 @@ async function get(server, pathname, cookies = {}, headers = pageHeaders) {
   return { status: response.status, location: response.headers.get("location"), lines: response.headers.getSetCookie(), cache: response.headers.get("cache-control"), text: await response.text(), failure: response.headers.get("x-yumemi-failure") };
 }
 const browserRows = () => rows.filter((row) => row[0] === "framework/browser").length;
-// `_fx` の行が 1 つだけで、他の名(session・other・_fxx)が無い
+// Exactly one `_fx` Set-Cookie line, with no other cookie names (session, other, _fxx).
 const onlyBrowser = (got) => got.lines.length === 1 && got.lines[0].startsWith("_fx=") && got.lines[0].includes("Domain=app.test");
 const valueOf = (got) => got.lines[0].slice(4, got.lines[0].indexOf(";"));
 
@@ -139,7 +143,7 @@ async function pageCase() {
     check(`with the cookie, ${pathname}: no Set-Cookie, no new row, cache-control untouched`, next.status === 200 && next.lines.length === 0 && browserRows() === 1 && next.cache === null, { next, rows });
   }
   check("one session read per page request (the gate's)", reads === 4, reads);
-  // cookie を持たないブラウザ(通らなかったとき)は毎回焼く ── 通った cookie を持てば止まることの対照
+  // Control: a browser that does not send the cookie back bakes a new row on every request.
   reset();
   await get(server, "/home", { session: "consent" });
   await get(server, "/home", { session: "consent" });
@@ -150,7 +154,7 @@ async function stops() {
   const gate = await load("plain");
   const server = gate.serve(page(gate));
   reset();
-  // 同意 `use` の無い member:`/members` は sign-in へ 302
+  // Member without `use` consent: `/members` redirects (302) to sign-in.
   let got = await get(server, "/members", { session: "member" });
   check("Consented fails → 302 to sign-in carries the browser cookie", got.status === 302 && got.location?.startsWith("https://id.example/auth/sign-in") && onlyBrowser(got), got);
   reset();
@@ -203,7 +207,7 @@ async function failureCase() {
   check("page 200 carries the browser cookie (failure serve)", got.status === 200 && onlyBrowser(got), got);
   const next = await get(server, "/home", { session: "consent", _fx: valueOf(got) });
   check("with the cookie: no Set-Cookie, no new row (failure serve)", next.lines.length === 0 && browserRows() === 1, { next, rows });
-  // `Every` が読む面の `env.SVELTE`(route に当たらない、頁を求める要求)── ゲート 2 の P1-1 の probe の形
+  // `env.SVELTE` response on a face with `Every` read (unmatched asset path requested with HTML Accept header).
   reset();
   got = await get(server, "/_app/x.js", { session: "consent" });
   check("env.SVELTE public response that gets the line: cache-control becomes private, no-store", got.status === 200 && got.text === "asset" && onlyBrowser(got) && got.cache === "private, no-store", got);

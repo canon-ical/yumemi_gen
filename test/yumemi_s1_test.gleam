@@ -1,5 +1,5 @@
-//// yumemi-s-1(0.11.5)── 門の戻り先(`RedirectBack`)と query を保つ `FixedKeep`、root.sql の欠けを生成で止める、
-//// 面の部分集合を実行時の門にする(registry の `entries`)。
+//// Gate redirect-back (`RedirectBack`) and query-preserving `FixedKeep`, build-time stop for missing `root.sql`,
+//// and restricting runtime entries to the declared face subset (`entries` in `registry.mjs`).
 
 import glance
 import gleam/list
@@ -81,7 +81,7 @@ fn read(text: String) -> #(gate.Gate, List(stop.Note)) {
   )
 }
 
-// ── 1・2 宣言の読み ─────────────────────────────────────────────────────────
+// ── Declaration parsing ────────────────────────────────────────────────────
 
 pub fn redirect_back_and_fixed_keep_are_read_test() {
   let #(read, notes) = read(back_gate)
@@ -104,8 +104,8 @@ pub fn redirect_back_and_fixed_keep_are_read_test() {
   |> should.equal([gate.FixedKeep("/me/chats"), gate.Fixed("/search")])
 }
 
-/// 外の origin・`//` の path・`\` や制御文字(browser が `/` に読む・捨てる)・`#` 付き・符号化の要る param・
-/// `?` 付きの FixedKeep は宣言で止める(exit 4)。
+/// Reject external origins, protocol-relative `//` paths, backslashes or control characters,
+/// `#` fragments, param names needing encoding, and `FixedKeep` locations containing `?` (exit 4).
 pub fn redirect_back_outside_face_is_conflict_test() {
   [
     #(
@@ -156,9 +156,9 @@ pub fn redirect_back_outside_face_is_conflict_test() {
   })
 }
 
-// ── 1・2 gate.mjs ─────────────────────────────────────────────────────────
+// ── gate.mjs code generation ───────────────────────────────────────────────
 
-/// 新しい語を使わない門の runtime は 0.11.4 と同じ字(足した関数も分岐も出ない)。
+/// A gate that uses neither `RedirectBack` nor `FixedKeep` emits the baseline runtime without extra helpers or branches.
 pub fn gate_without_new_words_keeps_runtime_test() {
   let plain =
     back_gate
@@ -181,7 +181,7 @@ pub fn gate_without_new_words_keeps_runtime_test() {
   string.contains(text, "redirectBack") |> should.be_false
   string.contains(text, "redirect-back") |> should.be_false
   string.contains(text, "fixed-keep") |> should.be_false
-  // 0.11.4 の runtime の字そのまま(redirectFor の分岐は fixed と safeParam の 2 つだけ)
+  // Baseline runtime shape: `redirectFor` branches only on `fixed` and `safeParam`.
   string.contains(
     text,
     "  const location = redirect.to.type === \"fixed\"\n    ? redirect.to.location\n    : safeParam(",
@@ -197,7 +197,7 @@ pub fn gate_without_new_words_keeps_runtime_test() {
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "gate_redirect_back")
 fn gate_redirect_back(text: String) -> String
 
-/// 面の中 / 外(`//` の path)/ 符号化 / 既に query を持つ location / client 遷移の fetch / FixedKeep / Fixed。
+/// Checks inside/outside face (`//` path), URL encoding, locations with existing queries, navigate fetches, `FixedKeep`, and `Fixed`.
 pub fn gate_redirect_back_runtime_test() {
   let #(read, _) = read(back_gate)
   let out = gate_redirect_back(gate_emit.text("// header", read, routes))
@@ -206,7 +206,7 @@ pub fn gate_redirect_back_runtime_test() {
   string.split(out, "\n") |> list.length |> should.equal(10)
 }
 
-// ── 3 root.sql の欠け ───────────────────────────────────────────────────────
+// ── Missing root.sql ───────────────────────────────────────────────────────
 
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "copy_app")
 fn copy_app(from: String) -> String
@@ -232,11 +232,11 @@ fn registry_of(dir: String) -> String {
   file.text
 }
 
-/// root を持つ Service の root.sql を 1 本抜くと、その Service の名で exit 3。
+/// Removing `root.sql` for a service with a root entity stops generation with exit 3, naming the service.
 pub fn missing_root_sql_stops_generation_test() {
   let dir = copy_app("gen/fixtures/article")
   remove(dir, "db/queries/article_read/root.sql")
-  // 0.12 段 B の数えの警告(exit 0)は外して見る
+  // Ignore informational count warnings when asserting the missing-file error.
   let notes = notes_of(dir) |> yumemi_gen_test.without_stage_b_counts
   remove_app(dir)
   notes
@@ -249,7 +249,7 @@ pub fn missing_root_sql_stops_generation_test() {
   stop.worst(notes) |> should.equal(3)
 }
 
-/// ★ の口で応える Service(hook `service_<name>`、DO の器の port)は root の 1 文を持たなくても止めない。
+/// Services backed by a hook (`service_<name>`) or Durable Object port do not require `root.sql`.
 pub fn port_service_without_root_sql_is_not_stopped_test() {
   let dir = copy_app("gen/fixtures/article")
   remove(dir, "db/queries/article_read/root.sql")
@@ -260,25 +260,25 @@ pub fn port_service_without_root_sql_is_not_stopped_test() {
     "  Hook(name: \"attached_blob_copy\", module: \"hooks\"),\n  Hook(name: \"service_article_read\", module: \"hooks\"),\n",
   )
   |> should.be_true
-  // 0.12 段 B の数えの警告(exit 0)は外して見る
+  // Ignore informational count warnings when asserting the missing-file error.
   let notes = notes_of(dir) |> yumemi_gen_test.without_stage_b_counts
   remove_app(dir)
   notes |> should.equal([])
 }
 
-// ── 4 面の部分集合 ─────────────────────────────────────────────────────────
+// ── Face subset enforcement ────────────────────────────────────────────────
 
 const row_read =
   "{ name: 'article_read', module: article_read, root: root_article_read, method: 'GET', path: '/api/admin/articles/:slug', fields: ['slug'], folded: null"
 
-/// 入口が面の数と同じ(public・admin)なら 0.11.4 と同じ行(`entries` を付けない)。
+/// When a service covers every matching entry (`public`, `admin`), no `entries` field is emitted.
 pub fn every_face_service_has_no_entries_test() {
   let text = registry_of("gen/fixtures/article")
   string.contains(text, "entries:") |> should.be_false
   string.contains(text, row_read <> " },") |> should.be_true
 }
 
-/// 当たりうる入口(同じ媒体、ReadOnly なら Read の Service)が面の外に残ると `entries`。面 1 つは今までどおり `entry`。
+/// Emits `entries` when other matching entries remain outside the declared faces; a single face keeps `entry`.
 pub fn subset_faces_get_entries_test() {
   let dir = copy_app("gen/fixtures/article")
   edit(
@@ -304,21 +304,21 @@ pub fn subset_faces_get_entries_test() {
   |> should.be_true
   let text = registry_of(dir)
   remove_app(dir)
-  // Read の Service([Public, Admin])は ReadOnly の ops から当たる → entries
+  // Read service `[Public, Admin]` is reachable from ReadOnly `ops`, so emit `entries`.
   string.contains(text, row_read <> ", entries: ['public', 'admin'] },")
   |> should.be_true
-  // Write の Service([Public, Admin])は ops から当たらず、api は媒体が違う → 付けない
+  // Write service `[Public, Admin]` is not reachable from `ops`, and `api` uses a different credential/medium, so omit `entries`.
   string.contains(
     text,
     "{ name: 'article_publish', module: article_publish, root: root_article_publish, method: 'POST', path: '/api/admin/articles/:slug/publish', fields: ['slug'], folded: null },",
   )
   |> should.be_true
-  // 面 1 つは entry のまま
+  // Single-face services keep `entry`.
   string.contains(text, "entry: 'admin' },") |> should.be_true
   string.contains(text, "entry: 'public' },") |> should.be_true
 }
 
-/// 同じ面を重ねた宣言(`[Admin, Admin]`)は面 1 つと同じ `entry`(重ねても面の外へ開かない)。
+/// Duplicate face names (`[Admin, Admin]`) collapse to a single `entry` without widening access.
 pub fn repeated_face_keeps_entry_test() {
   let dir = copy_app("gen/fixtures/article")
   edit(
@@ -340,7 +340,7 @@ pub fn repeated_face_keeps_entry_test() {
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "entries_check")
 fn entries_check() -> String
 
-/// 検査 7:`entries` の外の入口は 403、中は通す。`entries` も `entry` も無い行(4 面全部)は通す。
+/// Runtime check: entries outside `entries` return 403, listed entries pass, and rows with neither `entries` nor `entry` pass.
 pub fn runtime_rejects_entries_outside_test() {
   let out = entries_check()
   string.contains(out, "NG ") |> should.be_false

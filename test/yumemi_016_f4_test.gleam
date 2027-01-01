@@ -1,7 +1,7 @@
-//// yumemi-016-f4(0.16.0 の便 F4)── 生成器の依存の cache(F3 のゲート 2 の P1-1・P1-2)。面の lock が kit に追いついておらず
-//// gleam が版を解き直した build は cache に預けない(2 回目も通る)。辿った kit の `[dev-dependencies]` は key に入れない。
-//// r2:解き直しが落ちた build・落ちた build も預けない(F4 のゲート 2 の P1-1)。
-//// `yumemi_016_f4_check.mjs` が本物の gleam を local の依存だけで回し、1 行 1 件の ok / NG を数える。
+//// Generator dependency cache safety: builds where gleam had to re-resolve a stale lockfile are not cached
+//// (so repeat runs succeed), and `[dev-dependencies]` of transitive kits are excluded from the cache key.
+//// Failed builds and failed re-resolutions are also never cached.
+//// `yumemi_016_f4_check.mjs` runs real gleam with local dependencies only and reports one ok/NG per line.
 
 import gleam/list
 import gleam/string

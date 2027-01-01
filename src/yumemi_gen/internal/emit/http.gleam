@@ -1,23 +1,26 @@
-//// `src/gen/http_runtime.mjs`(WGy r3)── HTTP の入口の表。検査 1〜10 の機関は yumemi の
-//// `yumemi/server/http.mjs`(`http(spec)`)で、ここは宣言から導いた表だけを書く。
+//// Emits `src/gen/http_runtime.mjs` — the HTTP entry dispatch tables. Checks 1–10 are implemented
+//// in `yumemi/server/http.mjs` (`http(spec)`); this module outputs only the tables derived from declarations.
 ////
-//// - hosts:入口(`src/entry.gleam`)の名 -> env の `<NAME>_HOST`
-//// - args:Service の `Args` の欄の型から decode の語彙(値型・整数・日付・blob・cursor・色・列挙・Option・List)。
-////   型から導けない欄は ★ hook `arg_<service>_<key>` / `arg_<key>`(宣言した名がそのまま勝つ)
-//// - phaseGates:root を持たず、句が全部 `As<Entity>` で相を絞る Service(主体の相で門を閉じる)
-//// - accepted:Accepted の応答の欄(root の Entity の名)
-//// - ports:attached の口のうち、機関を framework が持つ役(`attached_roles` の `Declare` /
-////   `ReadSession` / `SwitchSubject`)でないものは ★ hook `attached_<name>`
-//// - roles / browserCookie:`attached_roles` と `browser` の宣言をそのまま(framework は app の口の名も
-////   cookie の名も申告の種類の名も知らない ── WGy r4、0.12)。種類を持つ役は `declare:<kind>` / `needs_declared:<kind>`
-//// - pageviews:面の門の数える口(0.12)。入口の名 -> `{only, fields, sink}`。`ToService` の sink は Service が
-////   印を root に運ぶか(`Carried(.., "browser", ..)`)を `browser` に持つ ── 運ばない Service では印の cookie を焼かない
-//// - emptyIsNone / idempotencyOff / origins:`intake` の宣言(0.16.0 B15)。宣言の無い app には書かない
-//// - failures:`failures` の宣言(0.16.0 B13)。符号 -> status、Service -> 符号 -> status、制約名 -> 符号。宣言の無い app には書かない
-//// - challenge:`challenge` の宣言(0.16.0 B8)。欄の名・秘密の名・業者を選ぶ env の名。宣言の無い app には書かない
-//// - quotas:`quotas` の宣言(0.16.0 B6)。名・対象の Service・party と browser の上限・時刻帯。宣言の無い app には書かない
-//// - hooks:業務の行(`args_before` / `api_encode` / `failure_status` / `failure` / `respond` / `route_skip` /
-////   `origin` / `early` / `judge` / `raw_body` / `attached_args` / `external_id` / `db_error` / `write_gate`)
+//// - `hosts`: entry name (`src/entry.gleam`) -> env var `<NAME>_HOST`
+//// - `args`: decode vocabulary derived from Service `Args` field types (value types, ints, dates,
+////   blobs, cursors, colors, enums, `Option`, `List`). Fields that cannot be derived use app hooks
+////   `arg_<service>_<key>` / `arg_<key>` (declared hooks take precedence).
+//// - `phaseGates`: Services without a root whose allow clauses are all `As<Entity>` restricting phases.
+//// - `accepted`: field name for `Accepted` responses (the root Entity name).
+//// - `ports`: attached ports not handled by framework roles (`Declare`, `ReadSession`,
+////   `SwitchSubject`), backed by app hooks `attached_<name>`.
+//// - `roles` / `browserCookie`: verbatim declarations of `attached_roles` and `browser` so the
+////   framework stays agnostic to app port, cookie, and declaration kind names. Kind-scoped roles
+////   encode as `declare:<kind>` / `needs_declared:<kind>`.
+//// - `pageviews`: frontend pageview intake config, entry name -> `{only, fields, sink}`. For
+////   `ToService` sinks, `browser` records whether the Service carries the browser marker to root
+////   (`Carried(.., "browser", ..)`); if not, no browser cookie is set.
+//// - `emptyIsNone` / `idempotencyOff` / `origins`: `intake` declarations (omitted when undeclared).
+//// - `failures`: `failures` declarations (code -> status, Service -> code -> status, constraint -> code; omitted when undeclared).
+//// - `challenge`: `challenge` declaration (field name, secret name, provider-selector env; omitted when undeclared).
+//// - `quotas`: `quotas` declarations (name, target Services, party/browser caps, timezone; omitted when undeclared).
+//// - `hooks`: app hook slots (`args_before`, `api_encode`, `failure_status`, `failure`, `respond`,
+////   `route_skip`, `origin`, `early`, `judge`, `raw_body`, `attached_args`, `external_id`, `db_error`, `write_gate`).
 
 import glance
 import gleam/bit_array
@@ -37,7 +40,7 @@ import yumemi_gen/internal/stop
 
 const framework = "../../yumemi/yumemi/server/"
 
-/// 機関を framework の JS が持ち、★ hook `attached_<name>` の要らない役(`attached_roles` の宣言)。
+/// Roles implemented by framework JS that do not require an app hook `attached_<name>`.
 const framework_roles = ["declare", "read_session", "switch_subject"]
 
 const business_hooks = [
@@ -101,7 +104,7 @@ pub fn text(
     |> list.map(fn(name) {
       "http: intake EmptyIsNone(service: \"" <> name <> "\"): no such Service"
     })
-  // 冪等の記録を外す Service(0.16.0 B15b、`intake` の `Idempotent(enabled: False)`)。`enabled: True` は既定と同じで表に出ない
+  // Services opting out of idempotency recording (`intake` `Idempotent(enabled: False)`). `enabled: True` matches the default and is omitted.
   let idempotent =
     list.filter_map(app.server.intake, fn(row) {
       case row {
@@ -143,7 +146,7 @@ pub fn text(
           }
       }
     })
-  // 入口ごとの origin(0.16.0 B15b、`intake` の `Origins`)。入口の名 -> env の名
+  // Per-entry allowed origins (`intake` `Origins`): entry name -> env var name
   let origins =
     list.filter_map(app.server.intake, fn(row) {
       case row {
@@ -174,7 +177,7 @@ pub fn text(
           }
       }
     })
-  // 失敗の符号と status・制約名と符号(0.16.0 B13、`failures`)の止め(第 65 条)と、数える口の Service の route(第 66 条)
+  // Diagnostics for `failures` declarations (Article 65) and routed pageview Services (Article 66)
   let failure_notes = failure_notes(app)
   let counted_route_notes = counted_route_notes(app)
   let attached_names =
@@ -241,7 +244,6 @@ pub fn text(
     |> string.concat
   let imports =
     string.concat([
-      "import { Ok, Error } from '../gleam.mjs';\n",
       "import { registry, live } from './registry.mjs';\n",
       "import { attached } from './attached.mjs';\n",
       "import * as c from './codec.mjs';\n",
@@ -311,7 +313,7 @@ pub fn text(
     |> list.filter(fn(name) { !list.contains(framework_attached, name) })
     |> list.filter(fn(name) { list.contains(hook_names, "attached_" <> name) })
     |> list.map(fn(name) { name <> ":h_" <> camel("attached_" <> name) })
-  // DO の器に在る Entity の Service のように、invoke でなく ★ の口で応える Service(`service_<name>`)
+  // Services handled via app-provided ports (`service_<name>`) instead of `invoke`, e.g. Durable Object-backed Entities
   let ports =
     list.append(
       ports,
@@ -373,7 +375,7 @@ pub fn text(
           <> quoted(d.claim)
           <> ",maxAgeDays:"
           <> int.to_string(d.max_age_days)
-          // `ConsentDeclaration` の同意の名(0.16.0 B9)。`Declaration` には書かない
+          // Consent name for `ConsentDeclaration` (omitted for plain `Declaration`)
           <> case d.consent {
             Some(consent) -> ",consent:" <> quoted(consent)
             None -> ""
@@ -474,18 +476,18 @@ pub fn text(
         False -> "'[0-9a-f]{64}'"
       },
       ";\n",
-      "export const {sessionCookie,cookies,signBrowser,verifyBrowser,host,route,origin,browser,admit,resolve,subject,decode,judge,execute,apiEncode,logicFailureStatus}=http({Ok,Error,registry,live,attached,c,runtime,hosts,args,modules,phaseGates,accepted,ports,hooks,subjects,roles,browserCookie,pageviews,subjectFree,apiKeyPattern:keyPattern",
-      // MCP の口(0.15.0)── tool の定義。MCP の入口が無い app の生成物は変えない
+      "export const {sessionCookie,cookies,signBrowser,verifyBrowser,host,route,origin,browser,admit,resolve,subject,decode,judge,execute,apiEncode,logicFailureStatus}=http({registry,live,attached,c,runtime,hosts,args,modules,phaseGates,accepted,ports,hooks,subjects,roles,browserCookie,pageviews,subjectFree,apiKeyPattern:keyPattern",
+      // MCP tool definitions (omitted for apps without an MCP entry)
       case mcp_enabled {
         True -> ",mcpTools"
         False -> ""
       },
-      // 空の字を None と読む Service(0.16.0 B15a)。`intake` の宣言が無い app の生成物は変えない
+      // Services treating empty strings as `None` (omitted when `intake` is undeclared)
       case empty_none {
         [] -> ""
         _ -> ",emptyIsNone"
       },
-      // 冪等の記録を外す Service と入口ごとの origin(0.16.0 B15b)。宣言が無い app の生成物は変えない
+      // Services disabling idempotency and per-entry origins (omitted when undeclared)
       case idempotency_off {
         [] -> ""
         _ -> ",idempotencyOff"
@@ -494,27 +496,27 @@ pub fn text(
         [] -> ""
         _ -> ",origins"
       },
-      // 失敗の符号と status・制約名と符号(0.16.0 B13)。宣言が無い app の生成物は変えない
+      // Failure code -> status and constraint -> code mappings (omitted when undeclared)
       case app.server.failures {
         [] -> ""
         _ -> ",failures"
       },
-      // 人の確かめの業者(0.16.0 B8)。宣言が無い app の生成物は変えない
+      // Human-verification challenge config (omitted when undeclared)
       case app.server.challenge {
         None -> ""
         Some(_) -> ",challenge"
       },
-      // 回数の天井(0.16.0 B6)。宣言が無い app の生成物は変えない
+      // Quota definitions (omitted when undeclared)
       case app.server.quotas {
         [] -> ""
         _ -> ",quotas"
       },
-      // 媒体の置き場と認可(0.16.0 B11a)。宣言が無い app の生成物は変えない
+      // Blob storage and authorization config (omitted when undeclared)
       case blobs.declared(app) {
         True -> ",blobs"
         False -> ""
       },
-      // 認証宣言(spec-02)。auth == None の app の生成物は 1 バイトも変えない
+      // Auth config (omitted byte-for-byte when `auth == None`)
       case app.server.auth {
         None -> ""
         Some(auth) ->
@@ -536,8 +538,8 @@ pub fn text(
   #(header <> imports <> body, notes)
 }
 
-/// `quotas` の表(0.16.0 B6)。並びは宣言の順(`http.mjs` の `quota` が順に数え、超えた天井で止める)。名・Service・上限・
-/// 時刻帯の形は第 71 条が見てある
+/// Renders the `quotas` table in declaration order (`http.mjs`'s `quota` checks entries in order
+/// and stops on the first exceeded cap). Validated by Article 71.
 fn quotas_js(rows: List(model.Quota)) -> String {
   "["
   <> string.join(
@@ -559,8 +561,9 @@ fn quotas_js(rows: List(model.Quota)) -> String {
   <> "]"
 }
 
-/// `failures` の表(0.16.0 B13)。`status` は符号 -> status、`services` は Service -> 符号 -> status(`ServiceStatus`、
-/// `status` より先に効く)、`constraints` は DB の制約名 -> 符号。並びは宣言の順。名と符号の形は第 65 条が見てある
+/// Renders the `failures` table in declaration order: `status` (code -> status), `services`
+/// (Service -> code -> status, overriding `status`), and `constraints` (DB constraint name -> code).
+/// Validated by Article 65.
 fn failures_js(rows: List(model.Failure)) -> String {
   let status =
     list.filter_map(rows, fn(row) {
@@ -613,9 +616,9 @@ fn failures_js(rows: List(model.Failure)) -> String {
   <> "}}"
 }
 
-/// 第 65 条 失敗の符号と status の宣言(exit 4):status が 400〜599 の外、`ServiceStatus` の Service が無い、同じ符号の
-/// `Status` が 2 つ・同じ (Service, 符号) の `ServiceStatus` が 2 つ・同じ名の `Constraint` が 2 つ、符号が業務の失敗の綴り
-/// (`[a-z][a-z0-9_]*`、runtime が業務の失敗と読む形)でない、制約名が SQL の素の識別子でない・63 byte を超える。
+/// Article 65 — Failure code and status declarations (exit 4): status outside 400..599, missing
+/// Service on `ServiceStatus`, duplicate `Status`/`ServiceStatus`/`Constraint`, invalid failure code
+/// (`[a-z][a-z0-9_]*`), or constraint name that is not a bare SQL identifier or exceeds 63 bytes.
 fn failure_notes(app: App) -> List(String) {
   let rows = app.server.failures
   let services = list.map(app.services, fn(service) { service.module })
@@ -705,7 +708,7 @@ fn failure_notes(app: App) -> List(String) {
                 declared
                 <> "the constraint name is not a plain SQL identifier (article 65)",
               ]
-              // PostgreSQL は識別子を 63 byte で切る。`error.constraint` が切った名で来て宣言の名と一致しない
+              // PostgreSQL truncates identifiers at 63 bytes, so `error.constraint` would not match the declaration
               True, True -> [
                 declared
                 <> "the constraint name is longer than 63 bytes (article 65) — shorten it; PostgreSQL truncates identifiers at 63 bytes",
@@ -738,7 +741,7 @@ fn failure_notes(app: App) -> List(String) {
   ])
 }
 
-/// 頭が `heads` の 1 字、残りが小文字・数字・`_` の名。
+/// Returns whether `name` starts with a character in `heads` followed by lowercase letters, digits, or `_`.
 fn word(name: String, heads: String) -> Bool {
   case string.to_graphemes(name) {
     [] -> False
@@ -750,10 +753,10 @@ fn word(name: String, heads: String) -> Bool {
   }
 }
 
-/// 第 66 条 数える口の Service は route を持たない(exit 4):門の `pageview` が `ToService` で指す Service を、`routes` の
-/// `Route` / `RouteVia` か `aliases` の別名が名指している。数える口の Service は受け口(`<prefix>/_yumemi/pageviews`)だけが
-/// 呼び、runtime は route の表から引かない(受け口の bot・先読み・origin の検査を迂回させない)。`Internal` は口を作らない
-/// 宣言なので止めない。
+/// Article 66 — Pageview sink Services must not have routes (exit 4): a Service targeted by
+/// `ToService` must not be referenced by `Route`, `RouteVia`, or `aliases`. Pageview Services are
+/// invoked solely via `<prefix>/_yumemi/pageviews` so bot/prefetch/origin checks cannot be bypassed.
+/// `Internal` entries produce no route and are allowed.
 fn counted_route_notes(app: App) -> List(String) {
   app.server.counted
   |> list.filter_map(fn(counted) {
@@ -807,9 +810,9 @@ fn module_alias(path: String) -> String {
   "m_" <> string.replace(path, "/", "_")
 }
 
-/// root を持たず、句が全部 `As<Entity>` で `Only([..])` の Service ── 主体の相で門を閉じる。
-/// `Only` の相は allow の Entity の相なので、`As<X>` の X が allow の Entity そのものの句に限る
-/// (WGy r4)。X が別の Entity の句を持つ Service は門を出さず、相は読みの SQL が allow の行で照らす。
+/// Services without a root whose allow clauses are all `As<Entity>` with `Only([..])` close the
+/// gate on the actor's phase. Emitted only when every `As<X>` matches the allow Entity itself;
+/// otherwise phase filtering is left to the read SQL's allow join.
 fn phase_gate(app: App, service: Service) -> Result(String, Nil) {
   case root.root_for(app, service) {
     Some(_) -> Error(Nil)
@@ -855,7 +858,7 @@ fn phase_gate(app: App, service: Service) -> Result(String, Nil) {
   }
 }
 
-/// Args の欄の型 -> decode の語彙(JS の値の綴り)と、import が要る列挙の module。
+/// Maps an `Args` field type to its JS decode vocabulary string and any enum modules to import.
 fn arg_type(
   app: App,
   units: List(Unit),
@@ -872,7 +875,7 @@ fn arg_type(
   }
 }
 
-/// `home` は module を書かない型(`module: None`)の置き場の path、`trail` は今辿っている record の `<path>.<名>`(再帰を止める)。
+/// `home` is the module path for unqualified types (`module: None`); `trail` records `<path>.<name>` to break recursion.
 fn shape_type(
   app: App,
   units: List(Unit),
@@ -963,8 +966,8 @@ fn value_type(
   }
 }
 
-/// custom type -> payload の無い構成子だけの sum は `enum`、構成子が 1 つで欄が全部名付きの record は
-/// `['record', module, 構成子の名, [[欄, 型の語彙]…]]`(0.16.0 B15a)。それ以外の sum は導けない。
+/// Converts a custom type: payloadless sum types become `enum`, single-constructor all-labeled records
+/// become `['record', module, ctor_name, [[field, type_vocab]...]]`. Other sums cannot be derived.
 fn custom_type(
   app: App,
   units: List(Unit),
@@ -972,7 +975,7 @@ fn custom_type(
   path: String,
   name: String,
 ) -> Result(#(String, List(String)), String) {
-  // record の判定は live の送り(`emit/front.gleam` の `arg_wire`)と同じ `reader.record_of`(0.16.0 B15b)
+  // Reuse `reader.record_of` so record detection matches live payload encoding in `emit/front.gleam`
   let record = case reader.record_of(units, path, name) {
     Some(#(unit, glance.CustomType(parameters: [], ..), variant)) ->
       Ok(#(unit, variant))
@@ -1021,7 +1024,7 @@ fn custom_type(
   }
 }
 
-/// payload の無い構成子だけの sum -> `['enum', module, [snake の名…]]`。
+/// Converts a payloadless sum type to `['enum', module, [snake_name...]]`.
 fn enum_type(
   units: List(Unit),
   path: String,
@@ -1062,7 +1065,7 @@ fn enum_type(
   }
 }
 
-/// 数える口の 1 面(`<入口の名>:{only,fields,sink}`、0.12)。
+/// Renders one frontend's pageview config (`<entry>:{only,fields,sink}`).
 fn pageview_js(app: App, counted: model.Counted) -> String {
   let only =
     list.map(counted.only, fn(when) {
@@ -1124,7 +1127,7 @@ fn pageview_js(app: App, counted: model.Counted) -> String {
   <> "}"
 }
 
-/// Service が印(`Carried(.., "browser", ..)`)を root に運ぶか。
+/// Returns whether the Service carries the browser marker (`Carried(.., "browser", ..)`) to root.
 pub fn carries_browser(app: App, service: String) -> Bool {
   list.any(app.server.roots, fn(shape) {
     case shape {
@@ -1134,10 +1137,11 @@ pub fn carries_browser(app: App, service: String) -> Bool {
   })
 }
 
-/// 数える口の event の欄 `field` の値から、Args の欄 `arg` の型を decode できるか(51 v6 第 36 条)。
-/// event の欄の値は文字列で、`kind` は `initial` / `reload` / `spa` の 3 値。文字列から読む語彙(文字列・値型・hook)は
-/// どの欄でも通し、`client_at` は日時も、`kind` は 3 値を全部持つ列挙も通す。`Option` は中身を見る。
-/// 型から decode を導けない欄は Error(`decode を導けない` の検査が止める)。
+/// Checks whether an `Args` field type can be decoded from pageview event field `field`.
+/// Event values are strings (`kind` is `initial`, `reload`, or `spa`). String-decoded types
+/// (string, value types, hooks) accept any field; `client_at` also accepts datetimes; `kind`
+/// accepts enums covering all three values. `Option` unwraps to its inner type. Returns `Error`
+/// when decoding cannot be derived.
 pub fn decodes_from_event(
   app: App,
   units: List(Unit),

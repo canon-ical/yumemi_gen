@@ -1,7 +1,7 @@
-//// 0.16.0 B1b ── 行の写しを生成器が書く読み(`server.reads` の `Read`、returns がアプリの record と値型)、第 68 条の
-//// B1b の行、組の B1c の待ちの行、読みどうしの import の束ね(B1a のゲート 2 の P1-2)、SELECT の列の名の読み(同 P1-3)。
-//// 生成・build・偽の要求は `yumemi_016_b1b_check.mjs`(1 行 1 件の ok / NG)。止めは `gen/fixtures/typed_record` を
-//// `build/b1b/<case>/` に写して宣言・SQL を 1 か所ずつ替え、生成器の notes を見る。基点との全 fixture の 1 字比べは便の results。
+//// 0.16.0 generated row decoders for typed reads returning app records or value types, rule 68 diagnostics,
+//// import merging across reads, and SELECT column-name parsing.
+//// Generation, build, and fake requests run in `yumemi_016_b1b_check.mjs` (one ok / NG per line).
+//// Validation tests copy `gen/fixtures/typed_record` to `build/b1b/<case>/`. Baseline fixture diff is verified separately.
 
 import gleam/list
 import gleam/string
@@ -51,12 +51,12 @@ pub fn none_single_and_columns_test() {
   )
 }
 
-/// Option でない欄・素の値型の列・並びの要素の NULL は、欄か列の位置を名指して 503(B1c、B1b のゲート 2 の P1-1)
+/// NULL in a non-Option field, bare value column, or list element returns 503 naming the field or column position.
 pub fn nulls_fail_naming_the_field_test() {
   all_ok(lines_with("null: "), 6)
 }
 
-/// B1a のゲート 2 の P1-2:全部の読みを `ManualRead` に戻しても、同じ module の import を 1 行へ束ねて build が通る
+/// Reverting all reads to `ManualRead` still merges same-module imports into one line so the build succeeds.
 pub fn every_read_back_to_manual_read_builds_test() {
   all_ok(lines_with("back: "), 2)
 }
@@ -65,7 +65,7 @@ pub fn undeclared_apps_unchanged_test() {
   all_ok(lines_with("unchanged: "), 3)
 }
 
-// ── 第 68 条・B1c ─────────────────────────────────────────────────────────────
+// ── Rule 68 and tuple support ────────────────────────────────────────────────
 
 const base = "build/b1b"
 
@@ -83,7 +83,7 @@ fn put(path: String, text: String) -> Nil {
   Nil
 }
 
-/// `gen/fixtures/typed_record` の写しに `files`(道, 中身)を置いて生成し、notes を返す
+/// Copy `gen/fixtures/typed_record`, write `files` (path, content), generate, and return notes.
 fn generate(name: String, files: List(#(String, String))) -> List(Note) {
   let dir = base <> "/" <> name
   let _ = simplifile.delete(dir)
@@ -172,7 +172,7 @@ pub type Pair =
   #(Int, Int)
 "
 
-/// record の欄が入れ子の record・sum・組・2 段の包みなら、欄ごとに名指して exit 4、`ManualRead` に戻す 1 行を添える
+/// Record fields that are nested records, sums, tuples, or double-wrapped fail with exit 4 naming each field and suggesting `ManualRead`.
 pub fn unwritable_fields_test() {
   let notes =
     generate("fields", [
@@ -200,7 +200,7 @@ pub fn unwritable_fields_test() {
   stop.worst(notes) |> should.equal(4)
 }
 
-/// returns が sum・中に包みを持つ・module が imports に無い型なら、理由を添えて exit 4
+/// Return types that are sums, contain wrapped fields, or come from unimported modules fail with exit 4 explaining why.
 pub fn unwritable_returns_test() {
   let notes =
     generate("returns", [
@@ -231,7 +231,7 @@ pub fn unwritable_returns_test() {
   ])
 }
 
-/// 組は字の `#(…)` でも別名(`pub type Pair = #(Int, Int)`)でも便 B1c で入った ── 待ちの行は出ない
+/// Both literal tuples `#(...)` and aliases (`pub type Pair = #(Int, Int)`) are supported with no pending diagnostic.
 pub fn tuples_generate_test() {
   let notes =
     generate("tuples", [
@@ -248,7 +248,7 @@ pub fn tuples_generate_test() {
   stop.worst(notes) |> should.equal(0)
 }
 
-/// 値型の読みは 1 列で写す。SELECT の列が 2 つ以上なら exit 4(名の無い式の 1 列は通る)
+/// Value-type reads decode from a single column; two or more SELECT columns fail with exit 4 (unnamed single expressions pass).
 pub fn value_read_takes_one_column_test() {
   let notes =
     generate("width", [
@@ -263,7 +263,7 @@ pub fn value_read_takes_one_column_test() {
   ])
 }
 
-/// SELECT の列と record の欄の名の食い違い。欠けた欄と余った列を別の行で名指す
+/// Mismatch between SELECT columns and record field names reports missing fields and extra columns on separate lines.
 pub fn record_columns_differ_test() {
   let notes =
     generate("columns", [
@@ -291,14 +291,14 @@ pub fn record_columns_differ_test() {
   ])
 }
 
-// ── SELECT の列の名(B1a のゲート 2 の P1-3)────────────────────────────────────────
+// ── SELECT column-name parsing ───────────────────────────────────────────────
 
 fn names(sql: String) -> List(typed_read.Column) {
   let assert Ok(columns) = typed_read.select_columns(sql)
   columns
 }
 
-/// 深さ 0 の `IS [NOT] DISTINCT FROM` の FROM で列の並びを切らない
+/// Do not split column lists at the `FROM` inside depth-0 `IS [NOT] DISTINCT FROM`.
 pub fn is_distinct_from_test() {
   names(
     "SELECT a IS DISTINCT FROM b AS same, c IS NOT DISTINCT FROM d AS other FROM t",
@@ -306,7 +306,7 @@ pub fn is_distinct_from_test() {
   |> should.equal([Named("same"), Named("other")])
 }
 
-/// 空白を含む `::型`(`double precision`・`timestamp [(n)] with[out] time zone`・`character varying(n)`)
+/// Type casts containing spaces (`double precision`, `timestamp [(n)] with[out] time zone`, `character varying(n)`).
 pub fn spaced_casts_test() {
   names(
     "SELECT n.x::double precision, n.y::timestamp with time zone, n.z::timestamp(3) without time zone, n.w::character varying(20) FROM t",
@@ -314,7 +314,7 @@ pub fn spaced_casts_test() {
   |> should.equal([Named("x"), Named("y"), Named("z"), Named("w")])
 }
 
-/// `CAST(… AS …)` は中の列の名(外に AS の無い別名があればその名)
+/// `CAST(... AS ...)` uses the inner column name (unless an outer un-`AS` alias is present).
 pub fn cast_test() {
   names(
     "SELECT CAST(n.x AS text), CAST(n.y AS double precision), CAST(n.z AS int) label FROM t",
@@ -322,7 +322,7 @@ pub fn cast_test() {
   |> should.equal([Named("x"), Named("y"), Named("label")])
 }
 
-/// 式に AS の無い別名(式の終わりの後の名)。演算子の後の名・名にならない語は別名でない
+/// Implicit aliases on expressions (trailing identifier after expression); names after operators or keywords are not aliases.
 pub fn bare_alias_test() {
   names(
     "SELECT upper(n.x) label, count(*) total, CASE WHEN a THEN 1 ELSE 2 END kind, a + b, NOT flag, x IS NULL FROM t",
@@ -337,7 +337,7 @@ pub fn bare_alias_test() {
   ])
 }
 
-/// 空白・`,`・`'`・`--`・`""` を含む引用の名で列を割らない
+/// Do not split on spaces, `,`, `'`, `--`, or `""` inside quoted column names.
 pub fn quoted_names_test() {
   names(
     "SELECT n.a AS \"a b\", n.b AS \"x,y\", n.c AS \"it's\", n.d AS \"p--q\", n.\"we\"\"ird\" FROM t",
@@ -351,7 +351,7 @@ pub fn quoted_names_test() {
   ])
 }
 
-/// 基点(B1a)で通っていた形:`SELECT DISTINCT *` は `*`(FROM で切る)、字に AS を付けた列はその名(柏木のゲート 2 の P2)
+/// Preserves existing cases: `SELECT DISTINCT *` yields `*` (split at FROM), and literals with `AS` keep the alias.
 pub fn distinct_star_and_literal_alias_test() {
   names("SELECT DISTINCT * FROM t WHERE a IS DISTINCT FROM b")
   |> should.equal([Star])
@@ -359,8 +359,8 @@ pub fn distinct_star_and_literal_alias_test() {
   |> should.equal([Named("kind"), Named("raw"), Named("id")])
 }
 
-/// import の束ねは module と入る名の組ごと ── 同じ名の 2 行(build が落ちる)は 1 行へ、別名の違う行(警告で通る)は
-/// 束ねずに残す(柏木のゲート 2 の P2)
+/// Import merging groups by `(module, imported name)`: duplicate names (which fail the build) merge into one line,
+/// while distinct aliases (which only warn) are left separate.
 pub fn merge_imports_keeps_other_aliases_test() {
   typed_read.merge_imports([
     "entity/note", "entity/note.{type Note}", "entity/note as n",

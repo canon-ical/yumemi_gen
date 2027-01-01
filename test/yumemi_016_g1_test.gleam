@@ -1,7 +1,7 @@
-//// 0.16.0 G1 ── gear の印と第 53〜57 条、gear の JS の走査。`build/g1/<case>/` に app(gleam.toml・手書きの
-//// manifest.toml)と gear(`gears/<name>/`)を置き、`gear.check` を当てる(Hex を叩かない)。条ごとに止まる形と通る形を
-//// 1 本ずつ以上。走査の限り(別名に入れて呼ぶ形は抜ける)を 1 本で固定する。gear を使わない app と宣言しない app の
-//// fixture に gear の行が出ないことは `fixtures_have_no_gear_notes_test`、生成物の 1 字比べは便の results。
+//// Gear marker detection, articles 53..57, and gear JS scanning. Places an app (`gleam.toml`, hand-written
+//// `manifest.toml`) and gear (`gears/<name>/`) under `build/g1/<case>/` and runs `gear.check` offline.
+//// Covers both rejecting and passing cases for each rule, locks down known static-scan limitations (aliased calls),
+//// and checks that apps without gears emit no gear notes (`fixtures_have_no_gear_notes_test`).
 
 import gleam/list
 import gleam/string
@@ -44,7 +44,7 @@ fn gear_toml(name: String, yumemi: String) -> String {
   <> yumemi
 }
 
-/// `build/g1/<case>/app` の app。`rows` は lock の行、`files` は case の dir からの file。返りは app の dir。
+/// Creates an app at `build/g1/<case>/app` with lockfile `rows` and `files` relative to the case dir; returns app dir.
 fn app_at(
   case_: String,
   rows: List(String),
@@ -72,7 +72,7 @@ fn app_at(
   dir <> "/app"
 }
 
-/// gear 1 つ(`g`)の app。`yumemi` は gear の `[yumemi]` に足す行、`files` は gear の dir からの file。
+/// Creates an app with one gear `g`, appending `yumemi` lines to the gear's `[yumemi]` table and writing `files` inside the gear.
 fn one_gear(
   case_: String,
   yumemi: String,
@@ -109,7 +109,7 @@ fn clean(notes: List(Note)) -> Nil {
   should.equal(texts(notes), [])
 }
 
-// ── gear の印 ───────────────────────────────────────────────────────────────
+// -- Gear marker ----------------------------------------------------------------
 
 pub fn gear_mark_reads_gear_true_from_the_lock_test() {
   let dir =
@@ -126,7 +126,7 @@ pub fn gear_mark_reads_gear_true_from_the_lock_test() {
   |> should.equal(["g"])
 }
 
-// ── 第 53 条 ───────────────────────────────────────────────────────────────
+// -- Article 53 ----------------------------------------------------------------
 
 pub fn article_53_stops_a_gear_from_hex_test() {
   let dir =
@@ -154,7 +154,7 @@ pub fn article_53_stops_an_unreadable_lock_row_test() {
 }
 
 pub fn article_53_stops_a_local_package_without_gleam_toml_test() {
-  // local の package の gleam.toml が無いと gear か見分けられない(Hex の package とは違い、名で分けない)
+  // Without `gleam.toml`, a local package cannot be distinguished from a gear (unlike Hex packages, not filtered by name).
   let dir = app_at("a53_missing", [local_row("ghost")], [])
   expect(gear.check(dir, ["workers"]), [
     "manifest.toml: ghost: cannot read it", "(article 53)",
@@ -162,7 +162,7 @@ pub fn article_53_stops_a_local_package_without_gleam_toml_test() {
   ])
 }
 
-/// G2 で第 55 条へ移した(G1 のゲート 2 の P2-5 ── gear だと分かった後の書き方の誤り)。
+/// Moved to article 55 (formatting/configuration error after identifying a package as a gear).
 pub fn article_55_stops_an_unreadable_target_table_test() {
   let dir =
     one_gear(
@@ -179,14 +179,14 @@ pub fn article_55_stops_an_unreadable_target_table_test() {
 }
 
 pub fn article_53_passes_a_gear_by_path_and_hex_without_toml_test() {
-  // Hex の package は gleam deps download の前で gleam.toml が無くても止めない(k1a の 1 回目の 22 failures の形)
+  // Hex packages without `gleam.toml` before `gleam deps download` are not rejected.
   let dir = one_gear("a53_pass", "", [])
   let assert Ok(_) =
     simplifile.delete(base <> "/a53_pass/app/build/packages/gleam_stdlib")
   clean(gear.check(dir, ["workers", "lambda"]))
 }
 
-// ── 第 54 条 ───────────────────────────────────────────────────────────────
+// -- Article 54 ----------------------------------------------------------------
 
 pub fn article_54_stops_service_collection_allow_in_a_gear_test() {
   let dir =
@@ -216,7 +216,7 @@ pub fn article_54_passes_private_consts_and_functions_test() {
   clean(gear.check(dir, ["workers"]))
 }
 
-// ── 第 55 条 ───────────────────────────────────────────────────────────────
+// -- Article 55 ----------------------------------------------------------------
 
 pub fn article_55_stops_a_workers_gear_in_a_lambda_app_test() {
   let dir = one_gear("a55_cover", "targets = [\"workers\"]\n", [])
@@ -228,7 +228,7 @@ pub fn article_55_stops_a_workers_gear_in_a_lambda_app_test() {
 }
 
 pub fn article_55_passes_a_workers_gear_in_a_workers_app_test() {
-  // Workers だけの gear は全 file で Workers の部品を使える
+  // Workers-only gears may use Workers APIs in any file.
   let dir =
     one_gear("a55_cover_pass", "targets = [\"workers\"]\n", [
       #(
@@ -302,7 +302,7 @@ pub fn article_55_stops_a_missing_target_module_and_bad_names_test() {
   ])
 }
 
-// ── 第 56 条 ───────────────────────────────────────────────────────────────
+// -- Article 56 ----------------------------------------------------------------
 
 pub fn article_56_stops_imports_outside_the_contract_test() {
   let dir =
@@ -336,7 +336,7 @@ pub fn article_56_stops_imports_outside_the_contract_test() {
   expect(notes, [
     "g/src/g/io.mjs:5:", "points at the build of yumemi", "(article 56)",
   ])
-  // Gleam の @external も import として見る(targets を書かない gear の cloudflare:* は第 55 条)
+  // Gleam `@external` declarations are scanned as imports (`cloudflare:*` in gears without `targets` triggers article 55).
   expect(notes, [
     "g/src/g/door.gleam:1: import \"cloudflare:workers\" is a Workers part",
     "(article 55)",
@@ -373,7 +373,7 @@ pub fn article_56_passes_the_contract_imports_test() {
   clean(gear.check(dir, ["workers", "lambda"]))
 }
 
-// ── 第 57 条 ───────────────────────────────────────────────────────────────
+// -- Article 57 ----------------------------------------------------------------
 
 pub fn article_57_stops_literal_names_test() {
   let dir =
@@ -406,15 +406,15 @@ pub fn article_57_passes_names_from_the_app_test() {
   clean(gear.check(dir, ["workers"]))
 }
 
-// ── 走査の限り ─────────────────────────────────────────────────────────────
+// -- Static scan limitations ----------------------------------------------------
 
-/// 字を読む検査なので、別名に入れて呼ぶ形・分割代入・字で引く欄は抜ける(design.v0「字を読む検査で、迂回を止めるもの
-/// ではない」)。抜けた分は Lambda の殻の test で落ちる。この test は「抜ける」ことを固定する ── 拾うようになったら直す。
+/// Because the scan is syntactic, aliased calls, destructuring, and bracket lookups can slip past
+/// (the Lambda shell test catches those at runtime). This test pins the current boundary; update if detection expands.
 pub fn scan_misses_aliases_by_design_test() {
   let text =
     "export async function f(env, x) {\n  const b = env.X;\n  await b.get(\"k\");\n  const { Y } = env;\n  await Y.put(\"k\", 1);\n  const s = x[\"secret\"];\n  return s(\"API_KEY\");\n}\n"
-  // G3(G2 のゲート 2 の P1-1 の裁定 (a)):素の `env.X` と env の分割代入は env の読みとして拾う。別名に入れた後の
-  // `b.get(`・`Y.put(` と `x["secret"]` は抜けたまま
+  // Direct `env.X` reads and `env` destructuring are detected;
+  // aliased `b.get(`, `Y.put(`, and `x["secret"]` are not.
   gear.scan(text)
   |> should.equal([
     gear.Finding(line: 2, kind: "env", text: "env.X"),
@@ -436,7 +436,7 @@ pub fn scan_reads_code_not_comments_or_strings_test() {
   ])
 }
 
-// ── gear を使わない app・宣言しない app ────────────────────────────────────
+// -- Apps without gears or declarations ----------------------------------------
 
 pub fn fixtures_have_no_gear_notes_test() {
   let assert Ok(entries) = simplifile.read_directory("gen/fixtures")
@@ -467,7 +467,7 @@ pub fn fixtures_have_no_gear_notes_test() {
   })
 }
 
-/// 生成器の通し:gear を持つ app で、gear の止めが生成器の notes に出る(`gen.gleam` の繋ぎ)。
+/// Integration test: gear errors surface in generator notes when running `gen.gleam`.
 pub fn generate_reports_gear_notes_test() {
   let dir = base <> "/generate"
   let _ = simplifile.delete(dir)

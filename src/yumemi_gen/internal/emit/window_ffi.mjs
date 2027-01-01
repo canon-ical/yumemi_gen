@@ -1,4 +1,4 @@
-// yumemi-016-b14 ── `Windowed` の窓の時刻帯の名(第 82 条)。生成器の Node の Intl が読む名を返す。読めない名・時差の字(`+09:00`)は ''。
+// Validates IANA time zone names for `Windowed` (article 82). Returns the canonical name via Node's Intl, or '' for invalid names or fixed offsets (e.g. `+09:00`).
 const named = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/;
 
 export function zone_read(name) {

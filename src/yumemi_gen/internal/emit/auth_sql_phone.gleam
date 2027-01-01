@@ -1,12 +1,12 @@
-//// IdP 電話確認・check_* 番号再確認 SQL 辞書(spec-04)。
-//// advisory transaction lock は Hyperdrive transaction pooling 非対応のため一切使用しない。
-//// ロック取得順は常に `auth.party FOR UPDATE` -> `auth.day_budget FOR UPDATE` -> 独立 statement の集計/発行。
+//// IdP phone verification and `check_*` phone re-verification SQL dictionary.
+//// Advisory transaction locks are never used because Hyperdrive transaction pooling does not support them.
+//// Lock acquisition order is always `auth.party FOR UPDATE` -> `auth.day_budget FOR UPDATE` -> standalone counting/issuing statement.
 
 import gleam/option.{Some}
 import yumemi_gen/internal/model.{type App}
 
-/// 電話確認 SQL エントリ `(key, sql)` の一覧。
-/// `app.server.auth` または `auth.phone` が `None` のときは空リストを返す。
+/// List of phone verification SQL entries as `(key, sql)`.
+/// Returns an empty list when `app.server.auth` or `auth.phone` is `None`.
 pub fn entries(app: App) -> List(#(String, String)) {
   case app.server.auth {
     Some(model.Auth(phone: Some(_), ..)) -> phone_entries()
@@ -16,14 +16,14 @@ pub fn entries(app: App) -> List(#(String, String)) {
 
 fn phone_entries() -> List(#(String, String)) {
   [
-    // Statement 2: 日次 SMS 予算行の存在確保($1 = day_yyyy_mm_dd)
+    // Statement 2: Ensure daily SMS budget row exists ($1 = day_yyyy_mm_dd)
     #(
       "auth/sms_budget_ensure",
       "INSERT INTO auth.day_budget (day, kind, used, updated_at)
 VALUES ($1::date, 'sms', 0, now())
 ON CONFLICT (day, kind) DO NOTHING;",
     ),
-    // Statement 3: 日次 SMS 予算行の排他ロック($1 = day_yyyy_mm_dd)
+    // Statement 3: Lock daily SMS budget row exclusively ($1 = day_yyyy_mm_dd)
     #(
       "auth/sms_budget_lock",
       "SELECT used
@@ -31,7 +31,7 @@ FROM auth.day_budget
 WHERE day = $1::date AND kind = 'sms'
 FOR UPDATE;",
     ),
-    // Statement 4: 60 秒以内 AES-GCM replay 検索
+    // Statement 4: Look up AES-GCM replay seal within 60 seconds
     // ($1 = party, $2 = target_hmac, $3 = ticket_hash_or_null, $4 = min_resends_int)
     #(
       "auth/phone_replay_lookup",
@@ -52,7 +52,7 @@ WHERE t.party = $1
 ORDER BY t.sent_at DESC
 LIMIT 1;",
     ),
-    // 先行リクエストの Firebase 応答待ち中の replay 封印ポーリング($1 = ticket_hash, $2 = party)
+    // Poll for replay seal while an earlier request awaits Firebase's response ($1 = ticket_hash, $2 = party)
     #(
       "auth/phone_replay_poll",
       "SELECT
@@ -63,7 +63,7 @@ WHERE hash = $1
   AND party = $2
   AND channel = 'phone';",
     ),
-    // Statement 5: 初回電話確認 SMS チケット発行・日次予算加算(独立 statement)
+    // Statement 5: Issue initial phone verification SMS ticket and increment daily budget (standalone statement)
     // ($1 = ticket_hash, $2 = party, $3 = target_hmac, $4 = day_yyyy_mm_dd, $5 = cap_int, $6 = is_test_bool)
     #(
       "auth/phone_issue",
@@ -127,7 +127,7 @@ SELECT
   EXISTS (SELECT 1 FROM taken) AS taken,
   EXISTS (SELECT 1 FROM issued) AS issued;",
     ),
-    // 電話確認 SMS 再送(独立 statement)
+    // Resend phone verification SMS (standalone statement)
     // ($1 = ticket_hash, $2 = party, $3 = target_hmac, $4 = day_yyyy_mm_dd, $5 = cap_int, $6 = is_test_bool)
     #(
       "auth/phone_resend_issue",
@@ -202,7 +202,7 @@ SELECT
   EXISTS (SELECT 1 FROM taken) AS taken,
   EXISTS (SELECT 1 FROM resent) AS issued;",
     ),
-    // 電話確認チケットへ sessionInfo HMAC と AES-GCM replay 封印を書き戻す
+    // Write sessionInfo HMAC and AES-GCM replay seal back to the phone verification ticket
     // ($1 = ticket_hash, $2 = party, $3 = session_hmac, $4 = replay_hex)
     #(
       "auth/phone_attach_session",
@@ -215,7 +215,7 @@ WHERE hash = $1
   AND used_at IS NULL
 RETURNING hash;",
     ),
-    // 電話確認 OTP 検証の試行回数加算(replay を消去し再利用を防ぐ)
+    // Increment phone verification OTP attempt counter (clears replay seal to prevent reuse)
     // ($1 = ticket_hash, $2 = party)
     #(
       "auth/phone_verify_attempt",
@@ -230,7 +230,7 @@ WHERE hash = $1
   AND attempts < 5
 RETURNING code, attempts, target;",
     ),
-    // 電話確認完了: auth.phone 登録と phone ticket 一括消費
+    // Complete phone verification: register auth.phone and consume the phone ticket atomically
     // ($1 = ticket_hash, $2 = party, $3 = target_hmac, $4 = is_test_bool)
     #(
       "auth/phone_verify_consume",
@@ -280,14 +280,14 @@ SELECT
   EXISTS (SELECT 1 FROM existing) AS already_registered,
   EXISTS (SELECT 1 FROM inserted) AS inserted;",
     ),
-    // 電話登録済み判定($1 = party)
+    // Check whether a phone number is registered ($1 = party)
     #(
       "auth/phone_registered",
       "SELECT 1 AS ok
 FROM auth.phone
 WHERE party = $1;",
     ),
-    // 再送時の既存チケット情報取得($1 = ticket_hash, $2 = party)
+    // Fetch existing ticket details on resend ($1 = ticket_hash, $2 = party)
     #(
       "auth/phone_ticket_target",
       "SELECT
@@ -299,7 +299,7 @@ WHERE hash = $1
   AND party = $2
   AND channel = 'phone';",
     ),
-    // check_start: 登録済み番号再確認 SMS チケット発行・日次予算加算(独立 statement)
+    // check_start: issue SMS ticket to re-verify a registered number and increment daily budget (standalone statement)
     // ($1 = ticket_hash, $2 = party, $3 = target_hmac, $4 = day_yyyy_mm_dd, $5 = cap_int)
     #(
       "auth/check_issue",
@@ -353,7 +353,7 @@ SELECT
   EXISTS (SELECT 1 FROM matched) AS matched,
   EXISTS (SELECT 1 FROM issued) AS issued;",
     ),
-    // check_start チケットへ context 束縛 HMAC を書き戻す
+    // Write context-bound HMAC back to the check_start ticket
     // ($1 = ticket_hash, $2 = party, $3 = check_hmac)
     #(
       "auth/check_attach_session",
@@ -365,7 +365,7 @@ WHERE hash = $1
   AND used_at IS NULL
 RETURNING hash;",
     ),
-    // check_finish 試行回数加算($1 = ticket_hash, $2 = party)
+    // Increment check_finish attempt counter ($1 = ticket_hash, $2 = party)
     #(
       "auth/check_attempt",
       "UPDATE auth.ticket
@@ -378,7 +378,7 @@ WHERE hash = $1
   AND attempts < 5
 RETURNING code, attempts, target;",
     ),
-    // check_finish: チケット消費と登録済み番号の最終照合($1 = ticket_hash, $2 = party)
+    // check_finish: consume ticket and perform final match against the registered number ($1 = ticket_hash, $2 = party)
     #(
       "auth/check_consume",
       "WITH ticket AS MATERIALIZED (

@@ -1,11 +1,12 @@
-// yumemi-live-1(0.14)── 合図の器・札・socket の口を workerd で回す。`yumemi_live_test_ffi.mjs` が
-// `node test/yumemi_live_check.mjs` で走らせ、1 行 1 件の ok / NG を出す。
-// `yumemi_live_worker.mjs` を root の esbuild で束ね、root の workerd(devDependencies)に DO の namespace(`YumemiLive`)・
-// 鍵・host の binding を付けて載せ、node の WebSocket と HTTP で叩く。workerd の log(stderr)も読む。
-// 合否は時刻の待ちや秒の閾値に掛けない(yumemi-016-c7)。期限は器に時計を渡して鳴らし(`/_test/expire` の `expire(now)`、
-// header `x-test-now` の `publish(now)`)、実時間の経過に依らずに前と後を見る。来るはずの物を待つ `until` の上限は、負荷の
-// 下でも届く長さ(20 秒)にして、届いた時点で次へ進む。来ないはずの物は、同じ器の後の合図が届いた後に数える。
-// 作業の dir は env `YUMEMI_LIVE_DIR`(既定 `build/live-workerd`。並べて回すときに分ける)。
+// Exercises the live-signal Durable Object, signed tokens, and WebSocket endpoint under workerd.
+// Invoked via `yumemi_live_test_ffi.mjs` (`node test/yumemi_live_check.mjs`), printing one ok/NG line per check.
+// Bundles `yumemi_live_worker.mjs` with esbuild, boots workerd with the `YumemiLive` DO namespace, key, and host
+// bindings, connects over Node WebSocket and HTTP, and inspects workerd's stderr logs.
+// Assertions never depend on wall-clock sleeps or timing thresholds: expirations are triggered deterministically
+// with injected clocks (`/_test/expire` -> `expire(now)`, header `x-test-now` -> `publish(now)`). `until` waits
+// up to 20s for expected events (returning immediately on arrival), and absent events are checked only after a
+// subsequent barrier signal on the same Durable Object has arrived.
+// Working directory can be overridden with `YUMEMI_LIVE_DIR` (default: `build/live-workerd`) for parallel runs.
 import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
@@ -17,7 +18,7 @@ const out = [];
 const check = (name, ok, detail) => out.push((ok ? 'ok ' : 'NG ') + name + (ok ? '' : ' ' + JSON.stringify(detail)));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const KEY = 'test-live-key-0123456789abcdef0123456789abcdef';
-// `yumemi_live_worker.mjs` の NEW_KEY と同じ(鍵の差し替えの試験)
+// Must match `NEW_KEY` in `yumemi_live_worker.mjs` (used for key rotation tests).
 const NEW_KEY = 'test-live-key-new-fedcba9876543210fedcba9876543210';
 
 async function freePort() {
@@ -36,7 +37,7 @@ async function main() {
     entryPoints: [join(root, 'test', 'yumemi_live_worker.mjs')], bundle: true, format: 'esm', platform: 'neutral',
     external: ['cloudflare:workers'], outfile: join(dir, 'worker.js'), logLevel: 'silent',
   });
-  // DO の storage は手元の dir(alarm を使う。workerd 2026-09-15 は inMemory の storage で alarm が鳴ると落ちる)
+  // Persist DO storage on local disk (required for alarms; workerd 2026-09-15 crashes when alarms fire on inMemory storage).
   const storage = join(dir, 'do');
   rmSync(storage, { recursive: true, force: true });
   mkdirSync(storage, { recursive: true });
@@ -74,13 +75,13 @@ const api :Workerd.Worker = (
     await run({ base, origin, logs });
   } finally {
     workerd.kill();
-    // workerd の log は build の下に残す(NG の読み解き用)
+    // Keep workerd logs under the build directory for diagnosing failures.
     writeFileSync(join(dir, 'workerd.log'), logs.join(''));
   }
 }
 
 async function run({ base, origin, logs }) {
-  // `browser` は browser の署名 cookie の値、`extra` は他の header
+  // `browser` is the signed browser cookie value; `extra` holds additional headers.
   const cookieOf = (session, browser) => [session && 'session=' + session, browser && 'yb=' + browser].filter(Boolean).join('; ');
   const call = (method, path, { session, browser, env, body, originHeader = origin, extra = {} } = {}) => {
     const headers = { 'content-type': 'application/json', ...extra };
@@ -97,8 +98,7 @@ async function run({ base, origin, logs }) {
   };
   const tokenOf = async (id, session, env) => (await read(id, session, env)).headers.get('x-yumemi-live');
   const socketUrl = (token) => base.replace('http', 'ws') + '/api/_yumemi/live' + (token === undefined ? '' : '?token=' + encodeURIComponent(token));
-  // 開けた socket。届いた字を貯める
-  // 開けた socket。届いた字を貯め、閉じられたら `closed` に close code
+  // Opened socket: buffers incoming messages and records the close code in `closed`.
   function open(token, { session, browser, env, originHeader = origin, extra = {} } = {}) {
     return new Promise((resolve) => {
       const headers = { ...extra };
@@ -114,7 +114,7 @@ async function run({ base, origin, logs }) {
       ws.onerror = () => resolve({ open: false });
     });
   }
-  // 拒否の status と本文(WebSocket の API は status を見せないので、HTTP で upgrade を求める)
+  // Capture refusal status and body via a raw HTTP upgrade request (the WebSocket API hides HTTP status codes).
   function refusal(token, { session, browser, env, originHeader = origin, upgrade = true, extra = {} } = {}) {
     return new Promise((resolve, reject) => {
       const url = new URL(socketUrl(token).replace('ws', 'http'));
@@ -140,13 +140,13 @@ async function run({ base, origin, logs }) {
     const signature = Buffer.from(await crypto.subtle.sign('HMAC', signer, encoder.encode('yumemi-live/1\n' + payload))).toString('base64url');
     return payload + '.' + signature;
   }
-  // 札の署名がその鍵のものか
+  // Check whether the token signature matches the given HMAC key.
   const signedBy = async (token, signer) => token.split('.')[1] === Buffer.from(await crypto.subtle.sign('HMAC', signer, encoder.encode('yumemi-live/1\n' + token.split('.')[0]))).toString('base64url');
   const browserCookie = async (id) => (await fetch(base + '/_test/browser?id=' + id)).text();
   const refusedLines = () => logs.join('').split('\n').filter((line) => line.includes('"yumemi":"live.refused"'));
   const lastReason = async (before) => { await until(() => refusedLines().length > before); const line = refusedLines()[before]; return line ? JSON.parse(line.slice(line.indexOf('{'))).reason : null; };
 
-  // ── 札 ──
+  // ── Tokens ──
   const issuedFrom = Math.floor(Date.now() / 1000);
   const first = await read('n1', 'sa');
   const issuedTo = Math.ceil(Date.now() / 1000);
@@ -168,7 +168,7 @@ async function run({ base, origin, logs }) {
   const keyLines = logs.join('').split('\n').filter((line) => line.includes('live.key_missing')).slice(lines);
   check('token: a missing key is one log line each, with the binding name and the reason', keyLines.length === 2 && keyLines[0].includes('"binding":"YUMEMI_LIVE_KEY"') && keyLines[0].includes('"reason":"absent"') && keyLines[1].includes('"reason":"short"'), keyLines);
 
-  // ── socket の口 ──
+  // ── WebSocket endpoint ──
   const a1 = await open(token, { session: 'sa' });
   check('socket: the reader with its token opens', a1.open, null);
   const upgraded = await refusal(token, { session: 'sa' });
@@ -192,7 +192,7 @@ async function run({ base, origin, logs }) {
     const logged = await lastReason(before);
     check('socket: ' + label + ' is 403 (reason ' + reason + ')', result.status === 403 && logged === reason, [result.status, logged]);
     if (options.upgrade !== false) {
-      // WebSocket の試みも拒否の行を 1 つ出す。次の件の行と取り違えないよう、その行が来るまで待つ
+      // WebSocket attempts also emit a refusal log line; wait for it so it does not bleed into the next assertion.
       const lines = refusedLines().length;
       const ws = await open(value, options);
       await until(() => refusedLines().length > lines);
@@ -214,13 +214,13 @@ async function run({ base, origin, logs }) {
   const allRefused = refusedLines();
   check('socket: refusal lines hold neither the token, the key nor the destination', allRefused.length > 0 && allRefused.every((line) => !line.includes(token.split('.')[1]) && !line.includes(token.split('.')[0]) && !line.includes(KEY) && !line.includes('note:')), allRefused.slice(0, 3));
 
-  // ── 合図 ──
+  // ── Signals ──
   const tokenC = await tokenOf('n1', 'sc');
   const c1 = await open(tokenC, { session: 'sc' });
   const a2 = await open(await tokenOf('n2', 'sa'), { session: 'sa' });
   check('signal: a second reader (party-c) and a reader of another note open', c1.open && a2.open, null);
-  // 来ないはずの合図は、同じ器(note:n1)への後の書きの合図が a1 に届いた後に数える(待つ長さで決めない)
-  // 返りは後の書きの 1 を除いた、前から来ていた数(後の書きが届かなければ -1)
+  // Check for absent signals only after a subsequent write signal on the same DO (`note:n1`) arrives at `a1`.
+  // Returns the count of earlier messages (excluding the barrier message itself), or -1 if the barrier timed out.
   const barrier = async () => {
     const before = a1.messages.length;
     const written = await edit('n1', 'same', 'sc');
@@ -233,7 +233,7 @@ async function run({ base, origin, logs }) {
   const arrived = await until(() => a1.messages.length >= 1 && c1.messages.length >= 1);
   check('signal: every socket on note:n1 gets it (the writer\'s own page too)', arrived, [a1.messages, c1.messages]);
   check('signal: the signal is the one word 1, no body, no diff, no value', a1.messages.every((m) => m === '1') && c1.messages.every((m) => m === '1') && a1.messages.length === 1, [a1.messages, c1.messages]);
-  // note:n2 の器の後の合図(a2 自身への)が届いた時点で、n1 の合図が混ざっていない
+  // Once the subsequent signal on `note:n2` arrives at `a2`, verify no `note:n1` signal leaked through.
   await edit('n2', 'n2-barrier', 'sa');
   await until(() => a2.messages.length >= 1);
   check('signal: a socket on note:n2 gets nothing', a2.messages.length === 1, a2.messages);
@@ -253,7 +253,7 @@ async function run({ base, origin, logs }) {
   check('signal: ping is answered pong by the auto response', await until(() => a1.messages.includes('pong')), a1.messages);
   a1.messages.length = 0;
 
-  // ── 合図が書きの応答を変えない ──
+  // ── Signal failures must not affect write responses ──
   const baseline = await edit('n1', 'same', 'sc');
   check('token: a write that passed (200) carries no token', baseline.status === 200 && baseline.token === null, [baseline.status, baseline.token]);
   await until(() => a1.messages.length >= 1);
@@ -261,7 +261,7 @@ async function run({ base, origin, logs }) {
   for (const env of ['nobinding', 'nokey', 'broken', 'throws', 'slow']) {
     const result = await edit('n1', 'same', 'sc', env);
     check('write: with ' + env + ' the answer is the same status and body', result.status === baseline.status && result.body === baseline.body, [result, baseline]);
-    // 遅い合図(偽の binding は 60 秒待つ)が終わる前に応答が来た:応答の直後に器の終わりの数が 0
+    // Verify the response returned before the slow publish finished (the fake binding waits 60s).
     if (env === 'slow') { const calls = (await (await fetch(base + '/_test/state')).json()).calls; check('write: a slow publish does not hold the answer (the answer comes before the publish ends)', result.status === 200 && calls.slowDone === 0, [result.status, calls]); }
   }
   const afterModes = await barrier();
@@ -278,7 +278,7 @@ async function run({ base, origin, logs }) {
   for (const ws of [a1, c1, a2]) ws.ws.close();
 }
 
-// r2(柏木のゲート 2 の P0-1・P1-2・P1-4・P1-5・P2-1)
+// Additional edge-case checks: expiry enforcement, browser-bound anonymous tokens, key rotation, and error hooks.
 async function r2({ call, read, edit, tokenOf, socketUrl, open, refusal, until, decode, forge, signedBy, browserCookie, refusedLines, lastReason, logs, base, origin, a1, c1, newKey }) {
   const refusedAs = async (label, token, options, reason) => {
     const before = refusedLines().length;
@@ -292,14 +292,13 @@ async function r2({ call, read, edit, tokenOf, socketUrl, open, refusal, until, 
     if (ws.open) ws.ws.close();
   };
 
-  // ── P0-1 張った socket は札の期限で閉じる(yumemi-016-c7:器に時計を渡して、期限の前と後を実時間の経過に依らずに見る)──
-  // 札の期限は実時間の 10 分先(この試験の間に実時間の alarm は鳴らない。a1・c1 の期限の 1 時間より前)。器の `expire(now)` に
-  // 期限の 1 ms 前と期限ちょうどの時計を渡す(DO の alarm は `expire(Date.now())`)
+  // ── Open sockets close when their token expires (deterministic via injected clock) ──
+  // Tokens expire 10 minutes ahead of wall-clock time so real alarms never fire during the test (and before a1/c1's 1h expiry).
+  // Call `expire(now)` at 1 ms before expiry and exactly at expiry (DO alarms call `expire(Date.now())`).
   const exp = Math.floor(Date.now() / 1000) + 600;
   const soon = await forge({ to: 'note:n1', party: 'party-a', exp });
   const near = await open(soon, { session: 'sa' });
-  // 同じ札の生の socket(close の frame の code を読む。workerd の手元は close の後も TCP を開けたままで、node の
-  // WebSocket は CLOSING で止まり close の event も code も出ない)
+  // Raw socket for reading the close frame code (local workerd may leave TCP open after close, stalling Node WebSocket in CLOSING).
   const raw = await new Promise((resolve) => {
     const req = httpRequest(new URL(socketUrl(soon).replace('ws', 'http')), { headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', cookie: 'session=sa', origin } });
     req.on('upgrade', (_r, socket) => { const frames = []; socket.on('data', (d) => frames.push(d)); resolve({ socket, frames }); });
@@ -324,8 +323,7 @@ async function r2({ call, read, edit, tokenOf, socketUrl, open, refusal, until, 
   await until(() => a1.messages.length >= 1);
   check('expiry: a write after the expiry does not reach the expired socket (a live one gets it)', after.status === 200 && near.messages.length === 0 && a1.messages.length === 1, [after.status, near.messages, a1.messages]);
   a1.messages.length = 0;
-  // alarm の無い器でも、期限の過ぎた socket に publish は送らず閉じる。書きの合図に時計(header `x-test-now`)を渡し、late の
-  // 期限ちょうどで publish させる(lateLive の期限はその先)
+  // Even without alarms, `publish(now)` skips and closes expired sockets when given the clock via `x-test-now`.
   const lateExp = Math.floor(Date.now() / 1000) + 600;
   const late = await open(await forge({ to: 'note:n1', party: 'party-a', exp: lateExp }), { session: 'sa', env: 'noalarm' });
   const lateLive = await open(await forge({ to: 'note:n1', party: 'party-a', exp: lateExp + 600 }), { session: 'sa', env: 'noalarm' });
@@ -336,13 +334,13 @@ async function r2({ call, read, edit, tokenOf, socketUrl, open, refusal, until, 
   check('expiry: publish(now) at the expiry sends nothing to the expired socket and closes it (a live one gets 1)', lateWrite.status === 200 && late.messages.length === 0 && late.ws?.readyState >= 2 && lateLive.messages.length === 1, [lateWrite.status, late.messages, late.ws?.readyState, lateLive.messages]);
   for (const ws of [late, lateLive]) if (ws.open) ws.ws.close();
   a1.messages.length = 0;
-  // DO の受けは期限の無い・過ぎた・形の違う内部の要求を断る
+  // The DO rejects internal upgrade requests with a missing, expired, or malformed `exp` parameter.
   const direct = async (query) => (await fetch(base + '/_test/do?' + query)).text();
   const nowSec = Math.floor(Date.now() / 1000);
   const directs = [await direct('upgrade'), await direct('upgrade&exp=' + (nowSec - 1)), await direct('upgrade&exp=abc'), await direct('exp=' + (nowSec + 60))];
   check('expiry: the object refuses an internal request without an expiry, past it or malformed (403), and without upgrade (426)', directs.join() === '403,403,403,426', directs);
 
-  // ── P1-2 party の無い札は browser に結ぶ ──
+  // ── Anonymous tokens (no party) are bound to the browser cookie ──
   const idOne = 'b1'.repeat(16), idTwo = 'b2'.repeat(16);
   const b1 = await browserCookie(idOne), b2 = await browserCookie(idTwo);
   const anon = await call('GET', '/api/public/n3', { browser: b1 });
@@ -360,7 +358,7 @@ async function r2({ call, read, edit, tokenOf, socketUrl, open, refusal, until, 
   await refusedAs('browser: a forged anonymous token without a browser mark', await forge({ to: 'note:n3', party: null, exp: Math.floor(Date.now() / 1000) + 600 }), {}, 'browser');
   if (anonSocket.open) anonSocket.ws.close();
 
-  // ── 0.14.1 札は表に在る読みだけ(表に無い読みは header ごと無い)──
+  // ── Only reads listed in the live table emit a token header ──
   const peek = await call('GET', '/api/peek/n1', { session: 'sa' });
   check('scope: a read not in the table answers 200 to its party and carries no token header', peek.status === 200 && !peek.headers.has('x-yumemi-live'), [peek.status, [...peek.headers.keys()]]);
   const open1 = await call('GET', '/api/open/n3', { browser: b1 });
@@ -374,7 +372,7 @@ async function r2({ call, read, edit, tokenOf, socketUrl, open, refusal, until, 
   check('scope: a write under the same root still signals the socket opened with that token', listedSocket.open && peekWrite.status === 200 && await until(() => listedSocket.messages.includes('1')), [listedSocket.open, peekWrite.status, listedSocket.messages]);
   if (listedSocket.open) listedSocket.ws.close();
 
-  // ── P1-4 鍵の差し替え(YUMEMI_LIVE_KEY_PREVIOUS)──
+  // ── Key rotation (`YUMEMI_LIVE_KEY_PREVIOUS`) ──
   const oldToken = await tokenOf('n1', 'sa');
   const rotatedRead = await read('n1', 'sa', 'rotated');
   const rotatedToken = rotatedRead.headers.get('x-yumemi-live');
@@ -392,7 +390,7 @@ async function r2({ call, read, edit, tokenOf, socketUrl, open, refusal, until, 
   await until(() => lines().length > beforeShort);
   check('rotate: a short previous key logs live.key_missing with its binding name', lines().slice(beforeShort).some((line) => line.includes('"reason":"short"') && line.includes('live.key_missing')), lines().slice(beforeShort));
 
-  // ── P1-5 test の無い道 ──
+  // ── Additional paths (API-key entry, origin hook, post-commit throw, DO fetch error) ──
   const bearer = { authorization: 'Bearer yk_good', 'x-test-host': 'ops.test' };
   const opsRead = await call('GET', '/api/ops/notes/n1', { extra: bearer, originHeader: null });
   check('apikey: a read on the API-key entrance answers 200 without a token', opsRead.status === 200 && opsRead.headers.get('x-yumemi-live') === null, [opsRead.status, opsRead.headers.get('x-yumemi-live')]);
@@ -413,7 +411,7 @@ async function r2({ call, read, edit, tokenOf, socketUrl, open, refusal, until, 
   check('socket: a Durable Object fetch that throws is 503 through the db_error hook, not 101', sockThrows.status === 503 && sockState.sockthrows === 1 && sockState.dbErrorLive === 1, [sockThrows, sockState]);
 }
 
-// 開いたままの socket が残っても終わる
+// Exit cleanly even if sockets remain open.
 main().then(
   () => { process.stdout.write(out.join('\n') + '\n', () => process.exit(0)); },
   (error) => { process.stdout.write(out.join('\n') + '\nNG run ' + (error?.stack ?? error) + '\n', () => process.exit(0)); },

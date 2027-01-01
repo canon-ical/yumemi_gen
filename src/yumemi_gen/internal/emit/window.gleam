@@ -1,14 +1,15 @@
-//// cron の Args の窓(B14、`server.Windowed`)の生成(0.16.0、yumemi-016-b14)。設計の正典は tech `_drafts/yumemi-lambda/design.v0.md` の
-//// 「B14 cron の Args の窓」「契約の働き 4」。
+//// Emitter for cron `Args` time windows (`server.Windowed`).
 ////
-//// `Windowed(service:, windows:)` の仕事は、窓を Args の欄の順に並べた表を framework の `cron.windowed` へ渡す。窓は runtime が
-//// 起床の予定の時刻 `at` から暦で計算する(`yumemi/server/window.mjs`)── 起きた時刻から組まないので、遅れた起床・やり直し・
-//// 2 つ目の指し先でも同じ窓になる。`Windowed` を宣言しない app には 1 行も出さない。
+//// For each `Windowed(service:, windows:)` job, the generator passes a table of windows
+//// ordered by the service's `Args` fields to the framework's `cron.windowed`.
+//// The runtime computes windows from the scheduled time `at` using calendar arithmetic
+//// (`yumemi/server/window.mjs`) so late wakes, retries, and secondary targets produce identical windows.
+//// Nothing is emitted for apps that do not declare `Windowed`.
 ////
-//// 第 81 条 cron の Args の窓(exit 4):Args の欄と窓が 1 対 1 でない(窓の無い欄・Args に無い欄の窓・同じ欄に 2 つ)、欄の型が窓と
-//// 合わない(`PreviousDay` は `Date`、`PreviousMonth` は `Option(Date)`、ほかは `Datetime`)、`months`・`hours` が 1 より小さい、
-//// 同じ Service を 2 通りの `Windowed` か `Hooked` と重ねた(仕事の JS の名が重なる)。
-//// 第 82 条 窓の時刻帯(exit 4):`zone` が IANA の時刻帯の名でない(時差の字 `+09:00`・略号 `JST`・大小の違う字を含む)。
+//// Article 81 (exit 4): `Args` fields and windows must be 1-to-1 (no missing, unknown, or duplicate fields),
+//// field types must match the window (`PreviousDay`: `Date`, `PreviousMonth`: `Option(Date)`, others: `Datetime`),
+//// `months` and `hours` must be >= 1, and a service cannot combine conflicting `Windowed` or `Hooked` entries.
+//// Article 82 (exit 4): `zone` must be a canonical IANA time zone name (no offsets like `+09:00`, abbreviations like `JST`, or wrong casing).
 
 import gleam/int
 import gleam/list
@@ -20,7 +21,7 @@ import yumemi_gen/internal/stop.{type Note, Note}
 @external(javascript, "./window_ffi.mjs", "zone_read")
 fn zone_read(name: String) -> String
 
-/// 窓を Service の Args の欄の順に。欄に窓が無ければ落とす(第 81 条が止める)
+/// Orders windows by the service's `Args` field order. Unmatched fields are dropped (article 81 rejects them).
 pub fn ordered(app: App, service: String, windows: List(model.Window)) {
   case list.find(app.services, fn(item) { item.module == service }) {
     Ok(found) ->
@@ -31,7 +32,7 @@ pub fn ordered(app: App, service: String, windows: List(model.Window)) {
   }
 }
 
-/// `cron.windowed` の `windows` の JS の字(`[[arg, kind, zone, n], ..]`)
+/// JS literal passed as `windows` to `cron.windowed`: `[[arg, kind, zone, n], ...]`.
 pub fn literal(windows: List(model.Window)) -> String {
   "["
   <> string.join(
@@ -84,10 +85,10 @@ fn quoted(text: String) -> String {
   "'" <> text <> "'"
 }
 
-// ── 第 81・82 条 ─────────────────────────────────────────────────────────────
+// ── Articles 81 & 82 ─────────────────────────────────────────────────────────
 
-/// 第 81・82 条。`Windowed` を宣言しない app は 1 行も出さない。Service が無い `Windowed` は reader の照合
-/// (「cron の Service が無い」)が言うので、ここは在る Service だけを見る
+/// Validates articles 81 and 82. Returns nothing for apps without `Windowed`.
+/// Missing services are reported by the reader, so only existing services are checked here.
 pub fn notes(app: App) -> List(Note) {
   let jobs =
     list.flat_map(app.server.cron, fn(row) { row.jobs })
@@ -122,7 +123,7 @@ fn conflict(service: String, text: String) -> Note {
   )
 }
 
-/// 条を「なぜ」の後ろ、直し方(` — ` の後)の前に置く
+/// Inserts `(article N)` after the reason and before the fix suggestion (` — `).
 fn cite(text: String, article: String) -> String {
   case string.split_once(text, " — ") {
     Ok(#(why, fix)) -> why <> " (article " <> article <> ") — " <> fix
@@ -130,7 +131,7 @@ fn cite(text: String, article: String) -> String {
   }
 }
 
-/// 同じ Service の `Windowed` を 2 通り・`Hooked` と重ねた(仕事の JS の名が 1 つの Service に 1 つ)
+/// Checks whether a service mixes conflicting `Windowed` entries or overlaps with `Hooked` (one JS job name per service).
 fn doubled_notes(
   jobs: List(model.CronJob),
   job: model.CronJob,
@@ -156,7 +157,7 @@ fn doubled_notes(
   }
 }
 
-/// Args の欄と窓が 1 対 1 か、欄の型が窓と合うか
+/// Checks that `Args` fields and windows are 1-to-1 and that each field's type matches its window.
 fn field_notes(
   service: model.Service,
   windows: List(model.Window),
@@ -240,7 +241,7 @@ fn shape_fits(window: model.Window, shape: model.TypeShape) -> Bool {
   }
 }
 
-/// `months`・`hours` の下限(第 81 条)と時刻帯の名(第 82 条)
+/// Validates lower bounds for `months`/`hours` (article 81) and IANA time zone names (article 82).
 fn window_notes(service: String, window: model.Window) -> List(Note) {
   let count = case window {
     model.MonthsBefore(arg: field, months: months, ..) if months < 1 -> [

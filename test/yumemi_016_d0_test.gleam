@@ -1,6 +1,6 @@
-//// yumemi-016-d0(0.16.0 の便 D0)── back の語(指し先と B1〜B15)の宣言の型を `yumemi/server` に先に置き、
-//// reader が `gen/model` の写しへ読む。生成がまだ入っていない語を宣言したアプリは exit 1 で、語と便の名を名指しする。
-//// 宣言の無い App の生成物が 0.15.0 と 1 字も違わないことは、便の results が fixture の全生成物で比べた。
+//// Declaration types in `yumemi/server` for targets and backend extensions, parsed by the reader into the
+//// `gen/model` representation. Checks that supported constructs parse and generate without pending-feature
+//// errors, and that legacy declarations continue to work unchanged.
 
 import glance
 import gleam/list
@@ -24,7 +24,7 @@ fn unit(path: String, text: String) -> source.Unit {
   source.Unit(path: path, text: text, module: module)
 }
 
-/// notes の fixture の server を `text` に替える。
+/// Replaces the server file in the `notes` fixture copy with `text`.
 fn with_server(text: String) -> List(source.Unit) {
   let assert Ok(units) = source.load(fixture)
   list.append(list.filter(units, fn(item) { item.path != "server" }), [
@@ -42,9 +42,9 @@ fn pending(units: List(source.Unit)) -> List(String) {
   server_reader.pending_notes(app) |> list.map(stop.line)
 }
 
-// ── 全部の語を 1 つの宣言で ──────────────────────────────────────────────────
+// -- All constructs in one declaration -----------------------------------------
 
-/// 型検査を通った宣言(`yumemi_016_d0_decl`)の字を reader が読み、model の写しに全部入る。
+/// Reader parses the full type-checked declaration (`yumemi_016_d0_decl`) into the model.
 pub fn declaration_reads_into_model_test() {
   let assert Ok(text) = simplifile.read(decl)
   let server = server_of(with_server(text))
@@ -189,64 +189,64 @@ pub fn declaration_reads_into_model_test() {
   ])
 }
 
-/// 全部の語を宣言した App は、語ごとに 1 行の exit 1。語の順は design.v0 の便の順。
+/// Every construct in the full declaration is now implemented, so no pending exit-1 notes remain.
 pub fn declaration_stops_every_word_test() {
   let assert Ok(text) = simplifile.read(decl)
   let units = with_server(text)
   pending(units)
   |> should.equal([])
-  // reader.notes が返す行に入り、停止コードは 1(他に止まりが無い)
+  // Included in `reader.notes` (exit code 1 when no other errors exist).
   let assert Ok(app) = reader.read(units)
   let notes = server_reader.notes(app)
-  // 便 B2b で verbs の lock・checks の行が、便 B9 で ConsentDeclaration の行が、便 B1a で reads の Read の行が、便 B8 で challenge の行が、便 C9 で systems・SystemCall の 2 行が、便 B6 で quotas の行が、便 B11a で blobs の行が、便 B7 で before の行が、便 B12a で seals の行が、便 B5 で wakes の行が、便 B14 で Windowed の行が、便 C8 で FaceEntry の行が、便 B12b で Rekey の行が消え、14 → 0
+  // All previously pending constructs (lock/checks, ConsentDeclaration, Read, challenge, systems/SystemCall, quotas, blobs, before, seals, wakes, Windowed, FaceEntry, Rekey) are implemented (14 -> 0).
   list.length(notes) |> should.equal(0)
   stop.worst(notes) |> should.equal(0)
 }
 
-// ── 語を 1 つずつ ────────────────────────────────────────────────────────────
+// -- One construct at a time ---------------------------------------------------
 
-/// 新しい const を 1 つだけ持つ server。どれも model に写り、その語の 1 行だけで止まる。
+/// Servers containing a single new const parse into the model without pending-feature stops.
 pub fn each_word_alone_test() {
   [
-    // 便 C2 で `targets` の読みが生き、`[Workers]` は止まらない。`Lambda` も便 C4b で殻が入り、止まらない
+    // `targets` parsing is implemented; `[Workers]` and `Lambda` both succeed.
     #("pub const targets: List(server.Target) = [server.Workers]", []),
     #("pub const targets: List(server.Target) = [server.Lambda(faces: [])]", []),
     #(
       "pub const reads: List(server.ManualRead) = [server.Read(service: \"note_list\", query: \"recent\", args: [], returns: \"List(note.Note)\", imports: [])]",
-      // 便 B1a で Entity の returns の生成が入り、止まらない(Entity でない returns の B1b の待ちの行と第 68 条は生成器の notes)
+      // Entity-returning reads generate cleanly (non-Entity reads are validated in generator notes by article 68).
       [],
     ),
     #(
       "pub const verbs: List(server.ManualVerb) = [server.ManualVerb(service: \"note_edit\", name: \"touch\", query: \"touch\", args: [], lock: False, checks: [])]",
-      // 便 B2a で生成が入り、lock・checks の無い ManualVerb は止まらない(口の宣言の止めは第 63 条、生成器の notes)
+      // ManualVerb without lock/checks generates cleanly (declaration checks run in generator notes via article 63).
       [],
     ),
     #(
       "pub const wakes: List(server.Wake) = [server.Wake(service: \"note_edit\", query: \"due\")]",
-      // 便 B5 で毎分の式の EachDue が入り、止まらない(Service・SQL の照合は第 79・80 条、生成器の notes)
+      // Per-row `Wake` generates every-minute `EachDue` cleanly (Service/SQL checks run via articles 79/80).
       [],
     ),
     #(
       "pub const quotas: List(server.Quota) = [server.Quota(name: \"q\", services: [], party: 1, browser: 0, zone: \"UTC\")]",
-      // 便 B6 で回数の天井が入り、止まらない(services の空は第 71 条、生成器の notes)
+      // Quotas generate cleanly (empty `services` is checked via article 71).
       [],
     ),
     #(
       "pub const before: List(server.Before) = [server.Before(hook: \"early\")]",
-      // 便 B7 で前段が入り、止まらない(hooks・★ の file の照合は第 74・75 条、生成器の notes)
+      // Pre-dispatch hooks (`before`) generate cleanly (hook/file checks run via articles 74/75).
       [],
     ),
     #(
       "pub const challenge: server.Challenge = server.Challenge(field: \"t\", secret: \"S\", provider: \"P\")",
-      // 便 B8 で人の確かめが入り、止まらない
+      // Human verification (`challenge`) generates cleanly.
       [],
     ),
     #(
       "pub const browser: server.BrowserCookie = server.BrowserCookie(cookie: \"b\", key_binding: \"K\", max_age_days: 30, declarations: [server.ConsentDeclaration(kind: \"adult\", claim: \"a\", max_age_days: 30, consent: \"adult\")])",
-      // 便 B9 で読みと焼き直しが入り、止まらない
+      // Consent-backed declarations and cookie re-baking generate cleanly.
       [],
     ),
-    // 便 C9 で生成が入り、systems・SystemCall は止まらない(宣言の止めは第 69 条、生成器の notes)
+    // `systems` and `SystemCall` generate cleanly (declaration checks run via article 69).
     #(
       "pub const systems: List(server.System) = [server.System(name: \"crm\", methods: [])]",
       [],
@@ -257,17 +257,17 @@ pub fn each_word_alone_test() {
     ),
     #(
       "pub const blobs: server.Blobs = server.Blobs(store: \"MEDIA\", record_party: False, orphan_hours: 1, reclaim: False, access: [])",
-      // 便 B11a で置き場と認可が入り、止まらない(宣言の止めは第 73 条、生成器の notes)
+      // Blob storage and authorization generate cleanly (declaration checks run via article 73).
       [],
     ),
     #(
       "pub const seals: List(server.Seal) = [server.Seal(name: \"chat\", kek: \"K\", previous: None, dek: server.PerOwner(entity: \"note\"))]",
-      // 便 B12a で持ち主ごとの鍵が入り、止まらない(宣言の止めは第 76・77 条、生成器の notes)
+      // Per-owner encryption (`seals`) generates cleanly (checks run via articles 76/77).
       [],
     ),
     #(
       "pub const cron: List(server.Cron) = [server.Cron(schedule: \"* * * * *\", jobs: [server.Rekey(seal: \"chat\")])]",
-      // 便 B12b で鍵の替えが入り、止まらない(seals との照合は第 84 条、生成器の notes)
+      // Key rotation (`Rekey`) generates cleanly (checked against `seals` via article 84).
       [],
     ),
     #(
@@ -276,7 +276,7 @@ pub fn each_word_alone_test() {
     ),
     #(
       "pub const cron: List(server.Cron) = [server.Cron(schedule: \"0 16 * * *\", jobs: [server.Windowed(service: \"note_edit\", windows: [server.ScheduledAt(arg: \"now\")])])]",
-      // 便 B14 で窓の生成が入り、止まらない
+      // `Windowed` generates cleanly.
       [],
     ),
     #(
@@ -299,7 +299,7 @@ pub fn each_word_alone_test() {
   })
 }
 
-/// 0.15.0 の宣言だけの App(fixture の server のまま)は 0.16.0 の語の行を 1 つも出さず、写しは空。
+/// Apps using only legacy declarations produce empty new model fields and no pending notes.
 pub fn without_new_words_nothing_stops_test() {
   let assert Ok(units) = source.load(fixture)
   pending(units) |> should.equal([])
@@ -321,7 +321,7 @@ pub fn without_new_words_nothing_stops_test() {
   |> should.equal(#(None, [], [], [], [], [], None, [], None, [], [], []))
 }
 
-/// 0.15.0 の `Declaration` は `consent: None` で止まらない。
+/// Legacy `Declaration` defaults to `consent: None` without errors.
 pub fn plain_declaration_is_not_pending_test() {
   let text =
     "import yumemi/server\n\npub const browser: server.BrowserCookie = server.BrowserCookie(cookie: \"b\", key_binding: \"K\", max_age_days: 30, declarations: [server.Declaration(kind: \"adult\", claim: \"a\", max_age_days: 30)])\n"
@@ -339,7 +339,7 @@ pub fn plain_declaration_is_not_pending_test() {
   ])
 }
 
-/// 読めない形は今の const と同じく reader の Error(exit 4)で名指しする。
+/// Unparseable shapes fail with a reader Error (exit 4) naming the construct.
 pub fn unreadable_new_word_is_named_test() {
   reader.read(with_server(
     "import yumemi/server\n\npub const targets: List(server.Target) = [server.Fargate]\n",
@@ -361,9 +361,9 @@ pub fn unreadable_new_word_is_named_test() {
   )
 }
 
-// ── 要件の Challenged(B8)───────────────────────────────────────────────────
+// -- `Challenged` requirement ---------------------------------------------------
 
-/// Service の `requires` の `Challenged(action)` は、便 B8 で生成が入った。業者の宣言 `challenge` が無ければ exit 4(第 70 条)。
+/// Service `requires` `Challenged(action)` is implemented; missing `challenge` provider exits 4 (article 70).
 pub fn challenged_requirement_needs_a_challenge_test() {
   let assert Ok(units) = source.load(fixture)
   let units =

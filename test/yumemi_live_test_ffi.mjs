@@ -1,8 +1,8 @@
-// yumemi-live-1 ── 合図の器・札・socket の口を workerd で回す(`test/yumemi_live_check.mjs`、子の node)。
+// Run the live-signal Durable Object, token, and WebSocket checks under workerd in a child Node process.
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-/// `test/yumemi_live_check.mjs` の出力(1 行 1 件の ok / NG)。
+/// Returns the line-by-line ok/NG output of `test/yumemi_live_check.mjs`.
 export function live_check() {
   const result = spawnSync(process.execPath, [path.resolve("test/yumemi_live_check.mjs")], { encoding: "utf8", timeout: 300000 });
   return `${result.stdout}${result.stderr ? `\nSTDERR ${result.stderr}` : ""}`.trim();

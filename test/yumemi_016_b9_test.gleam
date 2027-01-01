@@ -1,6 +1,6 @@
-//// yumemi-016-b9(0.16.0 の便 B9)── 申告をアカウントの同意で満たす(`ConsentDeclaration`)と、面が数える口の Service を
-//// 呼ぶ形の止め(第 67 条、B13 のゲート 2 の P1-2)。生成器は cms の fixture の写しに宣言を書いて生成し、入口の検査
-//// (`http.mjs`、子の node の `yumemi_016_b9_check.mjs`)は偽の spec で回す。
+//// Satisfying browser declarations via account consent (`ConsentDeclaration`) and rejecting faces that call
+//// a counting-route Service (article 67). Codegen copies the `cms` fixture; entry verification (`http.mjs`)
+//// runs in `yumemi_016_b9_check.mjs` against a fake spec.
 
 import gleam/list
 import gleam/string
@@ -25,7 +25,7 @@ fn check(which: String) -> String
 @external(javascript, "./yumemi_016_b9_test_ffi.mjs", "write_file")
 fn write_file(dir: String, path: String, text: String) -> Nil
 
-/// fixture `from` の写しに `edits` を当てて生成し、(停止コード, 診断の文, `http_runtime.mjs` の字)。
+/// Copies `from`, applies `edits`, and runs codegen, returning (exit_code, diagnostic_text, `http_runtime.mjs` contents).
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -33,7 +33,7 @@ fn generated(
   generated_writing(from, edits, [])
 }
 
-/// `generated` の、写しに新しい file(`files` の (path, 字))も書く形。
+/// Variant of `generated` that also writes extra files `(path, content)` into the copy.
 fn generated_writing(
   from: String,
   edits: List(#(String, String, String)),
@@ -64,11 +64,11 @@ fn says(lines: List(String), text: String) -> Bool {
   list.any(lines, fn(line) { string.contains(line, text) })
 }
 
-// ── 生成:ConsentDeclaration ────────────────────────────────────────────────
+// -- Codegen: ConsentDeclaration ------------------------------------------------
 
 const server = "src/server.gleam"
 
-/// cms の写しの申告 `adult` を同意 `consent` で満たす形に替える。
+/// Replaces the `adult` declaration in the cms copy with one backed by `consent`.
 fn consent_declaration(consent: String) -> List(#(String, String, String)) {
   [
     #(
@@ -86,7 +86,7 @@ fn consent_declaration(consent: String) -> List(#(String, String, String)) {
   ]
 }
 
-/// 生成を通り(D0 の B9 の止めが外れた)、`browserCookie` の申告に同意の名が入る。`consent` の無い申告には書かない。
+/// Codegen succeeds and emits the consent name on `browserCookie`; declarations without `consent` omit it.
 pub fn consent_declaration_is_generated_test() {
   let #(code, lines, http) = generated(cms, consent_declaration("adult"))
   quiet(lines) |> should.equal([])
@@ -98,7 +98,7 @@ pub fn consent_declaration_is_generated_test() {
   |> should.be_true
 }
 
-/// 同意の名が `consents` に無ければ exit 4(第 32 条の同意の綴りと同じ止め)。
+/// An unknown consent name not listed in `consents` exits 4 (same check as article 32).
 pub fn consent_declaration_names_a_declared_consent_test() {
   let #(code, lines, _) = generated(cms, consent_declaration("adulthood"))
   code |> should.equal(4)
@@ -109,7 +109,7 @@ pub fn consent_declaration_names_a_declared_consent_test() {
   |> should.be_true
 }
 
-/// 宣言しない cms は前のまま(`consent` の欄を書かない)。
+/// Without `ConsentDeclaration`, cms output omits the `consent` field.
 pub fn plain_declaration_is_unchanged_test() {
   let #(code, _, http) = generated(cms, [])
   code |> should.equal(0)
@@ -121,13 +121,13 @@ pub fn plain_declaration_is_unchanged_test() {
   |> should.be_true
 }
 
-// ── 生成:面が数える口の Service を呼ぶ(第 67 条)────────────────────────────
+// -- Codegen: face calling a counting-route Service (article 67) ----------------
 
 const gate = "public/src/gate.gleam"
 
 const resolve = "src/service/page_resolve.gleam"
 
-/// cms の写しの数える口を `ToService("page_resolve")` に替える(B13 の test と同じ形)。
+/// Switches the counting route in the cms copy to `ToService("page_resolve")`.
 fn to_service() -> List(#(String, String, String)) {
   [
     #(
@@ -153,7 +153,7 @@ fn to_service() -> List(#(String, String, String)) {
   ]
 }
 
-/// 面の Block が数える口の Service の Out を読む(面の api に route が出るが、runtime は引かない)。
+/// Face Block reading the Out type of a counting-route Service (api emits a route, runtime does not call it).
 fn face_calls_counted() -> List(#(String, String, String)) {
   list.append(to_service(), [
     #(
@@ -169,7 +169,7 @@ fn face_calls_counted() -> List(#(String, String, String)) {
   ])
 }
 
-/// 面が数える口の Service を呼ぶと exit 4 で面と Service を名指す。呼ばない app は通る。
+/// A face calling a counting-route Service exits 4 naming both face and Service; other apps pass.
 pub fn face_calling_a_counted_service_stops_test() {
   let #(code, lines, _) = generated(cms, to_service())
   code |> should.equal(0)
@@ -186,7 +186,7 @@ pub fn face_calling_a_counted_service_stops_test() {
 const counted_stop =
   "public: the face calls page_resolve, the counting sink Service of the gate's pageview (public), which has no api route (404 at run time) (article 67) — do not call it from a face; only the pageview endpoint calls a counting sink Service"
 
-/// 面の Layout の Widget が数える口の Service を `of` に置く(ゲート 2 の P2-2)。
+/// Face Layout Widget referencing a counting-route Service in `of`.
 pub fn widget_calling_a_counted_service_stops_test() {
   let #(code, lines, _) =
     generated(
@@ -203,7 +203,7 @@ pub fn widget_calling_a_counted_service_stops_test() {
   says(lines, counted_stop) |> should.be_true
 }
 
-/// 面の Component の `calls` が数える口の Service を名指す(ゲート 2 の P2-2)。
+/// Face Component `calls` referencing a counting-route Service.
 pub fn component_calls_a_counted_service_stops_test() {
   let #(code, lines, _) =
     generated_writing(cms, to_service(), [
@@ -216,7 +216,7 @@ pub fn component_calls_a_counted_service_stops_test() {
   says(lines, counted_stop) |> should.be_true
 }
 
-/// 面の Component の `reloads` の `read` が数える口の Service(`calls` は別の Service)(ゲート 2 の P2-2)。
+/// Face Component `reloads` `read` referencing a counting-route Service (while `calls` targets another Service).
 pub fn component_reloads_a_counted_service_stops_test() {
   let #(code, lines, _) =
     generated_writing(cms, to_service(), [
@@ -232,7 +232,7 @@ pub fn component_reloads_a_counted_service_stops_test() {
   says(lines, counted_stop) |> should.be_true
 }
 
-/// 数える口の Service を呼ぶ Component の字(`calls` と、足す `reloads` の行)。
+/// Helper returning Component source calling a counting-route Service (`calls` plus optional `reloads` line).
 fn component(calls: String, reloads: String) -> String {
   "//// 数える口の Service を呼ぶ Component(第 67 条の test)。
 
@@ -253,7 +253,7 @@ pub fn view(_it: resolve.Args) -> Element {
 "
 }
 
-// ── 入口の検査(子の node)────────────────────────────────────────────────────
+// -- Entry verification (child node) --------------------------------------------
 
 fn all_ok(output: String) -> Nil {
   let lines = string.split(output, "\n")
@@ -262,27 +262,27 @@ fn all_ok(output: String) -> Nil {
   { output != "" } |> should.be_true
 }
 
-/// 匿名は cookie の申告だけ、session の主体がいるブラウザの要求は同意だけ、API key・MCP は cookie だけ。
+/// Anonymous requests use cookie declarations only; signed-in browser requests use consent only; API key/MCP use cookies only.
 pub fn declaration_reads_the_account_consent_test() {
   check("read") |> all_ok
 }
 
-/// ★ の `judge` は写しの後に走り、入口ごとの例外で上書きできる。
+/// Hand-written `judge` runs after mapping and can override per-entrypoint exceptions.
 pub fn judge_hook_runs_after_the_mapping_test() {
   check("hook") |> all_ok
 }
 
-/// session の読みが、同意を持つアカウントの cookie に申告を焼き直す(`Set-Cookie` と `framework/browser` の行)。
+/// Session reads re-bake declarations onto the cookie for consenting accounts (`Set-Cookie` and `framework/browser` entry).
 pub fn session_read_bakes_the_declaration_test() {
   check("bake") |> all_ok
 }
 
-/// 焼けない(DB・鍵)とき応答はそのまま、log は 1 行で値を出さない。
+/// When re-baking fails (DB or key error), the response is unchanged and one log line is emitted without secret values.
 pub fn failed_bake_keeps_the_response_test() {
   check("fail") |> all_ok
 }
 
-/// `consent` の無い browser の宣言では読みも session の読みも前と同じ。
+/// Without `consent` on browser declarations, reads and session reads behave as before.
 pub fn plain_browser_is_unchanged_test() {
   check("plain") |> all_ok
 }

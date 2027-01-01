@@ -1,6 +1,6 @@
-//// yumemi-016-b15b(0.16.0 の便 B15b)── 冪等の外し `Idempotent(enabled: False)`・入口ごとの origin `Origins`・数える受け口の
-//// path の検査と、runtime が env を直に読まず `t.vars` / `t.secret` を読むこと。生成器(`idempotencyOff`・`origins` の表、
-//// record の判定 `reader.record_of`)と、入口の検査(`http.mjs`、子の node の `yumemi_016_b15b_check.mjs`)の両方を見る。
+//// 0.16.0 `Idempotent(enabled: False)`, per-entry `Origins`, pageview sink path checks,
+//// and reading `t.vars`/`t.secret` instead of raw env. Covers generated tables (`idempotencyOff`, `origins`),
+//// `reader.record_of`, and entry checks (`http.mjs` via `yumemi_016_b15b_check.mjs`).
 
 import glance
 import gleam/list
@@ -65,9 +65,9 @@ fn says(lines: List(String), text: String) -> Bool {
   list.any(lines, fn(line) { string.contains(line, text) })
 }
 
-// ── 生成:Idempotent ──────────────────────────────────────────────────────────
+// ── Generation: Idempotent ───────────────────────────────────────────────────
 
-/// `Idempotent(enabled: False)` は生成が通り(止めが外れた)、`idempotencyOff` の表が入口へ渡る。
+/// `Idempotent(enabled: False)` succeeds and emits the `idempotencyOff` table to the entry runtime.
 pub fn idempotent_off_is_generated_test() {
   let #(code, lines, http) =
     generated(intake(
@@ -84,7 +84,7 @@ pub fn idempotent_off_is_generated_test() {
   |> should.be_true
 }
 
-/// `enabled: True` は既定と同じで、表に出ない。
+/// `enabled: True` matches the default and is omitted from the table.
 pub fn idempotent_on_is_the_default_test() {
   let #(code, lines, http) =
     generated(intake(
@@ -95,7 +95,7 @@ pub fn idempotent_on_is_the_default_test() {
   string.contains(http, "idempotencyOff") |> should.be_false
 }
 
-/// 無い Service・読みの Service・True と False の両方は、宣言の矛盾(exit 4)。
+/// Unknown Service, read Service, or conflicting True/False entries fail with exit 4.
 pub fn idempotent_conflicts_stop_test() {
   let #(code, lines, _) =
     generated(intake(
@@ -113,9 +113,9 @@ pub fn idempotent_conflicts_stop_test() {
   |> should.be_true
 }
 
-// ── 生成:Origins ─────────────────────────────────────────────────────────────
+// ── Generation: Origins ──────────────────────────────────────────────────────
 
-/// `Origins` は生成が通り、`origins` の表(入口の名 -> env の名)が入口へ渡る。
+/// `Origins` succeeds and emits the `origins` table (entry name -> env name) to the entry runtime.
 pub fn origins_is_generated_test() {
   let #(code, lines, http) =
     generated(intake("server.Origins(entry: \"api\", env: \"API_ORIGINS\")"))
@@ -127,7 +127,7 @@ pub fn origins_is_generated_test() {
   |> should.be_true
 }
 
-/// 無い入口・同じ入口に 2 つは、宣言の矛盾(exit 4)。
+/// Unknown entry or duplicate entries fail with exit 4.
 pub fn origins_conflicts_stop_test() {
   let #(code, lines, _) =
     generated(intake(
@@ -139,7 +139,7 @@ pub fn origins_conflicts_stop_test() {
   |> should.be_true
 }
 
-/// 3 つの宣言を並べてよく、表は宣言の順。
+/// All three declarations may coexist; tables preserve declaration order.
 pub fn all_intake_words_together_test() {
   let #(code, lines, http) =
     generated(intake(
@@ -154,7 +154,7 @@ pub fn all_intake_words_together_test() {
   |> should.be_true
 }
 
-/// 宣言の無い app の `http_runtime.mjs` に、`idempotencyOff`・`origins` の語は出ない。
+/// Apps without declarations omit `idempotencyOff` and `origins` from `http_runtime.mjs`.
 pub fn undeclared_app_has_no_b15b_words_test() {
   let #(code, _, http) = generated([])
   code |> should.equal(0)
@@ -162,15 +162,15 @@ pub fn undeclared_app_has_no_b15b_words_test() {
   string.contains(http, "origins") |> should.be_false
 }
 
-// ── record の判定(back と live の 1 本)─────────────────────────────────────
+// ── Record classification (shared between back and live) ─────────────────────
 
 fn unit(path: String, text: String) -> source.Unit {
   let assert Ok(module) = glance.module(text)
   source.Unit(path: path, text: text, module: module)
 }
 
-/// `reader.record_of`:app の unit の、構成子 1 つ・欄が全部名付き・opaque でない型だけ。`gen/types/*` と `yumemi/*` は値型。
-/// `src/gen/` に手で置いた record も record(back と live が同じに読む ── B15a のゲート 2 の P1-1)。
+/// `reader.record_of`: app unit types with one constructor, all-named fields, non-opaque. `gen/types/*` and `yumemi/*` are value types.
+/// Hand-placed records under `src/gen/` also classify as records consistently across back and live.
 pub fn record_of_is_one_line_test() {
   let text =
     "pub type Meta {\n  Meta(a: String, b: Int)\n}\npub type Sum {\n  One(a: String)\n  Two(b: String)\n}\npub opaque type Hidden {\n  Hidden(a: String)\n}\npub type Bare {\n  Bare(String)\n}\npub type Box(a) {\n  Box(item: a)\n}\n"
@@ -190,11 +190,11 @@ pub fn record_of_is_one_line_test() {
   is("service/note_create", "Hidden") |> should.be_false
   is("service/note_create", "Bare") |> should.be_false
   is("service/no_such", "Meta") |> should.be_false
-  // 型引数のある record も record(back は語彙を導けず hook を促す、live は JSON で送る)
+  // Generic records also classify as records (back prompts for a hook; live sends as JSON)
   is("service/note_create", "Box") |> should.be_true
 }
 
-/// 型引数のある record の Args は、back が「型引数のある record」と言って exit 4(hook を促す)。
+/// Args using a generic record fail on back with exit 4 (prompting for a hook).
 pub fn record_with_type_parameters_stops_test() {
   let #(code, lines, _) =
     generated([
@@ -209,7 +209,7 @@ pub fn record_with_type_parameters_stops_test() {
   |> should.be_true
 }
 
-// ── 入口の検査(子の node)────────────────────────────────────────────────────
+// ── Entry checks (child Node) ────────────────────────────────────────────────
 
 fn all_ok(output: String) -> Nil {
   let lines = string.split(output, "\n")
@@ -218,37 +218,37 @@ fn all_ok(output: String) -> Nil {
   { output != "" } |> should.be_true
 }
 
-/// `idempotencyOff` の Service は冪等の記録を引かず書かない。宣言の無い Service は今までどおり。
+/// Services in `idempotencyOff` neither read nor write idempotency records; others keep existing behavior.
 pub fn idempotent_off_skips_the_record_test() {
   check("idempotent") |> all_ok
 }
 
-/// env を渡さず Target だけを渡しても、入口の host・cookie の domain・isolate の印・MCP の metadata と Bearer が引ける。
+/// Entry host, cookie domain, isolate marker, MCP metadata, and Bearer resolve from Target alone (without raw env).
 pub fn target_only_reaches_the_entry_test() {
   check("target") |> all_ok
 }
 
-/// browser の鍵は 32 字より短ければ無いのと同じ。
+/// Browser keys shorter than 32 characters are treated as absent.
 pub fn short_browser_key_is_refused_test() {
   check("keys") |> all_ok
 }
 
-/// `Origins` の入口の書きと socket の口は、env の origin の並びだけを通す。
+/// Writes and socket endpoints on `Origins` entries accept only origins listed in the env var.
 pub fn origins_limit_the_entry_test() {
   check("origins") |> all_ok
 }
 
-/// 数える受け口は path に `?`・`#` を持つ event を数えない。
+/// The pageview sink ignores events whose path contains `?` or `#`.
 pub fn pageview_path_is_a_pathname_test() {
   check("pageview") |> all_ok
 }
 
-/// `unnamed_type` の失敗は log に message を出す(SQLSTATE 22 は今までどおり出さない)。
+/// `unnamed_type` failures log their message (SQLSTATE class 22 remains suppressed).
 pub fn unnamed_type_message_is_logged_test() {
   check("log") |> all_ok
 }
 
-/// 画面の GET の送りが JSON の欄を JSON の 1 欄に載せ、空の List は `[]` を送る。
+/// Live GET submissions encode JSON fields as a single JSON param and send empty lists as `[]`.
 pub fn live_get_sends_json_fields_test() {
   check("live") |> all_ok
 }

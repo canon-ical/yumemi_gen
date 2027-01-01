@@ -1,24 +1,22 @@
-// yumemi-016-b13(0.16.0 B13)── 入口の検査を子の node で回す。`yumemi_016_b13_test_ffi.mjs` が
-// `node test/yumemi_016_b13_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。
-// `status`:業務の失敗の status は `failures.services`・`failures.status`・★ の `failure_status`・422 の順(表が無ければ前と同じ)。
-// `constraint`:DB の制約の違反(SQLSTATE 23)は `failures.constraints` の符号の業務の失敗に写る(★ の `failure` より先)。
-// `counted`:数える口の Service は route の表から引かない(別名の行も)。受け口からは呼ばれる。
-// `keys`:browser の鍵が無い・短くて署名できないとき、理由と binding の名の 1 行(値は出さない)。
-// `origins`:`Origins` の比べは scheme と host の小文字・既定の port の除去で揃え、外れたら 1 行(socket の口も要求の Origin を載せる)。宣言の無い入口は前と同じ。
-// `log`:`unnamed_type` の log の message に ★ の素の object の key は出ない。
+// Tests HTTP entry checks in a child Node process. Invoked by `yumemi_016_b13_test_ffi.mjs` as
+// `node test/yumemi_016_b13_check.mjs <which>`, printing one ok / NG line per check.
+// `status`: business failure status precedence is `failures.services`, `failures.status`, the app's `failure_status` hook, then 422.
+// `constraint`: DB constraint violations (SQLSTATE class 23) map via `failures.constraints` before the app's `failure` hook.
+// `counted`: pageview Services (including aliases) are excluded from routing and only invoked by the receiver.
+// `keys`: missing or short browser signing keys log one line with reason and binding name (never the key value).
+// `origins`: `Origins` matching normalizes scheme/host case and default ports, logging refusals (including WebSocket upgrades).
+// `log`: `unnamed_type` log messages omit raw keys of plain JS objects.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
+const { Outcome$Fail } = await import("../build/dev/javascript/yumemi/yumemi/step.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { target } = await import("../build/dev/javascript/yumemi/yumemi/server/target.mjs");
 
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
-class Fail { constructor(value) { this[0] = value; } }
-class Accepted {}
-class Args { constructor(...fields) { this.fields = fields; } }
+const Args$Args = (...fields) => ({ fields });
 const c = {
-  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), None: class {}, Some: class {}, toList: (items) => items,
+  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), toList: (items) => items,
   checked: (value) => value, scalar: {}, parse: (_scalar, value) => value, encode: (value) => value ?? null,
 };
 const longKey = "k".repeat(32);
@@ -30,23 +28,22 @@ const targetWith = (vars = {}, secrets = {}) => target({
 }, undefined);
 const write = { tag: "write" };
 const allow = [{ who: { tag: "anyone" }, at: { tag: "any_phase" }, owner: { tag: "no_owner" } }];
-const record = (name, extra = {}) => ({ name, method: "POST", path: "/api/" + name, module: { Args, effect: write, service: { allow } }, ...extra });
+const record = (name, extra = {}) => ({ name, method: "POST", path: "/api/" + name, module: { Args$Args, effect: write, service: { allow } }, ...extra });
 const entry = (name, extra = {}) => ({ name, prefix: "", hosts: ["H"], admit: { tag: "anonymous" }, subject: { tag: "any_subject" }, services: { tag: "all" }, ...extra });
 
 function build(extra = {}, calls = [], outcome = [{ done: true }]) {
   const runtime = {
-    step: { Fail, Accepted },
     run: async (_db, key) => { calls.push(key); return []; },
     invoke: async () => { calls.push("invoke"); return typeof outcome === "function" ? outcome() : outcome; },
     resolveSession: async () => null,
   };
   return http({
-    c, registry: [], attached: [], Ok, Error: Er, hosts: { api: "API_HOST", admin: "ADMIN_HOST" }, runtime, roles: {}, ports: {},
+    c, registry: [], attached: [], hosts: { api: "API_HOST", admin: "ADMIN_HOST" }, runtime, roles: {}, ports: {},
     accepted: {}, args: {}, modules: {}, phaseGates: {}, ...extra,
   });
 }
 const stateOf = (request, t, more = {}) => ({ request, url: new URL(request.url), target: t, trace: [], setCookies: [], pathArgs: {}, ...more });
-// console.error の行を集める(JSON の行は object に)
+// Captures console.error lines (parsing single JSON strings into objects).
 async function logged(fn) {
   const logs = [];
   const before = console.error;
@@ -68,10 +65,10 @@ async function status() {
   const plain = build({ hooks });
   check("without failures: the hook as before", plain.logicFailureStatus("note_edit", "not_found") === 499 && plain.logicFailureStatus("note_edit", "other") === 422, null);
   check("without failures nor hook: 422 as before", build().logicFailureStatus("note_edit", "not_found") === 422, null);
-  // Service の Fail を返す要求の応答
+  // HTTP response for a request returning a Service Fail outcome.
   const run = async (spec, name) => {
-    const s = stateOf(new Request("https://api.test/api/" + name, { method: "POST" }), targetWith({}), { record: record(name), rawArgs: {}, args: new Args() });
-    const response = await build(spec, [], () => new Fail({ tag: "not_found" })).execute(s);
+    const s = stateOf(new Request("https://api.test/api/" + name, { method: "POST" }), targetWith({}), { record: record(name), rawArgs: {}, args: Args$Args() });
+    const response = await build(spec, [], () => Outcome$Fail({ tag: "not_found" })).execute(s);
     return { status: response.status, body: await response.json() };
   };
   let got = await run({ failures: table, hooks }, "note_edit");
@@ -119,19 +116,19 @@ async function counted() {
   const pageviews = { api: { only: [], fields: [{ type: "path" }], sink: { type: "service", service: "pv" } } };
   const routed = async (spec, path) => {
     const h = build({ registry, ...spec });
-    const s = (await h.host({ request: new Request("https://api.test" + path, { method: "POST" }), target: t }, entries))[0];
+    const s = Result$Ok$0(await h.host({ request: new Request("https://api.test" + path, { method: "POST" }), target: t }, entries));
     const outcome = await h.route(s);
-    return outcome instanceof Ok ? outcome[0].record.name : outcome[0].status;
+    return Result$isOk(outcome) ? Result$Ok$0(outcome).record.name : Result$Error$0(outcome).status;
   };
   check("the counted Service is not routed (404)", await routed({ pageviews }, "/api/pv") === 404, null);
   check("an alias row of the counted Service is not routed (404)", await routed({ pageviews }, "/api/pv_alt") === 404, null);
   check("another Service is routed as before", await routed({ pageviews }, "/api/note_create") === "note_create", null);
   check("without a ToService pageview the same Service is routed as before", await routed({}, "/api/pv") === "pv", null);
   check("a Store pageview does not take a Service out", await routed({ pageviews: { api: { ...pageviews.api, sink: { type: "store", resolve: "pv", rollupBy: [], excludeWhen: [] } } } }, "/api/pv") === "pv", null);
-  // `Internal` の Service(数える口でない)の行は path が null。route の表から外れ、他の route は引ける
+  // Internal (non-pageview) Services have path: null; excluded from routing without breaking other routes.
   const inner = async (path) => { try { return await routed({ registry: [...registry, record("inner", { path: null })] }, path); } catch (error) { return "threw: " + error.message; } };
   check("an Internal Service (path null) does not break the other routes", await inner("/api/note_create") === "note_create", await inner("/api/note_create"));
-  // 受け口は同じ Service を呼ぶ
+  // The pageview receiver still invokes the same Service.
   const calls = [];
   const h = build({ registry, args: { pv: [["path", ["text"]]] }, pageviews }, calls);
   const request = new Request("https://api.test/_yumemi/pageviews", { method: "POST", body: JSON.stringify({ id: "00000000-0000-4000-8000-000000000000", path: "/a" }) });
@@ -159,9 +156,9 @@ async function origins() {
   const entries = [entry("api"), entry("admin")];
   const run = async (declared, value, origin, url = "https://admin.test/x") => {
     const h = build(declared ? { origins: { admin: "ADMIN_ORIGINS" } } : {});
-    const s = (await h.host({ request: new Request(url, { method: "POST", headers: origin ? { origin } : {} }), target: t(value) }, entries))[0];
+    const s = Result$Ok$0(await h.host({ request: new Request(url, { method: "POST", headers: origin ? { origin } : {} }), target: t(value) }, entries));
     const { value: outcome, logs } = await logged(() => h.origin(s));
-    return { status: outcome instanceof Ok ? 200 : outcome[0].status, logs };
+    return { status: Result$isOk(outcome) ? 200 : Result$Error$0(outcome).status, logs };
   };
   check("an upper-case env host matches", (await run(true, "Admin.Test", "https://admin.test")).status === 200, null);
   check("an env with the default port :443 matches", (await run(true, "https://admin.test:443", "https://admin.test")).status === 200, null);
@@ -181,13 +178,13 @@ async function origins() {
   check("undeclared: the comparison is unchanged (exact) and has no line", got.status === 403 && got.logs.length === 0, got);
   got = await run(false, undefined, "https://api.test");
   check("undeclared: an app host origin passes as before", got.status === 200, got);
-  // socket の口
+  // WebSocket upgrade endpoint
   const socket = async (origin) => {
     const h = build({ origins: { admin: "ADMIN_ORIGINS" } });
     const live = target({ after: null, secret: async (name) => name === "YUMEMI_LIVE_KEY" ? longKey : null,
       vars: (name) => ({ API_HOST: "api.test", ADMIN_HOST: "admin.test", ADMIN_ORIGINS: "Face.Test:443" })[name],
       outbox: null, limit: async () => true, signal: { publish: async () => 0, accept: async () => new Response(null) }, app: null, assets: null }, undefined);
-    const s = (await h.host({ request: new Request("https://admin.test/_yumemi/live", { headers: { upgrade: "websocket", origin } }), target: live }, entries))[0];
+    const s = Result$Ok$0(await h.host({ request: new Request("https://admin.test/_yumemi/live", { headers: { upgrade: "websocket", origin } }), target: live }, entries));
     s.live = true; s.resolved = null; s.browser = null; s.at = new Date().toISOString();
     const { value, logs } = await logged(() => h.execute(s));
     return { status: value.status, reasons: logs.map((line) => line.reason), lines: logs.length, origins: logs.map((line) => line.origin) };

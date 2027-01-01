@@ -1,5 +1,5 @@
-//// 束1 ── `src/gen/types/*.gleam`。types.gleam の `Spec` 1つにつき1 module。
-//// Range だけ Int を包み、他は String を包む(yumemi/spec.validate の入口の型)。
+//// Value type emitter: generates `src/gen/types/*.gleam`, one module per `Spec` in `types.gleam`.
+//// `Range` wraps `Int`; all other specs wrap `String` (matching `yumemi/spec.validate`'s input type).
 
 import gleam/list
 import gleam/string

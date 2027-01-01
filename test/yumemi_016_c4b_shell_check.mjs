@@ -1,9 +1,9 @@
-// yumemi-016-c4b(0.16.0)── 生成の `shell.lambda.mjs` を node で import し、偽の Function URL・SQS・Scheduler の event を流す。
-// `gen/fixtures/lambda_target`(article の back に指し先 [Workers, Lambda] と cron の式 2 つ)を生成器(compile 済みの
-// `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)で生成し、殻と版の印だけを、Gleam の build の形の木(`<work>/app/gen/`、
-// `<work>/yumemi` は yumemi の build への symlink)に置く。殻が import する app の生成物(dispatch・run・cron の仕事・
-// sweep・consume)は偽の module を置き、DB(`driver.mjs`)は偽に差す。偽の `awslambda` は PoC P4 の実機の振る舞い
-// (chunk を 1 つも書かなければ status と header を捨てる・投げは成功に化ける)を真似る。1 行 1 件の ok / NG。
+// Imports generated `shell.lambda.mjs` in Node and feeds fake Function URL, SQS, and Scheduler events.
+// Generates `gen/fixtures/lambda_target` (article backend with `[Workers, Lambda]` and two crons) using compiled
+// `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`, placing the shell and build stamp in a mock Gleam build tree
+// (`<work>/app/gen/`, `<work>/yumemi` symlinked to yumemi build). Stubs app modules (dispatch, run, cron jobs,
+// sweep, consume) and DB (`driver.mjs`). Uses a fake `awslambda` mimicking real streaming behavior
+// (empty writes drop status/headers; throws look like success). Prints one ok/NG per line.
 import fs from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
@@ -15,16 +15,18 @@ const work = path.join(root, "build", "c4b-shell");
 const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
 
-// ── 生成と木 ───────────────────────────────────────────────────────────────────
+// -- Generate and mock tree ------------------------------------------------------
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const app = path.join(work, "src-app");
 fs.cpSync(path.join(root, "gen/fixtures/lambda_target"), app, { recursive: true });
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/gleam.mjs")).href);
+const { arrayOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/codec.mjs")).href);
 const gen = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href);
 const made = gen.generate(app);
-const files = made.isOk() ? made[0][0].toArray() : [];
+const files = Result$isOk(made) ? arrayOf(Result$Ok$0(made)[0]) : [];
 const text = (p) => files.find((f) => f.path === p)?.text;
-check("generate:lambda_target が shell.lambda.mjs・targets.json・build.mjs を書く", Boolean(text("src/gen/shell.lambda.mjs") && text("src/gen/targets.json") && text("src/gen/build.mjs")), made.isOk() ? files.map((f) => f.path).filter((p) => p.startsWith("src/gen/") && !p.includes("/", 8)) : JSON.stringify(made[0]));
+check("generate:lambda_target が shell.lambda.mjs・targets.json・build.mjs を書く", Boolean(text("src/gen/shell.lambda.mjs") && text("src/gen/targets.json") && text("src/gen/build.mjs")), Result$isOk(made) ? files.map((f) => f.path).filter((p) => p.startsWith("src/gen/") && !p.includes("/", 8)) : JSON.stringify(Result$Error$0(made)));
 const targets = JSON.parse(text("src/gen/targets.json") ?? "{}");
 
 const gendir = path.join(work, "app", "gen");
@@ -32,13 +34,13 @@ fs.mkdirSync(path.join(gendir, "entry"), { recursive: true });
 fs.symlinkSync(path.join(root, "build/dev/javascript/yumemi"), path.join(work, "yumemi"));
 fs.writeFileSync(path.join(gendir, "shell.lambda.mjs"), text("src/gen/shell.lambda.mjs") ?? "");
 fs.writeFileSync(path.join(gendir, "build.mjs"), text("src/gen/build.mjs") ?? "");
-// 偽の app の生成物。呼ばれたものを globalThis.c4b に溜める
+// Stub generated app modules; records invocations in `globalThis.c4b`.
 fs.writeFileSync(path.join(gendir, "entry/http.mjs"), `export async function dispatch(s){const c=globalThis.c4b;c.dispatch.push({url:s.request.url,method:s.request.method,target:s.target,env:s.env});
  if(s.request.method==='POST'){await s.db.query("INSERT INTO framework.outbox (id) VALUES ($1)",['row-1'],'outbox');return new Response(null,{status:202});}
  if(new URL(s.request.url).pathname==='/api/redirect') return new Response(null,{status:302,headers:{location:'/api/next'}});
  return new Response('{"ok":true}',{status:200,headers:{'content-type':'application/json'}});}\n`);
-// 起床の鍵(yumemi-016-c5)は毎回取れる(1 回だけ走らせる振る舞いは yumemi_016_c5_check.mjs が見る)
-// AppSystem の HTTP の口(yumemi-016-c9)が session の口も import する
+// Cron lease always succeeds here (once-only behavior is tested in `yumemi_016_c5_check.mjs`).
+// `AppSystem` HTTP handler also imports session helpers.
 fs.writeFileSync(path.join(gendir, "runtime.mjs"), `export async function run(db,name,params){globalThis.c4b.run.push(name);return name==='framework/cron_lease_take'?[{'?column?':1}]:[];}\nexport async function issueSession(){}\nexport async function resolveSession(){}\nexport async function revokeParty(){}\n`);
 fs.writeFileSync(path.join(gendir, "cron_runtime.mjs"), `export async function listArticle(db,t){const c=globalThis.c4b;c.jobs.push({job:'listArticle',t});if(c.jobThrows)throw new Error('job failed with a value 9876');}\n`);
 fs.writeFileSync(path.join(gendir, "queue_runtime.mjs"), `export async function sweep(db,t){globalThis.c4b.sweep.push(t);return 0;}
@@ -55,7 +57,7 @@ registerHooks({
   },
 });
 
-// ── 偽の awslambda(yumemi_016_c4b_lambda_check.mjs と同じ真似)─────────────────────────────
+// -- Fake awslambda (same simulation as yumemi_016_c4b_lambda_check.mjs) -------
 class FakeStream extends EventEmitter {
   constructor() {
     super();
@@ -86,7 +88,7 @@ globalThis.awslambda = {
 };
 const SECRET = "origin-secret-for-the-shell";
 Object.assign(process.env, { PUBLIC_HOST: "www.example.com", ADMIN_HOST: "admin.example.com", DATABASE_URL: "postgres://fake", AWS_ACCESS_KEY_ID: "ASIAEXAMPLE", AWS_SECRET_ACCESS_KEY: "aws-secret-example", AWS_SESSION_TOKEN: "token-example", AWS_REGION: "ap-northeast-1" });
-// 偽の Secrets Manager:殻は targets.json の秘密(YUMEMI_ORIGIN_SECRET)を GetSecretValue で読む。env の字には置かない
+// Fake Secrets Manager: shell loads secrets listed in targets.json (`YUMEMI_ORIGIN_SECRET`) via GetSecretValue, not plain env vars.
 const secretReads = [];
 globalThis.fetch = async (url, init) => {
   const target = init?.headers?.["x-amz-target"];
@@ -169,7 +171,7 @@ const httpEvent = (method, rawPath, over = {}) => ({
   check("知らない event:投げずに log の 1 行", u.thrown === null && logs.length === 1 && JSON.parse(logs[0]).entry === "unknown", logs);
 }
 
-// ── 殻の表と targets.json が揃う ────────────────────────────────────────────────
+// -- Shell table matches targets.json --------------------------------------------
 {
   const shellText = text("src/gen/shell.lambda.mjs") ?? "";
   const crons = targets.crons?.map((c) => `{workers:'${c.workers}',scheduler:'${c.scheduler}'}`).join(",");

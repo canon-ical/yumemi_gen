@@ -1,13 +1,13 @@
-// 0.16.0 K3 ── `test/yumemi_016_k3_check.mjs`(Playwright と生成器)を子の node で 1 回回す。
+// Runs `test/yumemi_016_k3_check.mjs` (Playwright and generator) once in a child Node process.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 let output = null;
 
-/// `test/yumemi_016_k3_check.mjs` の出力(1 行 1 件の ok / NG)。test が同じ 1 回の走りを見る(Hex の rate limit を避ける)。
-/// 子が 0 以外で終わったら、stdout・stderr の全文を `build/k3-fx/check-child.txt` に残し、NG の 1 行にその path と
-/// stderr の肝の行(`…Error: …` と、投げた所の `at file:///…:行`)を載せる(k3f:test が拾うのは 1 行だけ)。
+/// Output lines of `test/yumemi_016_k3_check.mjs` (one ok / NG per line), cached across tests to avoid Hex rate limits.
+/// If the child exits non-zero, writes full stdout/stderr to `build/k3-fx/check-child.txt` and includes that path plus
+/// the key stderr lines (`...Error: ...` and `at file:///...:line`) in the NG line.
 export function k3_check() {
   if (output !== null) return output;
   const result = spawnSync(process.execPath, [path.resolve("test/yumemi_016_k3_check.mjs")], { encoding: "utf8", timeout: 600000 });

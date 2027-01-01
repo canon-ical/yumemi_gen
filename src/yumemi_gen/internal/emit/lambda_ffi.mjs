@@ -1,11 +1,14 @@
-// yumemi-016-c4b ── app の ★ の file を読む。版の印の hash(`emit/lambda`)と、★ が Workers の部品に触れている警告が使う。
-// 読むのは `src/` の下の生成の印 `//// GENERATED` を持たない file(拡張子によらない。`.gleam` は reader の unit が持つので外す。
-// `node_modules`・`build` は外す)と、app の `manifest.toml`(依存の版)。道は app の dir からの道(`src/hooks.mjs`・`manifest.toml`)
-// で、名の順に並べる。JS(`.mjs`・`.js`・`.cjs`)と `manifest.toml` は字のまま、ほかは `sha256:<hex>`(byte の hash)を返す。
+// Read app-owned files for version hashing (in `emit/lambda`) and warnings about direct
+// references to Workers runtime primitives.
+// Reads files under `src/` that do not start with `//// GENERATED` (excluding `.gleam`, which
+// the reader unit handles, as well as `node_modules` and `build`) plus `manifest.toml` for
+// dependency versions. Paths are relative to `appDir` (e.g. `src/hooks.mjs`, `manifest.toml`)
+// and sorted lexicographically. JS files (`.mjs`, `.js`, `.cjs`) and `manifest.toml` are returned
+// as UTF-8 text; other files are returned as `sha256:<hex>`.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { toList } from "../../../gleam.mjs";
+import { listOf } from "../list_ffi.mjs";
 
 const scripts = /\.(mjs|js|cjs)$/;
 
@@ -36,16 +39,17 @@ export function star_scripts(appDir) {
     found.push(["manifest.toml", fs.readFileSync(path.join(appDir, "manifest.toml"), "utf8")]);
   } catch {}
   found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return toList(found);
+  return listOf(found);
 }
 
-// 警告の頭に出す app の名:道を解いてから最後の名(`cd api && gleam run -m yumemi/gen -- . ..` の `.` は `api`)
+// Display label for warnings: last path segment after resolving (e.g. `.` inside `api/` becomes `api`).
 export function app_label(dir) {
   return path.basename(path.resolve(dir)) || "app";
 }
 
-// 面の静的な file(yumemi-016-c8)── `<面の dir>/priv/static` の下の file を (`/` から始まる道, byte の sha256 の頭 12 桁) で、
-// 道の順に返す。Workers の assets が配らない設定の file(根の `_headers`・`_redirects`・`.assetsignore`)は外す。dir が無ければ空。
+// Static assets for a face: lists files under `<faceDir>/priv/static` as [leadingSlashPath, sha256Prefix12]
+// sorted by path. Excludes Workers asset config files (`/_headers`, `/_redirects`, `/.assetsignore`).
+// Returns an empty list if the directory does not exist.
 const assetConfig = new Set(["/_headers", "/_redirects", "/.assetsignore"]);
 
 export function static_files(faceDir) {
@@ -70,5 +74,5 @@ export function static_files(faceDir) {
   };
   walk(base);
   found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return toList(found);
+  return listOf(found);
 }

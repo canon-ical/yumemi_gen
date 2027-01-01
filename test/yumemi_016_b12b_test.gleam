@@ -1,6 +1,6 @@
-//// yumemi-016-b12b(0.16.0 の便 B12b)── 鍵の替え(cron の `Rekey(seal:)`)と照合の値(`secret.lookup(value, label)`)。
-//// 生成器は fixture `gen/fixtures/seals` の写しに `Rekey` を足して回し(commit した fixture は変えない)、包み直し・途中で落ちた
-//// 起床・2 回目の起床・Lambda の Target・照合の値は子の node の `yumemi_016_b12b_check.mjs` が回す。
+//// 0.16.0 key rotation (cron `Rekey(seal:)`) and lookup hashes (`secret.lookup(value, label)`).
+//// Generator tests copy `gen/fixtures/seals` and add `Rekey` (fixture left unchanged).
+//// Rewrapping, mid-page crash recovery, idempotent reruns, Lambda target, and lookup hashes run in `yumemi_016_b12b_check.mjs`.
 
 import gleam/list
 import gleam/string
@@ -22,7 +22,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b12b_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 診断の文, 書いた file の (道, 字))。
+/// Copy `from`, apply `edits`, and generate. Returns (exit_code, diagnostics, written (path, content) pairs).
 fn generated(
   edits: List(#(String, String, String)),
 ) -> #(Int, List(String), List(#(String, String))) {
@@ -47,7 +47,7 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   }
 }
 
-/// 子の node の出力が 1 件以上の ok を持ち、NG を持たない。
+/// Assert child Node output has at least one `ok` and no `NG` lines.
 fn all_ok(which: String) {
   let text = check(which)
   #(which, string.contains(text, "ok ")) |> should.equal(#(which, True))
@@ -67,10 +67,10 @@ fn with_rekey(seal: String) -> #(String, String, String) {
   )
 }
 
-// ── 生成 ──────────────────────────────────────────────────────────────────────
+// ── Generation ───────────────────────────────────────────────────────────────
 
-/// `Rekey(seal: "chat")` を足した app:待ちの行(B12b)で止まらず、SQL の既定 3 文、cron の仕事 `rekeyChat`(framework の
-/// `cron.rekey` に封じの名と KEK の名と `run`・`statement` を渡す)、Workers と Lambda の殻の式の分岐に仕事が入る。
+/// App adding `Rekey(seal: "chat")`: emits 3 default SQL statements, cron job `rekeyChat` (passing seal name,
+/// KEK name, `run`, and `statement` to `cron.rekey`), and dispatches the job in both Workers and Lambda shells.
 pub fn rekey_is_generated_test() {
   let #(code, lines, files) = generated([with_rekey("chat")])
   code |> should.equal(0)
@@ -121,7 +121,7 @@ pub fn rekey_is_generated_test() {
   |> should.be_true
 }
 
-/// 指し先を宣言しない app の殻は、他の仕事と同じく `(db,t)` で呼ぶ。
+/// Apps without declared targets invoke the job with `(db, t)` like other jobs.
 pub fn rekey_without_targets_test() {
   let #(code, _, files) =
     generated([
@@ -144,7 +144,7 @@ pub fn rekey_without_targets_test() {
   |> should.be_true
 }
 
-/// `Rekey` の無い app(commit した seals の fixture のまま):包み直しの SQL も `statement` の import も出ない。
+/// Apps without `Rekey` (unmodified seals fixture) emit neither rewrap SQL nor the `statement` import.
 pub fn without_rekey_nothing_is_added_test() {
   let #(code, _, files) = generated([])
   code |> should.equal(0)
@@ -158,7 +158,7 @@ pub fn without_rekey_nothing_is_added_test() {
   jobs |> string.contains("cron.rekey") |> should.be_false
 }
 
-// ── 第 84 条 ──────────────────────────────────────────────────────────────────
+// ── Rule 84 ──────────────────────────────────────────────────────────────────
 
 fn clause_88(edits: List(#(String, String, String))) -> List(String) {
   let #(code, lines, _) = generated(edits)
@@ -166,7 +166,7 @@ fn clause_88(edits: List(#(String, String, String))) -> List(String) {
   list.filter(lines, fn(line) { string.contains(line, "(article 84)") })
 }
 
-/// `Rekey` の `seal` が `seals` に無い・その封じが `previous` を持たない。どちらも exit 4 の第 84 条。
+/// `Rekey` referencing an unknown seal or a seal without `previous` fails rule 84 with exit 4.
 pub fn clause_88_test() {
   clause_88([with_rekey("room")])
   |> list.any(fn(line) {
@@ -189,7 +189,7 @@ pub fn clause_88_test() {
   |> should.be_true
 }
 
-// ── runtime(子の node)────────────────────────────────────────────────────────
+// ── Runtime (child Node) ─────────────────────────────────────────────────────
 
 pub fn rekey_test() {
   all_ok("rekey")

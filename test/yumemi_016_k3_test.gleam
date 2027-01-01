@@ -1,6 +1,6 @@
-//// 0.16.0 K3(kit の便 3)── 逃げ道の上げ口 `yumemi.upload`(印 7)、`attr.sandbox`(印 8)、Style の `Hide`(印 4 の表示の語)。
-//// browser と生成器で見る所は `yumemi_016_k3_check.mjs`(1 回の走りを語ごとの test が読む)。
-//// r2:Service を名指す `css.SentOk`(生成の `gen/live/<service>` の `succeeded`)、上げの失敗の `status`。
+//// Tests for `yumemi.upload`, `attr.sandbox`, and Style `Hide`.
+//// Browser and generator checks live in `yumemi_016_k3_check.mjs` (a single run shared across tests).
+//// Also covers `css.SentOk` (generated `succeeded` on `gen/live/<service>`) and upload error `status`.
 
 import glance
 import gleam/list
@@ -23,7 +23,7 @@ import yumemi_gen/internal/stop
 @external(javascript, "./yumemi_016_k3_test_ffi.mjs", "k3_check")
 fn k3_check() -> String
 
-/// check の出力のうち `prefix` で始まる名の行が 1 つ以上あり、どれも ok か。
+/// True if at least one line prefixed with `prefix` exists and all such lines are ok.
 fn checked(prefix: String) -> Nil {
   let lines =
     k3_check()
@@ -47,9 +47,9 @@ fn frame(allows: List(attr.Sandbox)) -> String {
   el.to_string(html.iframe_([attr.sandbox(allows)], []))
 }
 
-// ── 印 8 attr.sandbox ──────────────────────────────────────────────────────
+// ── attr.sandbox ─────────────────────────────────────────────────────────────
 
-/// heaven_frame の 4 語は書いた順に空白で繋がる。
+/// The 4 tokens for `heaven_frame` are joined by spaces in declaration order.
 pub fn sandbox_heaven_frame_allows_test() {
   frame([
     attr.AllowScripts,
@@ -62,25 +62,25 @@ pub fn sandbox_heaven_frame_allows_test() {
   )
 }
 
-/// 空の list は値の空の `sandbox`(全部を禁じる)。属性を落とさない。
+/// An empty list emits a bare `sandbox` attribute (forbids everything) rather than omitting it.
 pub fn sandbox_empty_forbids_all_test() {
   frame([]) |> should.equal("<iframe sandbox></iframe>")
 }
 
-/// 重なった語は 1 つ、字は値の escape を通る(語は型なので素の字は入らない)。
+/// Duplicate tokens are deduplicated and values are escaped (typed tokens prevent raw strings).
 pub fn sandbox_repeated_allow_once_test() {
   frame([attr.AllowForms, attr.AllowForms, attr.AllowModals])
   |> should.equal("<iframe sandbox=\"allow-forms allow-modals\"></iframe>")
 }
 
-/// SSR の字と、断片を `morph` で当てた client の字が同じ。12 語はどれも browser が知る語。
+/// SSR output matches the client output after `morph`; all 12 tokens are recognized by the browser.
 pub fn sandbox_ssr_and_client_in_browser_test() {
   checked("sandbox:")
 }
 
-// ── 印 4 Hide ────────────────────────────────────────────────────────────
+// ── Hide ─────────────────────────────────────────────────────────────────────
 
-/// `Hide` は `display: none`。`State(Succeeded, [Hide])` は `:state(ok)` と写しの `data-yumemi-state` の 2 通り。
+/// `Hide` emits `display: none`. `State(Succeeded, [Hide])` emits both `:state(ok)` and `data-yumemi-state`.
 pub fn hide_in_succeeded_state_css_test() {
   let #(text, name) =
     sketch_css.collect(fn() {
@@ -104,7 +104,7 @@ pub fn hide_in_succeeded_state_css_test() {
   string.contains(text, "display: flex;") |> should.be_true
 }
 
-/// `Responsive` の中の `State(Succeeded, [Hide])` も 2 通りの選択子で出る。
+/// `State(Succeeded, [Hide])` inside `Responsive` also emits both selector forms.
 pub fn hide_in_responsive_state_css_test() {
   let #(text, _) =
     sketch_css.collect(fn() {
@@ -119,21 +119,21 @@ pub fn hide_in_responsive_state_css_test() {
   string.contains(text, "display: none;") |> should.be_true
 }
 
-/// 実の browser で、状態の規則が同じ class の Flow(flex・grid)に勝ち、状態が替われば戻る。
+/// In a real browser, the state rule overrides `Flow` (`flex`/`grid`) on the same class and reverts when state changes.
 pub fn hide_beats_generated_display_in_browser_test() {
   checked("Hide:")
 }
 
-// ── 印 7 yumemi.upload ─────────────────────────────────────────────────────
+// ── yumemi.upload ────────────────────────────────────────────────────────────
 
-/// 面の逃げ道と kit の逃げ道(`<kit>.<name>`)の両方に `upload` と `block` が渡り、`upload(file)` が key を返す。
+/// Both face escapes and kit escapes (`<kit>.<name>`) receive `upload` and `block`; `upload(file)` returns the key.
 pub fn upload_reaches_face_and_kit_escapes_test() {
   checked("upload:")
   checked("page:")
 }
 
-/// 逃げ道のある面(article の public)の束ねた client.mjs は `upload` を渡し、逃げ道の無い面(cms の public)の
-/// client.mjs は `yumemi:` の行を持たない(commit した fixture。基点の生成物との差は results に)。
+/// Bundled `client.mjs` for a face with escapes (`article` public) passes `upload`; a face without escapes
+/// (`cms` public) has no `yumemi:` line.
 pub fn upload_only_on_faces_with_escapes_test() {
   let assert Ok(article) =
     simplifile.read(
@@ -143,22 +143,22 @@ pub fn upload_only_on_faces_with_escapes_test() {
   let assert Ok(cms) =
     simplifile.read("gen/fixtures/cms/public/priv/static/_yumemi/client.mjs")
   string.contains(cms, "yumemi:{") |> should.be_false
-  // 上げ先の path は runtime の 1 か所(逃げ道の口には出ない)
+  // The upload endpoint path lives in one place inside the runtime (not exposed on the escape handle).
   let assert Ok(runtime) =
     simplifile.read("build/dev/javascript/yumemi/yumemi/front/interactive.mjs")
   string.split(runtime, "\"/api/blobs\"") |> list.length |> should.equal(2)
 }
 
-// ── 4 新しい語は条文の判定を変えない ─────────────────────────────────────────────
+// ── New vocabulary leaves existing diagnostics unchanged ─────────────────────
 
-/// article の写しの Block に新しい語を書いても、生成器の exit・逃げ道と生の CSS の行・束ねた client.mjs が同じ。
+/// Adding the new vocabulary to a copied `article` Block leaves exit code, diagnostics, and bundled `client.mjs` unchanged.
 pub fn new_words_keep_generator_verdicts_test() {
   checked("gen:")
 }
 
-// ── 印 4 SentOk(r2、案 A)───────────────────────────────────────────────────
+// ── SentOk ───────────────────────────────────────────────────────────────────
 
-/// `State(SentOk(service), [Hide])` は `ok` と `sent-<service>` の両方が立つ間だけ(`:state()` と写しの 2 通り)。
+/// `State(SentOk(service), [Hide])` matches only when both `ok` and `sent-<service>` are active (`:state()` and mirror).
 pub fn sent_ok_names_the_service_css_test() {
   let #(text, name) =
     sketch_css.collect(fn() {
@@ -183,11 +183,11 @@ pub fn sent_ok_names_the_service_css_test() {
       <> ":is([data-yumemi-state~=\"ok\"][data-yumemi-state~=\"sent-article_publish\"] *) {\n      display: none;",
   )
   |> should.be_true
-  // 名指しの無い `ok` だけの規則は出ない
+  // No bare `ok`-only rule is emitted.
   string.contains(text, ":is(:state(ok) *)") |> should.be_false
 }
 
-/// `Responsive` の中でも 2 通りの選択子で出る。Service の名でない字は規則を出さない。
+/// Inside `Responsive`, both selector forms are emitted. Non-service names emit no rules.
 pub fn sent_ok_in_responsive_and_bad_name_test() {
   let #(text, _) =
     sketch_css.collect(fn() {
@@ -216,7 +216,7 @@ pub fn sent_ok_in_responsive_and_bad_name_test() {
   string.contains(bad, "display: none") |> should.be_false
 }
 
-/// `Responsive` の中でも、Service の名でない字は規則を 1 つも出さない(`component_state_in_media` の柵)。
+/// Inside `Responsive`, invalid service names emit no rules (`component_state_in_media` guard).
 pub fn sent_ok_bad_name_in_responsive_no_rule_test() {
   let #(bad, _) =
     sketch_css.collect(fn() {
@@ -233,7 +233,7 @@ pub fn sent_ok_bad_name_in_responsive_no_rule_test() {
   string.contains(bad, "sent-") |> should.be_false
 }
 
-/// 生成の live module は `succeeded` を `css.SentOk("<service>")` で出す(commit した fixture の生成物)。
+/// Generated live modules emit `succeeded` as `css.SentOk("<service>")` (committed fixture output).
 pub fn live_module_carries_succeeded_test() {
   let assert Ok(text) =
     simplifile.read(
@@ -246,8 +246,8 @@ pub fn live_module_carries_succeeded_test() {
   |> should.be_true
 }
 
-/// 送り 2 つの Component で、名指した Service の成功の間だけ隠れ、もう一方の成功・失敗では隠れない(実の Chromium と
-/// 実の runtime の送り)。生成した face が `publish.succeeded` で型検査を通る。
+/// In a two-submission Component, hiding applies only while the named Service succeeds (verified in real Chromium
+/// with real runtime requests), and the generated face type-checks with `publish.succeeded`.
 pub fn sent_ok_two_sends_in_browser_test() {
   checked("SentOk:")
   checked("gen: the worded copy")
@@ -255,7 +255,7 @@ pub fn sent_ok_two_sends_in_browser_test() {
   checked("gen: the worded face")
 }
 
-// ── 第 3 条:SentOk は ★ と kit から字で書けない ─────────────────────────────────
+// ── Restriction: `SentOk` cannot be constructed directly by faces or kits ────
 
 const fixture = "gen/fixtures/article"
 
@@ -266,7 +266,7 @@ fn unit(path: String, text: String) -> source.Unit {
   source.Unit(path: path, text: text, module: module)
 }
 
-/// fixture の public に `extra` を足して(同じ path は替えて)読んだ、面の条文の停止。
+/// Face diagnostics after adding `extra` to the `article` fixture's public face (replacing matching paths).
 fn notes_with(extra: List(source.Unit)) -> List(stop.Note) {
   let assert Ok(back_units) = source.load(fixture)
   let assert Ok(app) = reader.read(back_units)
@@ -321,7 +321,7 @@ pub const after_send: List(#(service.Service, live.After(route.Route))) = [
 
 "
 
-/// 通る形:生成の live module の `succeeded` で名指す(const の class)。
+/// Allowed: referencing `succeeded` from the generated live module (const class).
 pub fn sent_ok_through_live_module_does_not_stop_test() {
   let notes =
     notes_with([
@@ -337,7 +337,7 @@ pub fn sent_ok_through_live_module_does_not_stop_test() {
   with(notes, "(article 3)") |> should.equal([])
 }
 
-/// ★ の probe の第 3 条の停止(1 件で、`css.SentOk` を名指し、probe の path が付く)を見る。
+/// Asserts a single restriction diagnostic naming `css.SentOk` and the probe path.
 fn star_stops_once(imports_css: String, body: String) -> Nil {
   let notes =
     notes_with([
@@ -356,7 +356,7 @@ fn star_stops_once(imports_css: String, body: String) -> Nil {
   stop.worst(found) |> should.equal(4)
 }
 
-/// 止まる形:★ が `css.SentOk("…")` を直に書く(const の中)。
+/// Rejected: face writes `css.SentOk("…")` directly in a const.
 pub fn sent_ok_written_by_hand_stops_test() {
   star_stops_once(
     "import yumemi/front/css\n",
@@ -364,7 +364,7 @@ pub fn sent_ok_written_by_hand_stops_test() {
   )
 }
 
-/// 止まる形:unqualified の別名(`{SentOk as Ok2}`)で書く。別名は元の名へ戻して照らす。
+/// Rejected: unqualified alias (`{SentOk as Ok2}`); aliases are resolved back to the original name.
 pub fn sent_ok_aliased_stops_test() {
   star_stops_once(
     "import yumemi/front/css.{SentOk as Ok2}\n",
@@ -372,7 +372,7 @@ pub fn sent_ok_aliased_stops_test() {
   )
 }
 
-/// 止まる形:record update(`css.SentOk(..i, service: "…")`)で生成の `succeeded` の名を書き替える。
+/// Rejected: record update (`css.SentOk(..i, service: "…")`) overwriting the generated `succeeded` name.
 pub fn sent_ok_record_update_stops_test() {
   star_stops_once(
     "import yumemi/front/css\n",
@@ -383,7 +383,7 @@ pub fn sent_ok_record_update_stops_test() {
   )
 }
 
-/// kit の module が `css.SentOk("…")` を書いても第 3 条で止まる。
+/// Rejected: kit module writing `css.SentOk("…")` directly.
 pub fn sent_ok_in_kit_stops_test() {
   let notes =
     front.kit_unit_notes(
@@ -400,7 +400,7 @@ pub fn sent_ok_in_kit_stops_test() {
   stop.worst(found) |> should.equal(4)
 }
 
-/// kit の module が record update で `SentOk` を作っても第 3 条で止まる(qualified と unqualified)。
+/// Rejected: kit module constructing `SentOk` via record update (qualified and unqualified).
 pub fn sent_ok_record_update_in_kit_stops_test() {
   [
     "import yumemi/front/css\n"

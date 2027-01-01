@@ -1,5 +1,5 @@
-//// 束4 ── `db/queries/<service>/<name>.sql`。名前付きクエリ値 1つにつき SELECT 1文。
-//// 実行時は `$1..$n` を埋めるだけ。組み立ては全部ここで済ませる(20:837)。
+//// SQL query emitter (`db/queries/<service>/<name>.sql`): one SELECT statement per named query value.
+//// At runtime, only `$1..$n` parameters are bound; all SQL assembly happens here.
 
 import gleam/int
 import gleam/list
@@ -16,7 +16,7 @@ import yumemi_gen/internal/relation
 import yumemi_gen/internal/stop
 import yumemi_gen/internal/storage
 
-/// SQL を出せない理由。`class` は 20 の exit code 表(`stop`)へそのまま写る。
+/// Reason SQL could not be emitted. `class` maps directly to the exit code table in `stop`.
 pub type Reason {
   Reason(class: stop.Class, text: String)
 }
@@ -38,8 +38,8 @@ pub fn emit(app: App, hashes: hash.Hashes) -> List(File) {
   files
 }
 
-/// 出せなかった SQL を 20 の exit code つきで返す。**1本でも出ていなければ 0 で終われない**
-/// ── reads の関数だけ在って SQL が無い状態は、実行時に必ず落ちる不整合(柏木 P2-2)。
+/// Returns skipped queries with their exit codes. Emitting zero missing SQL errors is required
+/// to exit 0 -- a read function without SQL would always fail at runtime.
 pub fn notes(app: App, hashes: hash.Hashes) -> List(stop.Note) {
   let #(_, skipped) = build(app, hashes)
   list.map(skipped, fn(entry) {
@@ -61,8 +61,8 @@ pub fn build(app: App, hashes: hash.Hashes) -> #(List(File), List(Skipped)) {
   #(list.append(files, arrow_files), list.append(skipped, arrow_skipped))
 }
 
-/// 矢印の read の SQL ── `db/queries/<service>/to_<prop>.sql`。鍵の列(jsonb 配列)を
-/// 受けて関係先の行を鍵の順で返す。実行側は Context の `relation` でこれを流し、復号して返す。
+/// SQL for arrow reads (`db/queries/<service>/to_<prop>.sql`): accepts a jsonb array of keys
+/// and returns matching target rows in key order for the Context `relation` contract.
 fn build_arrows(app: App, hashes: hash.Hashes) -> #(List(File), List(Skipped)) {
   list.fold(app.services, #([], []), fn(acc, service) {
     reads.root_arrows(app, service)
@@ -180,11 +180,11 @@ fn query_file(
   }
 }
 
-// ── 別名 ────────────────────────────────────────────────────────────────────
+// ── Aliases ─────────────────────────────────────────────────────────────────
 
 type Scope {
   Scope(
-    /// Entity の名 -> 別名
+    /// Entity name -> table alias
     aliases: List(#(String, String)),
     next_param: Int,
   )
@@ -214,7 +214,7 @@ fn alias_of(scope: Scope, entity_name: String) -> Option(String) {
   }
 }
 
-// ── 列と型 ──────────────────────────────────────────────────────────────────
+// ── Columns and types ───────────────────────────────────────────────────────
 
 const reserved = [
   "order", "user", "group", "limit", "offset", "select", "from", "where",
@@ -292,10 +292,10 @@ fn cast_of(kind: String) -> String {
   }
 }
 
-/// 向きのそろった keyset の頭の穴の型。型の無い穴(Neon の HTTP)が `$1 IS NULL` に先に現れると、PostgreSQL は
-/// 穴の型を決められず(「could not determine data type of parameter」)、整数・真偽・浮動小数・text の列の一覧が
-/// 落ちる(0.13.1、穴 3 と柏木 ゲート 2 の P1-2)。それ以外の列(時刻・uuid など)は今までどおり `cast_of`。key の
-/// 穴は行の比較の中だけに在り列から型が決まるので、今までどおり `cast_of`(動いていた一覧の SQL を変えない)。
+/// Type cast for the leading keyset parameter in uniform-direction pagination.
+/// When an untyped parameter (e.g. Neon HTTP) appears first in `$1 IS NULL`, PostgreSQL fails
+/// with "could not determine data type of parameter" for integer/bool/float/text columns.
+/// Other column types (timestamps, UUIDs, etc.) and key columns keep `cast_of`.
 fn uniform_cast(kind: String) -> String {
   case kind {
     "integer" | "bigint" | "boolean" | "double precision" | "text" ->
@@ -345,9 +345,9 @@ fn column(
   }
 }
 
-/// 行をまるごと渡す読み(`t.*`・`to_jsonb(t)`)の Entity に `Derived` の Property があれば exit 4。
-/// 表の行にその列が無く、行の写しが落ちる ── 列を `q.Pick` で選ぶか、手書きの読み(ManualRead)で JOIN して渡す。
-/// `ReadFrom` のある Entity は relation が列で渡すので通す(0.14.6)。
+/// Whole-row reads (`t.*` / `to_jsonb(t)`) fail with exit 4 if the entity has a `Derived` property
+/// (that column does not exist on the table). Use `q.Pick` or a handwritten `ManualRead` instead.
+/// Entities with `ReadFrom` are allowed because the relation supplies those columns.
 fn whole_rows(app: App, entity: Entity) -> Result(Nil, Reason) {
   case storage.unread(app, entity) {
     [] -> Ok(Nil)
@@ -361,7 +361,7 @@ fn whole_rows(app: App, entity: Entity) -> Result(Nil, Reason) {
   }
 }
 
-// ── 1文 ─────────────────────────────────────────────────────────────────────
+// ── Single statement ────────────────────────────────────────────────────────
 
 fn statement(
   app: App,
@@ -396,15 +396,15 @@ fn statement(
   let scope = assign(Scope(aliases: [], next_param: 1), from)
   use #(scope, joins) <- try(join_clauses(app, scope, select.join))
   use #(scope, wheres) <- try(where_clauses(app, scope, select.where))
-  // 穴の並びは read 関数と同じ ── Paged の size が先、cursor(keyset)が後。
+  // Parameter order matches the read function: `Paged` size first, cursor (keyset) second.
   let #(scope, size_place) = size_param(scope, select.limit)
   use #(scope, keyset) <- try(keyset_clause(app, scope, select, from))
   use selected <- try(select_list(app, scope, select, from))
   use #(scope, havings) <- try(having_clauses(app, scope, select.having))
   use groups <- try(group_clause(app, scope, select.group))
   use order <- try(order_clause(app, scope, select, from))
-  // allow 句の穴は、読みの穴(where / size / keyset / having、Nearest の `$1`)の全部の後ろ。
-  // Nearest の穴は `$1` 固定で Scope に数えていないので、read 関数の穴の数とも比べる。
+  // Allow-clause parameters follow all read parameters (`where`, `size`, `keyset`, `having`, and `$1` for `Nearest`).
+  // Because `Nearest` fixes `$1` outside `Scope`, also compare against the read function's parameter count.
   let after_reads =
     int.max(scope.next_param, list.length(typing.params(app, select)) + 1)
   use #(scope, allowed) <- try(allow_clause(
@@ -619,12 +619,12 @@ fn distance_columns(app: App, scope: Scope, select: Select) -> List(String) {
   }
 }
 
-// ── 列の選択(`q.Pick`)─────────────────────────────────────────────────────
+// ── Picked columns (`q.Pick`) ───────────────────────────────────────────────
 
-/// 選んだ列だけを `<別名>.<列> AS <欄の名>` で返す。欄の名は reads の record の欄と同じ
-/// (`typing.picked_label`)。with の子と along の値は従来どおり後ろに付く。
-/// 選べない形は exit 4 ── 空の選択、重複、from / join に無い列、欄の名の衝突、
-/// keyset / order / with が要る列を落とす選択、group / agg との併用。
+/// Returns only the picked columns as `<alias>.<col> AS <label>`, matching the reads record
+/// labels (`typing.picked_label`). `with` children and `along` values are appended as usual.
+/// Rejects invalid shapes with exit 4: empty pick, duplicates, columns absent from `from`/`join`,
+/// label collisions, dropping columns needed by `keyset`/`order`/`with`, or combining with `group`/`agg`.
 fn picked_list(
   app: App,
   scope: Scope,
@@ -701,8 +701,8 @@ fn picked_list(
   ))
 }
 
-/// 選んだ列に必ず含める列(Field の名)と理由。order の列(Asc / Desc)、Paged の keyset
-/// と with が引く from の key。Nearest の列(embedding)は並べるだけで返さなくてよい。
+/// Columns (field names and reasons) that must be kept in `q.Pick`: `order` columns (`Asc`/`Desc`),
+/// `Paged` keyset columns, and the `from` key referenced by `with`. `Nearest` embedding columns need not be returned.
 fn required_columns(select: Select, from: Entity) -> List(#(String, String)) {
   let key = case from.key_prop {
     "" -> []
@@ -891,27 +891,26 @@ fn has_clause(
   ))
 }
 
-// ── allow 句 ───────────────────────────────────────────────────────────────
+// ── Allow clauses ───────────────────────────────────────────────────────────
 
-/// 読みの WHERE に入れる allow 句と、実行側への契約の 1 行(`-- allow: clauses=$N party=$M`)。
+/// Allow clauses injected into WHERE plus the runtime contract comment (`-- allow: clauses=$N party=$M`).
 type Allowed {
   Allowed(text: String, contract: String)
 }
 
-/// 関係を 1 本辿って allow 句の Entity を見る入れ子の EXISTS。
-/// `table` は schema つきの読みの relation の名(`storage.read_table`)。
+/// Nested EXISTS following one relation arrow to check the allow clause's entity.
+/// `table` is the schema-qualified read relation name (`storage.read_table`).
 type Hop {
   Hop(table: String, alias: String, relation: String)
 }
 
-/// root を持たない Service(`Root(at, seed)`)の名前付き読みに allow 句を入れる。
-/// allow が相(`Only`)か owner(`NoOwner` 以外)を絞るときだけ入れる。句の形は
-/// app の近傍検索の SQL と同じ ── 実行側が渡す句の jsonb を
-/// `jsonb_array_elements` で開き、相は allow の Entity の `phase`、owner
-/// `Via<Entity>Party` はその Entity の `party` 列と party の穴で照らす。
-/// owner `Self` は主体の鍵の穴で照らす。ただし句が全部 `Self` でどの `As<X>` も allow の Entity
-/// そのものなら、読みの行を絞らない(主体の門と Logic の主体の鍵に任せる)。
-/// 入れられない形(相の無い Entity、from / join から辿れない Entity)は exit 4。
+/// Injects allow-clause filtering into named reads for rootless services (`Root(at, seed)`)
+/// whenever allow clauses constrain phase (`Only`) or owner (anything other than `NoOwner`).
+/// Unpacks the runtime-supplied jsonb clauses via `jsonb_array_elements`; checks `phase` on the
+/// allow entity, `party` against the party parameter for `Via<Entity>Party`, and the subject key
+/// parameter for `Self`. When all clauses are `Self` and every `As<X>` names the allow entity itself,
+/// read rows are not filtered (admission and entry phase gates enforce access).
+/// Unsupported shapes (missing phase, unreachable entity) fail with exit 4.
 fn allow_clause(
   app: App,
   service: model.Service,
@@ -970,11 +969,10 @@ fn allow_clause(
             _ -> False
           }
         })
-      // 句が全部 `Self` で、どの句の `As<X>` も allow の Entity そのもの(主体の行 = allow の行)の
-      // Service は主体(actor)を絞る句で、読みの行を絞らない(WGy r3)── `Self` は actor の admission と
-      // 入口の相の門で判じ、他の Entity の行(claim の前の Roster、他の Entity への連携)は読みの側で
-      // 主体に縛らない(基点の SQL と同じ意味)。X が allow の Entity と違う形(`memo` × `AsStaff` × `Self`)は
-      // 「その行の X が自分」の意味なので、主体の鍵の穴(`subject=$K`)で絞るか、辿れなければ exit 4(WGy r4)
+      // When every clause is `Self` and every `As<X>` is the allow entity itself (subject row == allow row),
+      // `Self` gates the actor via admission and entry phase checks rather than filtering read rows.
+      // When `X` differs from the allow entity (e.g. `memo` x `AsStaff` x `Self`), filter rows by
+      // `subject=$K`, or fail with exit 4 if unreachable.
       let own =
         all_self
         && list.all(selves, fn(who) {
@@ -1031,7 +1029,7 @@ fn restricted(
     list.try_map(owners, fn(owner) {
       use entity <- try(party_of(app, owner))
       case model.field_for_prop(entity, "party") {
-        // party の列は `column` を通らないので、`Derived` をここでも止める
+        // The `party` column bypasses `column`, so reject `Derived` here as well.
         Some(field) ->
           case storage.unread_field(app, field) {
             True ->
@@ -1075,8 +1073,7 @@ fn restricted(
   use #(inner, hops) <- try(
     list.try_fold(wanted, #(scope, []), fn(acc, entity) {
       let #(current, hops) = acc
-      // 辿れない Entity は exit 4。主体の行そのものを鍵の穴で引く逃げ道は、読みの行を縛らないので持たない
-      // (WGy r4 ── 句が全部 `Self` で辿れない形は、主体の形なら上で絞らず、別の Entity なら名指しで止める)
+      // Unreachable entities fail with exit 4 (all-`Self` subject-row services are already handled above).
       reach(app, current, hops, entity)
     }),
   )
@@ -1181,12 +1178,10 @@ fn restricted(
   ))
 }
 
-/// owner `Self` の句が照らす主体の Entity。`who` の `As<Entity>` の Entity で、その key の列と
-/// 主体の鍵の穴(`subject=$K`、実行側が actor の subject の id を渡す)を比べる(hw-1 の鷹野宛 1 の案、
-/// WGy の裁定 4)。`As` で始まらない `who`(`Anyone` など)に `Self` は付かない。
-/// 句が全部 `Self` でどの `As<X>` も allow の Entity そのものの形は、ここに来ず穴を使わない
-/// (`allow_clause` が読みを絞らない ── WGy r3 / r4)。穴を使うのは X が allow の Entity と違う形と、
-/// `Self` と他の owner が混ざる形だけ。
+/// Subject entity matched by an owner `Self` clause: the `X` in `As<X>`, comparing its key column
+/// against the runtime-supplied `subject=$K` parameter. `who` values not starting with `As` (e.g. `Anyone`)
+/// never carry `Self`. Services whose clauses are all `Self` targeting the allow entity itself return
+/// early in `allow_clause` and do not allocate this parameter.
 fn subject_of(app: App, who: String) -> Result(Entity, Reason) {
   let name = case string.split(who, ".") |> list.last {
     Ok(last) -> last
@@ -1207,9 +1202,8 @@ fn subject_of(app: App, who: String) -> Result(Entity, Reason) {
   }
 }
 
-/// owner の名から party を持つ Entity への道。`Via<Entity>Party` = その Entity の party
-/// (`ViaMuseParty` = muse の party)。hw-2 の `party_of` と同じ規則。
-/// `Self` は `subject_of` の持ち分(party の穴ではなく主体の鍵の穴で照らす)。
+/// Maps an owner name to the entity carrying `party`: `Via<Entity>Party` selects that entity's `party`
+/// (e.g. `ViaMuseParty` -> `muse.party`). `Self` is handled by `subject_of` via the subject key parameter.
 fn party_of(app: App, owner: String) -> Result(Entity, Reason) {
   case owner {
     _ ->
@@ -1229,8 +1223,8 @@ fn party_of(app: App, owner: String) -> Result(Entity, Reason) {
   }
 }
 
-/// allow 句の Entity を読みの中に見つける。from / join に居ればその別名、居なければ
-/// from / join(と先に辿った Entity)から出る順向きの矢印 1 本で入れ子の EXISTS を足す。
+/// Locates an allow clause's entity in the query: reuses the alias if present in `from`/`join`,
+/// otherwise adds a nested EXISTS following one forward arrow from `from`/`join` (or already-traversed entities).
 fn reach(
   app: App,
   scope: Scope,
@@ -1295,7 +1289,7 @@ fn with_clauses(
   use #(texts, _) <- try(
     list.try_fold(select.with, #([], scope), fn(acc, name) {
       let #(texts, current) = acc
-      // 列を選んだ子(`q.Pick` の columns に子の列がある)は、選んだ列だけを返す。
+      // Children with picked columns in `q.Pick` return only those columns.
       let picked = case list.find(children, fn(child) { child.name == name }) {
         Ok(child) -> typing.child_columns(app, select, child)
         Error(_) -> []
@@ -1383,7 +1377,7 @@ fn with_clause(
   ))
 }
 
-/// 子の `order` の列は `column` を通らないので、`Derived` をここでも止める。
+/// Child `order` columns bypass `column`, so reject `Derived` here as well.
 fn with_order(
   app: App,
   child: Entity,
@@ -1550,7 +1544,7 @@ fn group_clause(
   }
 }
 
-/// 並び。宣言した列のあと、最後の向きで key を1本足す(カーソルの安定順)。
+/// ORDER BY clause: declared columns followed by the entity key in the last direction for cursor stability.
 fn order_clause(
   app: App,
   scope: Scope,
@@ -1623,8 +1617,8 @@ fn direction(
   }
 }
 
-/// keyset。`order` が空の Paged は止める(20:787)。
-/// 向きが混じる場合は、列ごとの比較を OR でつなぐ lexicographic keyset にする。
+/// Keyset predicate. Rejects `Paged` with an empty `order`.
+/// Mixed sort directions expand into an OR chain of lexicographic comparisons.
 fn keyset_clause(
   app: App,
   scope: Scope,
@@ -1827,7 +1821,7 @@ fn range(first: Int, count: Int) -> List(Int) {
   }
 }
 
-/// Paged の size が穴なら番号を1つ取る。read 関数の並びに合わせて keyset より先。
+/// Allocates a parameter slot for `Paged` size before keyset parameters (matching read function order).
 fn size_param(scope: Scope, limit: model.Limit) -> #(Scope, Option(Int)) {
   case limit {
     model.LPaged(size: model.OpParam(_), ..) -> #(

@@ -1,7 +1,7 @@
-//// 0.16.0 G2 ── `yumemi gear` のコマンド、gear 1 つへの `gear check` の入口、G1 のゲート 2 の所見の直し。
-//// コマンドは `yumemi_016_g2_check.mjs`(`file://` の git、gear の段は本物、アプリの `gleam build`)の 1 行 1 件の ok / NG を
-//// 数える。入口と所見の直しは `build/g2/<case>/` に gear とアプリ(手書きの manifest.toml)を置き、`gear.gear_check`・
-//// `gear.check`・`gear.scan` を当てる(Hex を叩かない)。
+//// `yumemi gear` CLI commands, standalone `gear check` entrypoint, and gear scan/diagnostic fixes.
+//// CLI tests count ok/NG lines from `yumemi_016_g2_check.mjs` (`file://` git, real gear check, app `gleam build`).
+//// Standalone check and scanner tests create gears and apps (hand-written `manifest.toml`) under `build/g2/<case>/`
+//// and run `gear.gear_check`, `gear.check`, and `gear.scan` offline.
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -30,7 +30,7 @@ fn all_ok(prefix: String, count: Int) {
   list.length(lines) |> should.equal(count)
 }
 
-// ── コマンド(1 の各動詞の通る形・止まる形)────────────────────────────────────────
+// -- CLI commands (passing and failing cases) ----------------------------------
 
 pub fn gear_command_home_and_usage_test() {
   all_ok("init: ", 1)
@@ -71,7 +71,7 @@ pub fn gear_add_url_test() {
   all_ok("add <url>: ", 9)
 }
 
-// ── 雛形と印 ─────────────────────────────────────────────────────────────────
+// -- Scaffolding and markers ---------------------------------------------------
 
 pub fn gear_scaffold_and_mark_test() {
   let toml = kit.gear_toml("gear_a", ">= 0.16.0 and < 0.17.0")
@@ -100,7 +100,7 @@ pub fn usage_names_both_kinds_test() {
   |> should.be_true
 }
 
-// ── 置き場 ───────────────────────────────────────────────────────────────────
+// -- Workspace -----------------------------------------------------------------
 
 const base = "build/g2"
 
@@ -146,7 +146,7 @@ fn hex_row(name: String) -> String {
   <> "\", source = \"hex\", outer_checksum = \"AA\" },"
 }
 
-/// `build/g2/<case>/` を空にして file を置く。`files` は case の dir からの道。
+/// Clears `build/g2/<case>/` and writes `files` relative to the case directory.
 fn fresh(case_: String, files: List(#(String, String))) -> String {
   let dir = base <> "/" <> case_
   let _ = simplifile.delete(dir)
@@ -154,7 +154,7 @@ fn fresh(case_: String, files: List(#(String, String))) -> String {
   dir
 }
 
-/// gear `g` 1 つ(`build/g2/<case>/g`、lock 無し)。返りは gear の dir。
+/// Creates a single gear `g` at `build/g2/<case>/g` without a lockfile; returns gear dir.
 fn lone_gear(case_: String, yumemi: String, files: List(#(String, String))) {
   fresh(case_, [
     #("g/gleam.toml", gear_toml("g", "", yumemi)),
@@ -164,7 +164,7 @@ fn lone_gear(case_: String, yumemi: String, files: List(#(String, String))) {
   <> "/g"
 }
 
-/// アプリ(`build/g2/<case>/app`、手書きの lock)。`rows` は lock の行、package は `pkgs/<name>/`。
+/// Creates an app (`build/g2/<case>/app`, hand-written lockfile) with lockfile `rows` and packages under `pkgs/<name>/`.
 fn app_with(case_: String, rows: List(String), files: List(#(String, String))) {
   fresh(case_, [
     #("app/gleam.toml", plain_toml("app_x", "")),
@@ -203,7 +203,7 @@ fn expect(notes: List(Note), parts: List(String)) -> Nil {
   }
 }
 
-// ── 3 gear check の入口 ──────────────────────────────────────────────────────────
+// -- Standalone `gear check` entrypoint ----------------------------------------
 
 pub fn gear_check_passes_a_clean_gear_test() {
   let dir =
@@ -248,7 +248,7 @@ pub fn gear_check_applies_articles_54_to_57_without_an_app_test() {
 }
 
 pub fn gear_check_does_not_look_at_app_targets_test() {
-  // 第 55 条の覆い(app の宣言した指し先)は app の生成で当たる。gear 1 つでは Workers だけの gear も通す
+  // Article 55 target coverage runs during app codegen; standalone `gear check` allows Workers-only gears.
   let dir =
     lone_gear("entry_workers", "targets = [\"workers\"]\n", [
       #(
@@ -270,7 +270,7 @@ pub fn gear_check_stops_a_dir_that_is_not_a_gear_test() {
 }
 
 pub fn gear_check_reads_the_gears_own_lock_test() {
-  // gear の lock の Hex の gear は第 53 条、読めない local の package も第 53 条(app の生成と同じ)
+  // Hex gears and unreadable local packages trigger article 53 (same as app codegen).
   let dir =
     fresh("entry_lock", [
       #("g/gleam.toml", gear_toml("g", "hexgear = \"1.0.0\"\n", "")),
@@ -292,7 +292,7 @@ pub fn gear_check_reads_the_gears_own_lock_test() {
   expect(notes, ["manifest.toml: ghost: cannot read it", "(article 53)"])
 }
 
-// ── P1-3 gear が Gleam で import する gear でない package ─────────────────────────────
+// -- Non-gear packages imported by a gear in Gleam -----------------------------
 
 pub fn p1_3_scans_local_packages_a_gear_imports_in_the_app_test() {
   let dir =
@@ -323,10 +323,10 @@ pub fn p1_3_scans_local_packages_a_gear_imports_in_the_app_test() {
           "pkgs/deep/src/deep.mjs",
           "export const r = (env) => env.R2.head(\"k\");\n",
         ),
-        // gear が import しない package は見ない
+        // Packages not imported by the gear are ignored.
         #("pkgs/unused/gleam.toml", plain_toml("unused", "")),
         #("pkgs/unused/src/unused.mjs", "import fs from \"node:fs\";\n"),
-        // Hex の package は見ない(G1 の P1-8 の読みのまま)
+        // Hex packages are ignored.
         #(
           "app/build/packages/gleam_stdlib/src/x.mjs",
           "import { env } from \"cloudflare:workers\";\n",
@@ -350,7 +350,7 @@ pub fn p1_3_scans_local_packages_a_gear_imports_in_the_app_test() {
 }
 
 pub fn p1_3_allows_the_parts_of_a_one_target_gear_in_its_imports_test() {
-  // Workers だけの gear の依存は Workers の部品を使える(gear 自身と同じ)。gear の依存の gear は、その gear 自身の検査に任せる
+  // Dependencies of Workers-only gears may use Workers APIs; gear dependencies are left to their own checks.
   let dir =
     app_with(
       "p13_workers",
@@ -400,7 +400,7 @@ pub fn p1_3_scans_imports_in_gear_check_too_test() {
   ])
 }
 
-// ── P1-1・P1-4・P1-5・P2-1・P2-2・P2-6 走査 ────────────────────────────────────────────
+// -- Scanning edge cases -------------------------------------------------------
 
 fn found(text: String) -> List(#(Int, String, String)) {
   gear.scan(text)
@@ -439,12 +439,12 @@ pub fn p1_4_env_reads_are_found_test() {
     #(4, "env", "this.env?.REGION"),
     #(5, "env", "process.env"),
     #(6, "workers", "env.KV.get("),
-    // G3:env を丸ごと入れる形(`f(x.env)` の引数は抜ける)
+    // Passing `env` as a whole argument (`f(x.env)`) is not caught.
     #(7, "env_whole", "env"),
   ])
 }
 
-/// G3 で裁定 (a) に替えた(G2 のゲート 2 の P1-1):Workers だけの gear では `x.env.<名>` を止めない
+/// Workers-only gears are allowed to access `x.env.<name>`.
 pub fn p1_4_env_reads_pass_in_a_workers_only_gear_test() {
   let dir =
     lone_gear("p14_workers", "targets = [\"workers\"]\n", [
@@ -491,7 +491,7 @@ pub fn p2_6_a_template_name_is_shown_as_written_test() {
   ])
 }
 
-// ── P2-3・P2-4・P2-5 第 55 条の書き方と文言 ───────────────────────────────────────────
+// -- Article 55 formatting and messages ----------------------------------------
 
 pub fn p2_3_both_forms_give_one_consistent_fix_test() {
   let dir =
@@ -512,7 +512,7 @@ pub fn p2_3_both_forms_give_one_consistent_fix_test() {
     "g/gleam.toml: both [yumemi] targets and [yumemi.targets.<target>] are written",
     "delete targets from [yumemi]",
   ])
-  // 走査の直し方は module の側に揃う(「targets を書く」は出ない)
+  // Diagnostic guidance points to per-target modules rather than suggesting `targets`.
   expect(notes, [
     "g/src/other.mjs:1: env.KV.put( is a Workers part, and this file is not the Workers module",
     "(article 56)",
@@ -533,7 +533,7 @@ fn one_gear_app(case_: String, yumemi: String, files: List(#(String, String))) {
 }
 
 pub fn p2_4_fix_follows_the_gears_form_test() {
-  // 指し先ごとの module の gear には「module を足す」
+  // Per-target module gears suggest adding a module.
   let dir =
     one_gear_app("p24_module", "\n[yumemi.targets.workers]\nmodule = \"w\"\n", [
       #("src/w.mjs", "export const a = 1;\n"),

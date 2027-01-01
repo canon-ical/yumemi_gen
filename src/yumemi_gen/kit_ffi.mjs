@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { toList } from "../gleam.mjs";
+import { arrayOf, listOf } from "./internal/list_ffi.mjs";
 
-/** 実体の path(symlink を解く)。無い path は絶対にするだけ。 */
+/** Canonical path resolving symlinks; falls back to `path.resolve` if the path does not exist. */
 export function real(dir) {
   try {
     return fs.realpathSync(dir);
@@ -12,21 +12,21 @@ export function real(dir) {
   }
 }
 
-/** `base` から見た `target` の絶対 path。 */
+/** Absolute path of `target` resolved relative to `base`. */
 export function resolve(base, target) {
   return path.resolve(base, target);
 }
 
-/** 出力を利用者の端末へそのまま流して走らせ、exit を返す(起こせなければ 127)。 */
+/** Run command inheriting stdio and return its exit code (127 if spawning fails). */
 export function run_shown(command, args, cwd) {
-  const result = spawnSync(command, args.toArray(), { cwd, stdio: "inherit" });
+  const result = spawnSync(command, arrayOf(args), { cwd, stdio: "inherit" });
   if (result.error) return 127;
   return result.status ?? 1;
 }
 
-/** 出力を取って走らせ、`#(exit, stdout, stderr)` を返す(stdout・stderr は前後の空白を落とす)。 */
+/** Run command capturing output, returning `#(exit, stdout, stderr)` with stdout/stderr trimmed. */
 export function run_quiet(command, args, cwd) {
-  const result = spawnSync(command, args.toArray(), { cwd, encoding: "utf8" });
+  const result = spawnSync(command, arrayOf(args), { cwd, encoding: "utf8" });
   if (result.error) return [127, "", `${result.error.message}`];
   return [result.status ?? 1, `${result.stdout ?? ""}`.trim(), `${result.stderr ?? ""}`.trim()];
 }
@@ -40,11 +40,11 @@ export function rename(from, to) {
   }
 }
 
-/** `dir` の下の dir の名(`.` で始まる物を除き、名の順)。 */
+/** Sorted names of immediate child directories under `dir`, excluding dotfiles. */
 export function child_dirs(dir) {
   let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return toList([]); }
-  return toList(entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).map((entry) => entry.name).sort());
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return listOf([]); }
+  return listOf(entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).map((entry) => entry.name).sort());
 }
 
 export function absolute(dir) {

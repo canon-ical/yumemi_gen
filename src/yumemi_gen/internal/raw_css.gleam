@@ -1,6 +1,6 @@
-//// 生の CSS の逃げ道の検査と数え(0.12 段 B、51 v6「生の CSS の逃げ道」、第 29・30 条)。
-//// `shell.stylesheets` と `el.static_sheet` の file を読み、生成物を名指す選択子と `@import` を
-//// 見つけ、置いた規則を数える。規則は最上位の塊ごとに 1 つ(`@media` の塊も 1 つ)。
+//// Inspection and rule counting for raw CSS escape hatches.
+//// Reads files referenced by `shell.stylesheets` and `el.static_sheet`, finds selectors targeting
+//// generated output and `@import` rules, and counts top-level rule blocks (each `@media` block counts as one).
 
 import gleam/int
 import gleam/list
@@ -8,11 +8,11 @@ import gleam/string
 
 pub type Scan {
   Scan(
-    /// 最上位の塊の数(規則の数)。
+    /// Number of top-level blocks (rule count).
     rules: Int,
-    /// 生成物を名指す選択子(第 29 条)。
+    /// Selectors targeting generated output.
     generated: List(String),
-    /// `@import` があるか(第 30 条)。
+    /// Whether an `@import` rule is present.
     imports: Bool,
   )
 }
@@ -20,7 +20,7 @@ pub type Scan {
 pub fn scan(css: String) -> Scan {
   let text = strip_comments(css)
   let #(rules, preludes, statements) = blocks(string.to_graphemes(text))
-  // at-rule の前置き(`@scope ([data-yumemi-…])` ほか)も同じ検査に掛ける(0.12 段 C、Y2 柏木 P1-3)
+  // Check at-rule preludes (such as `@scope ([data-yumemi-...])`) with the same matcher.
   let generated =
     preludes
     |> list.filter(names_generated)
@@ -32,10 +32,10 @@ pub fn scan(css: String) -> Scan {
   Scan(rules: rules, generated: generated, imports: imports)
 }
 
-/// 選択子が生成物を名指すか:`[data-yumemi-` で始まる属性選択子、生成クラス名
-/// (`.css-` + 16 進 8 桁)、`yumemi-` で始まる要素名、class の属性選択子で `css` を含む値
-/// (`[class*="css-"]` ほか)。CSS の escape(`\2d`・`\-`)を解き、括弧の中の空白を詰めてから見る
-/// (0.12 段 C、Y2 柏木 P1-3)。
+/// Returns true if a selector targets generated output: an attribute selector starting with
+/// `[data-yumemi-`, a generated class name (`.css-` + 8 hex digits), an element name starting
+/// with `yumemi-`, or a `class` attribute selector containing `css` (such as `[class*="css-"]`).
+/// CSS escapes (`\2d`, `\-`) are decoded and whitespace inside brackets is stripped first.
 pub fn names_generated(selector: String) -> Bool {
   let lowered = unescape(string.lowercase(selector))
   let compact =
@@ -49,7 +49,7 @@ pub fn names_generated(selector: String) -> Bool {
   || class_attribute(compact)
 }
 
-/// `[class…css…]`(`[class*="css-"]`・`[class^=css]`・`[class~="css-0a1b2c3d"]`)。
+/// Matches `[class...css...]` (e.g. `[class*="css-"]`, `[class^=css]`, `[class~="css-0a1b2c3d"]`).
 fn class_attribute(compact: String) -> Bool {
   case string.split(compact, "[class") {
     [_, ..rest] ->
@@ -63,7 +63,8 @@ fn class_attribute(compact: String) -> Bool {
   }
 }
 
-/// CSS の escape を解く:`\` + 16 進 1〜6 桁(続く空白 1 つを食う)は文字に、`\` + 他の文字はその文字に。
+/// Decodes CSS escapes: `\` + 1-6 hex digits (consuming one trailing space) becomes the
+/// corresponding codepoint; `\` + any other character becomes that character.
 fn unescape(text: String) -> String {
   unescape_loop(string.to_graphemes(text), "")
 }
@@ -156,7 +157,7 @@ fn strip_comments(css: String) -> String {
   }
 }
 
-/// #(最上位の塊の数, 全ての深さの塊の前置き, 最上位の `;` で終わる文)。
+/// #(number of top-level blocks, preludes of blocks at all depths, top-level `;`-terminated statements).
 fn blocks(chars: List(String)) -> #(Int, List(String), List(String)) {
   walk(chars, 0, "", 0, [], [], "")
 }

@@ -1,5 +1,6 @@
 // GENERATED from public/src/{gate.gleam,pages/**} and src/{entry,server}.gleam [sha256:a5d218b748f6] — do not edit
 
+import { List$NonEmpty$first, List$NonEmpty$rest, List$isNonEmpty } from "../gleam.mjs";
 import * as route from "./route.mjs";
 
 const signIn = {path: "/auth/sign-in", fallback: "https://auth.example"};
@@ -29,7 +30,8 @@ function literalMatches(segment, value) {
 
 function matchRoute(pathname) {
   const actual = pathname.split("/");
-  for (const pageRoute of route.routes) {
+  for (let current = route.routes; List$isNonEmpty(current); current = List$NonEmpty$rest(current)) {
+    const pageRoute = List$NonEmpty$first(current);
     const expected = pageRoute.path.split("/");
     if (expected.length !== actual.length) continue;
     const params = {};

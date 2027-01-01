@@ -1,17 +1,17 @@
-// yumemi-016-b11a(0.16.0 B11a)── 媒体の置き場(`blobs`)と認可・記録・掃除。`yumemi_016_b11a_test_ffi.mjs` が
-// `node test/yumemi_016_b11a_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。AWS にも R2 にも触らない(偽の HTTP と偽の binding)。
-// `s3`:S3 の口(偽の HTTP)で get・put・delete・list。送った要求の URL・署名(S3 の規則)・本文、404 は null、誤りの `<Code>`。
-// `r2`:R2 の binding(偽)で同じ 4 つ。presign は無い。
-// `targets`:Workers の Target(binding `MEDIA`)と Lambda の Target(env `MEDIA` の bucket と `MEDIA_ENDPOINT`、偽の S3)の
-//   `blobs('MEDIA')` が同じに読み書きし、Lambda は presign を返す。置き場が無ければ null、落ちた口は 503 の TargetError。
-// `read`:媒体の読みの口 `/_yumemi/media/<kind>/<id>/<key>`。Service を閲覧者として走らせ、欄に key が在るときだけ置き場から返す。
-//   種類が無い・allow が通らない・業務の失敗・欄に無い・置き場に無いは全部同じ 404。HEAD・ETag の 304。宣言の無い spec は口が無い。
-// `record`:★ の口の `x.blobs.put` は置き場より先に記録(party は `recordParty` のときだけ)。書きの Service の `Blob` の Args は
-//   Service の前に付いた印。読みの Service と宣言の無い spec は印を立てない。
-// `sweep`:付かないまま `orphanHours` を過ぎた行を消してから媒体を消す。冪等キーの掃除(`purgeIdempotency`)と同じ起床。
+// Tests media blob storage (`blobs`), authorization, recording, and sweeping. Invoked by `yumemi_016_b11a_test_ffi.mjs` as
+// `node test/yumemi_016_b11a_check.mjs <which>`, printing one ok / NG line per check. Uses fake HTTP and fake bindings (no real AWS/R2).
+// `s3`: exercises get, put, delete, and list against a fake S3 HTTP server (URLs, SigV4 signing, body, 404 as null, error `<Code>`).
+// `r2`: exercises the same four operations against a fake R2 binding (no presign).
+// `targets`: verifies Workers Target (binding `MEDIA`) and Lambda Target (env `MEDIA` bucket and `MEDIA_ENDPOINT`, fake S3)
+//   both provide `blobs('MEDIA')`, Lambda supports presign, missing stores return null, and failures raise 503 TargetError.
+// `read`: verifies `/_yumemi/media/<kind>/<id>/<key>` invokes the read Service as the viewer and serves only keys present in the returned fields.
+//   Unknown kinds, denied allow clauses, business errors, missing field keys, and missing objects all return the same 404; checks HEAD and ETag 304; undeclared apps have no route.
+// `record`: verifies `x.blobs.put` in custom ports records the row before writing to the store (party only when `recordParty` is true).
+//   `Blob` args on write Services are claimed before the Service; read Services and undeclared specs do not claim.
+// `sweep`: verifies unattached rows older than `orphanHours` are deleted from the DB before removing objects from the store, running alongside `purgeIdempotency`.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
-/// 条件が成るまで待つ(時間で順序を作らない)。成らずに上限を過ぎたら false
+/// Waits until `fn` returns true (avoids time-based ordering); returns false on timeout.
 async function until(fn, ms = 10000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -21,6 +21,9 @@ async function until(fn, ms = 10000) {
   return false;
 }
 
+const { Result$isOk, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
+const { Outcome$Fail, Outcome$Done } = await import("../build/dev/javascript/yumemi/yumemi/step.mjs");
+const { Requirement$Declared } = await import("../build/dev/javascript/yumemi/yumemi/require.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { target, TargetError } = await import("../build/dev/javascript/yumemi/yumemi/server/target.mjs");
 const { s3Store } = await import("../build/dev/javascript/yumemi/yumemi/server/aws/s3.mjs");
@@ -36,9 +39,9 @@ const decoder = new TextDecoder();
 const NOW = new Date("2026-11-13T03:04:05.000Z");
 const creds = { keyId: "AKIATESTB11A", secret: "test-b11a-secret", sessionToken: "tok/b11a+=", region: "ap-northeast-1", now: () => NOW };
 
-// ── 偽の置き場(S3 の HTTP と R2 の binding)──────────────────────────────────
+// ── Fake stores (S3 HTTP and R2 binding) ─────────────────────────────────────
 
-/** 偽の S3(path-style と virtual-hosted の両方)。object は key → {body, type} */
+/** Fake S3 server supporting both path-style and virtual-hosted URLs. Objects are stored as key -> {body, type}. */
 function fakeS3(bucket) {
   const objects = new Map();
   const calls = [];
@@ -80,7 +83,7 @@ function fakeS3(bucket) {
   return { objects, calls, fetch };
 }
 
-/** 偽の R2 の binding */
+/** Fake R2 binding. */
 function fakeR2() {
   const objects = new Map();
   return {
@@ -102,7 +105,7 @@ function fakeR2() {
   };
 }
 
-// 同じ手順を置き場に当てる(get・put・delete・list)。返りは 1 行の記録
+// Runs the same operation sequence (get, put, delete, list) against a store and records one line per check.
 async function exercise(label, store) {
   check(`${label}: get of a missing key is null`, (await store.get("post/none.png")) === null);
   await store.put("post/a b+c.png", encoder.encode("PNG-A"), { contentType: "image/png" });
@@ -119,8 +122,8 @@ async function exercise(label, store) {
   check(`${label}: delete removes the key (and a missing key is not an error)`, after.keys.map((k) => k.key).join(",") === "chat/c.png,post/a b+c.png", after);
 }
 
-// key の区間に空・`.`・`..` があれば・本文が字・Uint8Array・ArrayBuffer でなければ、置き場に届く前に断る(B11a r2 ── ゲート 2 の
-// P1-4・P2)。`reached` は置き場に届いた回数を返す
+// Keys with empty, `.`, or `..` segments, or bodies other than string / Uint8Array / ArrayBuffer, are rejected before reaching the store.
+// `reached` returns the number of calls that reached the underlying store.
 async function refusals(label, store, reached) {
   const before = reached();
   const codes = [];
@@ -198,7 +201,7 @@ async function targets() {
   try { await workers.blobs("MEDIA").get("post/../x.png"); } catch (e) { invalid = e; }
   check("workers target: a refused key is the caller's error invalid_key, not wrapped as blobs_unavailable", invalid?.code === "invalid_key" && !(invalid instanceof TargetError), invalid && { code: invalid.code });
 
-  // Lambda:偽の S3 を `fetch` に差し、app の fetch の中で Target の blobs を使う
+  // Lambda: inject fake S3 as `fetch` and exercise Target.blobs inside the app handler.
   const fake = fakeS3("yumemi-media");
   const env = { AWS_ACCESS_KEY_ID: "AKIAROLE", AWS_SECRET_ACCESS_KEY: "role-secret", AWS_SESSION_TOKEN: "role-token", AWS_REGION: "ap-northeast-1", YUMEMI_ORIGIN_SECRET: "origin-secret", MEDIA: "yumemi-media", MEDIA_ENDPOINT: "https://acct.r2.cloudflarestorage.com", MEDIA_REGION: "auto", MEDIA_ACCESS_KEY_ID: "R2KEY", MEDIA_SECRET_ACCESS_KEY: "r2-secret" };
   let seen = null;
@@ -240,27 +243,22 @@ async function targets() {
   check("lambda target: only one of the store's two keys is refused (TargetError blobs_unavailable)", half instanceof TargetError && half.code === "blobs_unavailable", half && { code: half.code });
 }
 
-// ── http.mjs の偽の spec ───────────────────────────────────────────────────────
+// ── Fake spec for http.mjs ───────────────────────────────────────────────────
 
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
-class Fail { constructor(value) { this[0] = value; } }
-class Accepted {}
-class Done { constructor(value) { this[0] = value; } }
-class Args { constructor(...fields) { this.fields = fields; } }
+const Args$Args = (...fields) => ({ fields });
 const c = {
-  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), None: class {}, Some: class { constructor(v) { this[0] = v; } }, toList: (items) => items,
+  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), toList: (items) => items,
   checked: (value) => value, scalar: {}, parse: (_scalar, value) => value, encode: (value) => value ?? null, blob: { parse: (raw) => raw },
 };
 const anyone = [{ who: { tag: "anyone" }, at: { tag: "any_phase" }, owner: { tag: "no_owner" } }];
 const partyOnly = [{ who: { tag: "party" }, at: { tag: "any_phase" }, owner: { tag: "no_owner" } }];
 const record = (name, method, effect, allow = anyone, args = [["id", ["text"]]], extra = {}, requires = []) => ({
-  name, method, path: "/api/" + name, args, module: { Args, effect: { tag: effect }, service: { allow }, requires }, ...extra,
+  name, method, path: "/api/" + name, args, module: { Args$Args, effect: { tag: effect }, service: { allow }, requires }, ...extra,
 });
 const media = record("note_media", "GET", "read");
 const privateMedia = record("note_private", "GET", "read", partyOnly);
-// Service の門(B11a r2 ── ゲート 2 の P0-1 の probe の 3 件と、API key の入口の Service・★ の judge)
-const adult = record("note_adult", "GET", "read", anyone, undefined, {}, [{ tag: "declared", kind: "adult" }]);
+// Service gates: declared requirements, phase gates, entry restriction, API-key-only route, and custom judge hook.
+const adult = record("note_adult", "GET", "read", anyone, undefined, {}, [Requirement$Declared("adult")]);
 const gated = record("note_gated", "GET", "read");
 const admin = record("note_admin", "GET", "read", anyone, undefined, { entry: "admin" });
 const keyed = record("note_keyed", "GET", "read", anyone, undefined, { credential: "api_key" });
@@ -273,13 +271,13 @@ const access = (kind, service) => ({ kind, service, fields: ["images", "cover"] 
 const config = { store: "MEDIA", recordParty: true, orphanHours: 24, access: [access("note", "note_media"), { kind: "secret", service: "note_private", fields: ["images"] }, { kind: "bad", service: "note_write", fields: ["images"] },
   access("adult", "note_adult"), access("gated", "note_gated"), access("admin", "note_admin"), access("keyed", "note_keyed"), access("hooked", "note_hooked")] };
 
-// 行の表(Service の返り)。id → 返り。"fail" は業務の失敗、"boom" は内部の失敗、"p0001" は RAISE
+// Row table returned by Services (id -> result). "fail" triggers a business failure, "boom" an internal error, "p0001" a SQL RAISE.
 const rows = {
   n1: { images: ["post/1.png", "post/2.png"], cover: "post/c.png" },
   n2: { images: ["post/9.png"], cover: null },
 };
 const blobNotFound = () => Object.assign(new Error("blob_not_found"), { code: "P0001" });
-// `spec` は http(spec) に重ねる欄(phaseGates・quotas・hooks)。`refuse` は書きの transaction を落とす誤り(DB の RAISE の写し)
+// `spec` overlays fields onto http(spec) (phaseGates, quotas, hooks). `refuse` makes the write transaction throw (simulating a DB RAISE).
 function build({ blobs = config, binding = fakeR2(), spec = {}, refuse = null } = {}) {
   const events = [];
   const run = async (db, name, params) => { events.push({ name, params }); return name === "framework/counter_take" ? [{ n: 2 }] : []; };
@@ -292,30 +290,29 @@ function build({ blobs = config, binding = fakeR2(), spec = {}, refuse = null } 
     },
   };
   const runtime = {
-    step: { Fail, Accepted, Done },
     run,
     statement: (key, params) => ({ key, sql: "SQL:" + key, params }),
     invoke: async (s) => {
       events.push({ name: "invoke", service: s.record.name, args: s.args?.fields, clauses: s.clauses, wrapped: s.db !== db });
       const id = s.args?.fields?.[0];
-      if (id === "fail") return new Fail({ tag: "not_found" });
+      if (id === "fail") return Outcome$Fail({ tag: "not_found" });
       if (id === "boom") throw new Error("db down");
       if (id === "p0001") throw Object.assign(new Error("gone"), { code: "P0001" });
       if (s.record.name === "note_write") {
-        // 書きの Service の写し:lock の文・書きの文の transaction を 1 つ(title `twice` は commit の後にもう 1 つ ── enqueue の写し)
+        // Simulated write Service: one transaction with a lock and a write (title `twice` runs a second post-commit transaction, like enqueue).
         const result = await s.db.transaction([{ key: "verb/lock", sql: "L", params: [], lock: true }, { key: "verb/note", sql: "W", params: [] }]);
         events.push({ name: "service_result", result });
         if (id === "twice") await s.db.transaction([{ key: "framework/outbox_child", sql: "O", params: [] }]);
-        return new Done({ ok: true });
+        return Outcome$Done({ ok: true });
       }
-      if (s.record.name === "note_search") return new Done({ ok: true });
-      return new Done(rows[id] ?? { images: [] });
+      if (s.record.name === "note_search") return Outcome$Done({ ok: true });
+      return Outcome$Done(rows[id] ?? { images: [] });
     },
     resolveSession: async () => null,
   };
   const ports = { upload: async (s, x) => x.response(s, { key: await x.blobs.put(encoder.encode("BYTES"), { contentType: "image/png", prefix: "post" }) }) };
   const h = http({
-    c, registry: [media, privateMedia, adult, gated, admin, keyed, hooked, writer, reader], attached: [port], Ok, Error: Er, hosts: { api: "API_HOST" }, runtime, roles: {}, ports,
+    c, registry: [media, privateMedia, adult, gated, admin, keyed, hooked, writer, reader], attached: [port], hosts: { api: "API_HOST" }, runtime, roles: {}, ports,
     accepted: {}, args: {}, modules: {}, phaseGates: { note_gated: ["active"] }, ...(blobs ? { blobs } : {}), ...spec,
   });
   return { h, events, binding, db };
@@ -333,7 +330,7 @@ async function send(app, { method = "GET", path, party = null, headers = {}, bod
   if (rec) s.record = rec;
   for (const stage of stages) {
     const passed = await stage(s);
-    if (passed instanceof Er) { const r = passed[0]; return { status: r.status, text: await r.text(), headers: r.headers }; }
+    if (!Result$isOk(passed)) { const r = Result$Error$0(passed); return { status: r.status, text: await r.text(), headers: r.headers }; }
   }
   const value = await app.h.execute(s);
   return { status: value.status, text: value.body ? decoder.decode(new Uint8Array(await value.arrayBuffer())) : "", headers: value.headers };
@@ -394,7 +391,7 @@ async function read() {
   check("read: without blobs the media path is not a route (404 from routing, no Service ran)", none.status === 404 && !plain.events.some((e) => e.name === "invoke"), none);
 }
 
-// 媒体の口は Service を直に呼ぶときと同じ門を通る(B11a r2 ── ゲート 2 の P0-1)。直す前の形はどれも 200 で本文を出していた
+// The media route enforces the same gates as calling the Service directly.
 async function gates() {
   const app = build({ spec: { hooks: { judge: (s, x) => { if (s.record.name === "note_hooked") x.fail("forbidden", 403); } } } });
   await app.binding.put("post/1.png", encoder.encode("ONE"), { httpMetadata: { contentType: "image/png" } });
@@ -428,7 +425,7 @@ async function recordAndAttach() {
   const anonymous = build({ blobs: { ...config, recordParty: false } });
   await send(anonymous, { method: "POST", path: "/api/uploads", rec: port, party: "p-1", body: {} });
   check("record: recordParty false writes no party", anonymous.events.find((e) => e.name === "framework/blob_record")?.params[1] === null);
-  // ★ の口の `x.blobs` の引数の誤りは ★ の誤り:503 unavailable と log の 1 行(code だけ、値は出さない)(B11a r3 ── ゲート 2 の 2 回目の P2-2)
+  // Invalid `x.blobs` arguments from a custom port are app bugs: return 503 unavailable and log one line with the error code only (no values).
   for (const [code, use] of [["invalid_body", (x) => x.blobs.put({ secret: "VALUE" }, { contentType: "image/png", prefix: "post" })], ["invalid_key", (x) => x.blobs.get("post/../VALUE.png")]]) {
     const wrong = build({ spec: { ports: { upload: async (s, x) => x.response(s, { got: await use(x) }) } } });
     const logged = [];
@@ -442,7 +439,7 @@ async function recordAndAttach() {
   const refused = await send(failing, { method: "POST", path: "/api/uploads", rec: port, party: "p-1", body: {} });
   check("record: a store failure on put is 503 (the row stays for the sweep)", refused.status === 503 && failing.events.some((e) => e.name === "framework/blob_record"), refused);
 
-  // 付いた印は書きの Service の transaction の中の 1 文(B11a r2 ── ゲート 2 の P1-1)
+  // Blob claims execute as a statement inside the write Service's transaction.
   const write = build();
   const wrote = await send(write, { method: "POST", path: "/api/note_write", rec: writer, party: "p-1", body: { title: "t", cover: "post/a.png", more: ["post/b.png", "post/a.png"], opt: "post/o.png" } });
   const tx = write.events.filter((e) => e.name === "transaction");
@@ -458,8 +455,7 @@ async function recordAndAttach() {
   const refusedClaim = build({ refuse: blobNotFound() });
   const notFound = await send(refusedClaim, { method: "POST", path: "/api/note_write", rec: writer, party: "p-1", body: { title: "t", cover: "post/other.png", more: [] } });
   check("record: a refused claim (RAISE blob_not_found) fails the request as the business failure 422 blob_not_found", notFound.status === 422 && notFound.text === '{"code":"blob_not_found"}', notFound);
-  // 断り(reject)の transaction は包みを通さない ── 本物の runtime の reject で、断りの verb の書きに印の文が入らない(B11a r3 ──
-  // ゲート 2 の 2 回目の P1-2)
+  // Rejection transactions bypass the claim wrapper so a refused write never claims blobs.
   const rejectTx = [];
   const rt = realRuntime({ SQL: { "verb/reject_note": "R", "framework/audit": "A", "framework/blob_attach": "C" }, c, manualVerbs: { names: new Set() }, verbs: {} });
   const rs = { record: { name: "note_write" }, db: { async transaction(operations) { rejectTx.push(operations.map((o) => o.key)); return operations.map(() => []); } }, at: "2026-11-13T03:00:00.000Z", seed: "s-1", env: {}, target: targetOf(fakeR2()), resolved: { party: "p-1" } };
@@ -510,10 +506,9 @@ async function sweep() {
   check("sweep: a store delete failure logs one line without the key and throws after the round", thrown?.code === "blobs_unavailable" && lines.length === 1 && lines[0] === '{"yumemi":"blobs.sweep_failed","code":"blobs_unavailable"}', { thrown: thrown?.code, lines });
 }
 
-// 付いた印の 1 文(生成の `framework/blob_attach`、record_party)を本物の PostgreSQL で流す(B11a r2 ── ゲート 2 の P1-1)。
-// gleam の test は回さない(PG が要る)。`B11A_PG_HOST`(socket の dir か host)・`B11A_PG_PORT`・`B11A_PG_USER` の PG に
-// 使い捨ての database を作って消す。書きの transaction の写しは `BEGIN; EXECUTE claim(…); <書き>; COMMIT`(Neon の HTTP の
-// transaction と同じく、どこかの文が落ちれば全部取り消し)
+// Runs the generated `framework/blob_attach` claim statement (with record_party) against real PostgreSQL.
+// Not invoked by gleeunit (requires PG). Creates and drops a scratch database using `B11A_PG_HOST`, `B11A_PG_PORT`, and `B11A_PG_USER`.
+// Simulates an atomic write transaction with `BEGIN; EXECUTE claim(...); <write>; COMMIT`.
 async function claimPg() {
   const { spawn } = await import("node:child_process");
   const { readFileSync } = await import("node:fs");
@@ -578,22 +573,22 @@ INSERT INTO framework.blob(key,party,created_at,attached_at) VALUES
     check("claim_pg: when the write fails (duplicate key) the claim is rolled back too", failed.code !== 0 && /duplicate key/.test(failed.stderr) && state["post/mine4.png"] === false, { failed: failed.stderr, state });
     const party = await psql(write(["post/mine4.png"], "n9", "p-2"));
     check("claim_pg: a writer of another party cannot claim the key (record_party)", party.code !== 0 && /blob_not_found/.test(party.stderr), party.stderr);
-    // 編集の画面の送り直し(B11a r3 ── ゲート 2 の 2 回目の P1-1、案 a):自分の付いた key は、付いていない key と一緒でも、
-    // orphan_hours を過ぎていても通り、付いた時刻は最初のまま
+    // Resubmission from an edit form: the writer's own already-attached keys pass alongside new keys even past orphan_hours,
+    // keeping their original attached_at timestamp.
     const resend = await psql(write(["post/attached.png", "post/attached_old.png", "post/mine4.png"], "n2", "p-1", "2026-11-13T03:30:00Z"));
     state = await attached();
     check("claim_pg: the writer's own attached keys (even past orphan_hours) are sent again together with a new key and the write goes through", resend.code === 0 && state["post/mine4.png"] && (await psql("SELECT count(*) FROM note WHERE id='n2';")).stdout === "1", { resend: resend.stderr, state });
     check("claim_pg: a resent attached key keeps its first attached_at (the new one gets the write's at)", (await attachedAt("post/attached.png")) === "02:30" && (await attachedAt("post/attached_old.png")) === "02:30" && (await attachedAt("post/mine4.png")) === "03:30");
-    // record_party でない形(gleam の test が字を縛る):持ち主を確かめられないので、付いた key は断ったまま
+    // Without record_party, ownership cannot be verified, so already-attached keys remain rejected.
     const openPrepare = `PREPARE open_claim(text[],timestamptz,timestamptz) AS WITH held AS (SELECT key FROM framework.blob WHERE key=ANY($1::text[]) AND attached_at IS NULL AND created_at>$3::timestamptz FOR UPDATE), attached AS (UPDATE framework.blob SET attached_at=$2::timestamptz WHERE key IN (SELECT key FROM held) RETURNING key)\nSELECT framework.require_rows(CASE WHEN count(*)=cardinality($1::text[]) THEN 1 ELSE 0 END,'blob_not_found') FROM attached;\n`;
     const openWrite = (key, id) => `${openPrepare}BEGIN;\nEXECUTE open_claim(ARRAY['${key}']::text[],'2026-11-13T03:00:00Z','2026-11-12T03:00:00Z');\nINSERT INTO note VALUES('${id}','${key}');\nCOMMIT;\n`;
     const openAttached = await psql(openWrite("post/open_attached.png", "o1"));
     const openFresh = await psql(openWrite("post/open.png", "o2"));
     check("claim_pg: without record_party an attached key is refused and an unattached one is claimed", openAttached.code !== 0 && /blob_not_found/.test(openAttached.stderr) && openFresh.code === 0, { attached: openAttached.stderr, fresh: openFresh.stderr });
-    // 並んだ 2 本(同じ party):A が FOR UPDATE で行を握ったまま待つ間、B は待ち、A の commit の後に「付いた・同じ party」を
-    // 見て通る(付いた時刻は A のまま)。他の party の C は断られる(C の claim は party で絞るので A の行を待たないこともある)。
-    // 順序は時間で作らない:見張りの session が advisory lock を握り、A は claim の後でその lock を待つ。A が lock を待ち、
-    // B が A の行の lock を待ち、C が終わった(か行を待っている)のを pg_stat_activity で見てから、見張りが放す
+    // Two concurrent writes from the same party: A holds the row with FOR UPDATE while B waits; after A commits, B sees the key
+    // attached to the same party and succeeds (keeping A's attached_at). Another party C is rejected.
+    // Ordering is lock-based (no sleeps): a guard session holds an advisory lock, A waits on it after claim, and once pg_stat_activity
+    // shows B waiting on A's row lock (and C done or waiting), the guard releases the lock.
     const guardKey = 1101;
     const guard = spawn("psql", [...base, "-d", database, "-f", "-"], { env: { ...process.env, PGOPTIONS: "-c lc_messages=C", PGAPPNAME: "race-guard" } });
     let guardErr = "";
@@ -603,7 +598,7 @@ INSERT INTO framework.blob(key,party,created_at,attached_at) VALUES
     const waitOf = async (app) => (await psql(`SELECT coalesce(wait_event_type,'') || ':' || coalesce(wait_event,'') FROM pg_stat_activity WHERE datname=current_database() AND application_name='${app}';`)).stdout;
     const guardHeld = await until(async () => (await psql(`SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid=${guardKey} AND granted;`)).stdout === "1");
     const first = psql(`${prepare}BEGIN;\nEXECUTE claim(ARRAY['post/race.png']::text[],'2026-11-13T03:00:00Z','2026-11-12T03:00:00Z','p-1');\nSELECT pg_advisory_xact_lock(${guardKey});\nINSERT INTO note VALUES('race-a','post/race.png');\nCOMMIT;\n`, database, "race-a");
-    // A が advisory lock を待っている = claim は済み、行の lock を握っている
+    // A waiting on the advisory lock means claim has finished and holds the row lock.
     const holding = await until(async () => (await waitOf("race-a")) === "Lock:advisory");
     const second = psql(write(["post/race.png"], "race-b", "p-1", "2026-11-13T03:30:00Z"), database, "race-b");
     let strangerDone = false;

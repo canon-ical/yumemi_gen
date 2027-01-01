@@ -1,6 +1,6 @@
-//// yumemi-016-b12a(0.16.0 の便 B12a)── `Sealed` の持ち主ごとの鍵(`seals`・`Seal(dek: PerOwner(entity:))`)・AAD・開く口。
-//// 生成器は fixture `gen/fixtures/seals`(lambda_target に `seals` と Entity Chat・Message を足した app)の写しで回し、DEK の表と
-//// 封じ・開き・allow の門・previous・Lambda の Target・今の形の固定の暗号文は子の node の `yumemi_016_b12a_check.mjs` が回す。
+//// 0.16.0 per-owner `Sealed` keys (`seals`, `Seal(dek: PerOwner(entity:))`), AAD binding, and allow-gated decryption.
+//// Generator tests copy `gen/fixtures/seals` (`lambda_target` with `seals`, Chat, and Message).
+//// DEK table, sealing/opening, allow gate, previous key, Lambda target, and fixed ciphertext checks run in `yumemi_016_b12a_check.mjs`.
 
 import gleam/list
 import gleam/string
@@ -23,7 +23,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b12a_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 診断の文, 書いた file の (道, 字))。
+/// Copy `from`, apply `edits`, and generate. Returns (exit_code, diagnostics, written (path, content) pairs).
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -56,7 +56,7 @@ fn clauses(lines: List(String)) -> List(String) {
   })
 }
 
-/// 子の node の出力が 1 件以上の ok を持ち、NG を持たない。
+/// Assert child Node output has at least one `ok` and no `NG` lines.
 fn all_ok(which: String) {
   let text = check(which)
   #(which, string.contains(text, "ok ")) |> should.equal(#(which, True))
@@ -65,10 +65,10 @@ fn all_ok(which: String) {
   |> should.equal([])
 }
 
-// ── 生成 ──────────────────────────────────────────────────────────────────────
+// ── Generation ───────────────────────────────────────────────────────────────
 
-/// `seals` を宣言した app:待ちの行(B12a)で止まらず、DEK の表の DDL、SQL の既定 2 つ、runtime の表の `seals`、verb の穴
-/// `owner_sealed`、decoder の `sealedOwner`(AAD の材料は Entity の名・持ち主の列・行の鍵の列)、env の表に KEK と previous。
+/// App declaring `seals`: emits DEK table DDL, 2 default SQL queries, runtime `seals` table, verb parameter
+/// `owner_sealed`, decoder `sealedOwner` (AAD from Entity name, owner column, row key column), and KEK/previous env entries.
 pub fn seals_are_generated_test() {
   let #(code, lines, files) = generated(fixture, [])
   code |> should.equal(0)
@@ -113,16 +113,16 @@ pub fn seals_are_generated_test() {
   |> should.be_true
   string.contains(codec, "sealedOwner(r.body,'chat','message',r.chat_id,r.id)")
   |> should.be_true
-  // 持ち主ごとの欄は `<prop>_key_id` の列を足さない(key_id は DEK の行が持つ)
+  // Per-owner fields do not add a `<prop>_key_id` column (key_id lives on the DEK row)
   string.contains(sql, "body_key_id") |> should.be_false
   let targets = text_of(files, "src/gen/targets.json")
   string.contains(targets, "\"KEK_A\"") |> should.be_true
   string.contains(targets, "\"KEK_A_PREV\"") |> should.be_true
-  // `for_staff` の KEK の名(鍵の型から作る名)に持ち主ごとの欄を混ぜない
+  // Do not mix per-owner fields into the `for_staff` KEK name (derived from key type)
   string.contains(targets, "\"KEK\"") |> should.be_false
 }
 
-/// 穴の token の持ち主・行の鍵の列の型は Entity の key の型から(r2:runtime が DB の返す字に揃える)。uuid の外は字のまま。
+/// Parameter tokens carry column types from the Entity key so the runtime canonicalizes to DB format (non-uuid stays verbatim).
 pub fn owner_kind_follows_key_type_test() {
   let #(code, _, files) =
     generated(fixture, [
@@ -150,7 +150,7 @@ pub fn owner_kind_follows_key_type_test() {
   |> should.be_true
 }
 
-/// commit した fixture の生成物は、生成し直した字と 1 字も違わない。
+/// Committed fixture output matches freshly regenerated output byte-for-byte.
 pub fn regenerated_fixture_matches_test() {
   let #(_, _, files) = generated(fixture, [])
   list.each(
@@ -165,8 +165,8 @@ pub fn regenerated_fixture_matches_test() {
   )
 }
 
-/// 宣言しない app(lambda_target):生成し直した file(`.gleam` の外)は commit した字と同じで、DEK の表も SQL も `seals` も無い。
-/// (blobs の commit した `sql.mjs` は基点の生成器でも字が違う ── 基点と今の生成器の全 fixture の突き合わせは results に書く)
+/// App without declarations (`lambda_target`): non-`.gleam` output matches committed files; no DEK table, SQL, or `seals`.
+/// (Full fixture baseline comparison is recorded separately.)
 pub fn undeclared_app_is_unchanged_test() {
   list.each(["gen/fixtures/lambda_target"], fn(dir) {
     let #(_, _, files) = generated(dir, [])
@@ -178,8 +178,8 @@ pub fn undeclared_app_is_unchanged_test() {
     |> should.be_false
     string.contains(text_of(files, "src/gen/codec.mjs"), "seal.mjs")
     |> should.be_false
-    // `.gleam` は CLI が書いた後に `gleam format` を通す(`generate` の字は通す前)ので、JS・SQL・JSON・診断の字を比べる。
-    // fixture が commit していない file(読みの SQL の一部)は比べない
+    // `.gleam` files are formatted by `gleam format` after generation, so compare JS, SQL, JSON, and diagnostic output.
+    // Skip files not committed in the fixture (some read SQL files).
     let compared =
       list.filter(files, fn(file) { !string.ends_with(file.0, ".gleam") })
       |> list.filter_map(fn(file) {
@@ -196,7 +196,7 @@ pub fn undeclared_app_is_unchanged_test() {
   })
 }
 
-// ── 第 76・77 条 ──────────────────────────────────────────────────────────────
+// ── Rules 76 & 77 ────────────────────────────────────────────────────────────
 
 const declaration =
   "    name: \"chat\",\n    kek: \"KEK_A\",\n    previous: Some(\"KEK_A_PREV\"),\n    dek: server.PerOwner(entity: \"chat\"),"
@@ -208,7 +208,7 @@ fn with_declaration(text: String) -> List(String) {
   clauses(lines)
 }
 
-/// 宣言の名・KEK・持ち主の Entity。どれも exit 4 の第 76 条。
+/// Declaration name, KEK, and owner Entity errors all fail rule 76 with exit 4.
 pub fn clause_76_test() {
   with_declaration(
     "    name: \"Chat\",\n    kek: \"KEK_A\",\n    previous: Some(\"KEK_A_PREV\"),\n    dek: server.PerOwner(entity: \"chat\"),",
@@ -239,7 +239,7 @@ pub fn clause_76_test() {
     )
   })
   |> should.be_true
-  // 持ち主が無くなれば Message の欄も当たる封じを持たない(第 77 条)
+  // Removing the owner leaves Message's field without a matching seal (rule 77)
   missing
   |> list.any(fn(line) {
     string.contains(
@@ -258,7 +258,7 @@ pub fn clause_76_test() {
   |> should.be_true
 }
 
-/// 欄の形と当たる封じ。どれも exit 4 の第 77 条。
+/// Field shape and seal matching errors all fail rule 77 with exit 4.
 pub fn clause_77_test() {
   let field =
     "Message(id: MessageId, chat: Held(Chat), body: Sealed(String, OwnerKey))"
@@ -280,7 +280,7 @@ pub fn clause_77_test() {
   )
   |> list.any(fn(line) { string.contains(line, "body is an Option or a List") })
   |> should.be_true
-  // 持ち主への関係が無い Entity
+  // Entity with no relation to the owner
   let #(code, lines, _) =
     generated(fixture, [
       #(
@@ -299,7 +299,7 @@ pub fn clause_77_test() {
     && string.contains(line, "(article 77)")
   })
   |> should.be_true
-  // `seals` を宣言しない app の持ち主ごとの欄
+  // Per-owner field in an app that does not declare `seals`
   let #(code, lines, _) =
     generated(fixture, [
       #(
@@ -314,7 +314,7 @@ pub fn clause_77_test() {
   |> should.be_true
 }
 
-// ── runtime(子の node)────────────────────────────────────────────────────────
+// ── Runtime (child Node) ─────────────────────────────────────────────────────
 
 pub fn owner_test() {
   all_ok("owner")

@@ -1,11 +1,11 @@
-//// 生成器の内部モデル。★ から読み取った事実だけを持ち、出力の判断は emit 側に置く。
+//// Internal generator model. Holds only facts extracted from the app source; emission decisions live under `emit/`.
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import yumemi_gen/internal/naming
 
-/// 値型(types.gleam の `pub const <name>: Spec`)。
+/// Value type (`pub const <name>: Spec` in `types.gleam`).
 pub type Backing {
   StringValue
   IntValue
@@ -20,7 +20,7 @@ pub type ValueType {
     /// "Uuid" / "Pattern" / "Text" / "Markdown" / "MarkdownText" / "Range" / "Url"
     spec: String,
     backing: Backing,
-    /// `Range(min:, max:)` の両端。Range 以外は None。
+    /// Bounds of `Range(min:, max:)`; `None` for other specs.
     range: Option(#(Int, Int)),
   )
 }
@@ -32,17 +32,17 @@ pub fn backing_of(spec: String) -> Backing {
   }
 }
 
-/// 型の参照。module は import の道(`gen/types/title` など)。
+/// Type reference. `module` is the import path (e.g. `gen/types/title`).
 pub type TypeRef {
   TypeRef(
     module: Option(String),
     name: String,
-    /// `Sealed(String, StaffKey)` のような型引数。Property でも落とさない。
+    /// Type arguments such as `Sealed(String, StaffKey)`, preserved on properties too.
     parameters: List(TypeShape),
   )
 }
 
-/// ★ の型を root の鍵照合に使う形。module は import 解決後の道。
+/// Normalised app type shape used for root key matching. `module` is the resolved import path.
 pub type TypeShape {
   NamedShape(module: Option(String), name: String, parameters: List(TypeShape))
   TupleShape(List(TypeShape))
@@ -58,9 +58,9 @@ pub type RelKind {
 pub type PropKind {
   /// has / held / link / multi
   RelProp(kind: RelKind, target_module: String, target_type: String)
-  /// 値(gen/types の型、framework の型、Int / Bool / String / Float)
+  /// Value (`gen/types` type, framework type, or `Int` / `Bool` / `String` / `Float`)
   ValueProp(type_ref: TypeRef)
-  /// 構成子を持つ sum(列は <prop>_kind + 各 payload)
+  /// Sum type with constructors (columns are `<prop>_kind` plus payloads)
   SumProp(type_ref: TypeRef, payloads: List(TypeRef))
 }
 
@@ -74,7 +74,7 @@ pub type Prop {
   )
 }
 
-/// Entity の `yumemi/verbs` 宣言を、生成器が検証した形で保持する。
+/// Validated representation of an entity's `yumemi/verbs` declarations.
 pub type VerbRule {
   UpdateRule(name: String, fields: List(String), at: VerbGate)
   AdvanceRule(bump: VerbBump)
@@ -97,7 +97,7 @@ pub type OrderedBy {
   OrderedBy(field: String, within: List(String))
 }
 
-/// 列 1本。Field の variant 1つと SQL の 1列が同じものを指す。
+/// A single column: one `Field` variant maps to one SQL column.
 pub type FieldValue {
   RelValue(target_module: String, target_type: String)
   TypeValue(type_ref: TypeRef)
@@ -121,66 +121,66 @@ pub type FieldDef {
 
 pub type Entity {
   Entity(
-    /// module 名。"article" / "consent_version"
+    /// Module name, e.g. "article" / "consent_version"
     module: String,
-    /// From / Field の接頭辞。module 名の PascalCase
+    /// Prefix for `From` / `Field` variants (PascalCase of module name)
     name: String,
-    /// レコード型の名。"Article" / "ConsentVersionRow"
+    /// Record type name, e.g. "Article" / "ConsentVersionRow"
     type_name: String,
-    /// 表の名。module 名
+    /// Table name (same as module name)
     table: String,
-    /// 表が載る schema。`server.storage` の `InSchema` が無ければ `yumemi/schema.app`
+    /// Schema containing the table; defaults to `yumemi/schema.app` unless overridden by `InSchema` in `server.storage`
     schema: String,
     props: List(Prop),
     fields: List(FieldDef),
-    /// verb SQL だけが使う補助列(例: Sealed の `<prop>_key_id`)。
+    /// Auxiliary columns used only by verb SQL (e.g. `<prop>_key_id` for `Sealed`).
     verb_fields: List(FieldDef),
-    /// Lifecycle の相。無ければ空
+    /// Lifecycle phases; empty if none
     phases: List(String),
-    /// key 関数が返す Property の名。組なら先頭
+    /// Property name returned by `key` (first one if composite)
     key_prop: String,
-    /// key の列名
+    /// Column name of `key_prop`
     key_column: String,
-    /// key 関数が返す Property の全て。複合 key を先頭列へ潰さない。
+    /// All property names returned by `key` (preserves composite keys)
     key_props: List(String),
-    /// key の列の全て。`key_props` と同じ順序。
+    /// All key column names, in the same order as `key_props`
     key_columns: List(String),
-    /// key / path_key の戻り型。Service Args の照合に使う。
+    /// Return type of `key` / `path_key`, used to match Service `Args`
     key_type: Option(TypeShape),
-    /// key が別にある Entity の path_key 戻り型。root はどちらも受ける。
+    /// Return type of `path_key` when distinct from `key`; root accepts either
     path_key_type: Option(TypeShape),
-    /// path_key 関数が返す Property の全て。無ければ空。
+    /// All property names returned by `path_key`; empty if none
     path_key_props: List(String),
-    /// 入口での集合名(★ の `collection`)
+    /// Collection name exposed at entries (declared via `collection`)
     collection: String,
     subject: Bool,
-    /// `Phase` の遷移辺。無ければ空。
+    /// Transition edges of `Phase`; empty if none.
     edges: List(#(String, String)),
-    /// Entity に宣言された追加の verb 規則。
+    /// Extra verb rules declared on the entity.
     verbs: List(VerbRule),
-    /// 生成せず、手書きの実体へ委ねる verb 名。
+    /// Verb names omitted from generation and delegated to hand-written implementations.
     handwritten_verbs: List(String),
-    /// 生成候補を持たない手書き verb 名(`manual_verbs`)。候補と一致したら exit 4。
+    /// Hand-written verb names without a generated candidate (`manual_verbs`). Colliding with a candidate exits 4.
     manual_verbs: List(String),
-    /// reorder の宣言。無ければ None。
+    /// `reorder` declaration; `None` if absent.
     ordered_by: Option(OrderedBy),
-    /// put の鍵。無ければ空。
+    /// Key properties for `put`; empty if none.
     upsert_key: List(String),
-    /// create 時に実行側/DB が自動採番する key Property。明示が無ければ空。
+    /// Key properties auto-generated by the runtime/DB on create; empty unless declared.
     auto_key: List(String),
   )
 }
 
-/// ER の外にある module が HTTP の集合名を名乗る宣言。
+/// Declaration by a non-ER module claiming an HTTP collection name.
 pub type Collection {
   Collection(
-    /// トップレベル module 名。`ledger` / `metrics`。
+    /// Top-level module name, e.g. `ledger` / `metrics`.
     module: String,
-    /// 入口での集合名。`ledger_stores` / `metrics`。
+    /// Collection name exposed at entries, e.g. `ledger_stores` / `metrics`.
     collection: String,
-    /// 生成せず、手書きの実体へ委ねる verb 名。
+    /// Verb names omitted from generation and delegated to hand-written implementations.
     handwritten_verbs: List(String),
-    /// 生成候補を持たない手書き verb 名(`manual_verbs`)。
+    /// Hand-written verb names without a generated candidate (`manual_verbs`).
     manual_verbs: List(String),
   )
 }
@@ -251,7 +251,7 @@ pub fn advance_bump(entity: Entity) -> VerbBump {
   }
 }
 
-/// 読みの語彙。構成子は yumemi/query.gleam と1対1(`Pick` は `Select.columns` に畳む)。
+/// Query vocabulary. Constructors map 1:1 with `yumemi/query.gleam` (`Pick` is folded into `Select.columns`).
 pub type Operand {
   OpParam(String)
   OpNum(Int)
@@ -327,13 +327,13 @@ pub type Select {
     with: List(String),
     order: List(Order),
     limit: Limit,
-    /// `join:` / `with:` の項のうち矢印として読めなかったもの(`join: <綴り>` の形)。
+    /// `join:` / `with:` items that could not be resolved as arrows (formatted as `join: <name>`).
     unread: List(String),
-    /// List の欄が literal でない・spread を持つ・`where` の条件が読めない、の名指し
-    /// (`where の spread(..)` の形)。読めた項だけで SQL を出すと絞りや欄が黙って消える。
+    /// Non-literal list fields, spreads, or unreadable `where` clauses, recorded so emission does not
+    /// silently drop filters or columns.
     unshaped: List(String),
-    /// `q.Pick(columns:, select:)` で選んだ列(Field の名)。None は従来どおり全列。
-    /// with の子の Entity の列も混ざる(`typing.owner` が行の列と子の列に分ける)。
+    /// Columns selected by `q.Pick(columns:, select:)` (field names). `None` means all columns.
+    /// May include child entity columns from `with:` (`typing.owner` splits row vs child columns).
     columns: Option(List(String)),
   )
 }
@@ -346,15 +346,15 @@ pub type Arg {
   Arg(name: String, type_: TypeShape)
 }
 
-/// `src/entry.gleam` の入口に宣言された認証媒体。
+/// Authentication credential declared on an entry in `src/entry.gleam`.
 pub type Credential {
   SessionCredential
   ApiKeyCredential
-  /// `SessionMcp`(0.15.0)── HTTP の側は `SessionCredential` と同じ、加えて MCP の口
+  /// `SessionMcp`: identical to `SessionCredential` for HTTP, plus an MCP endpoint
   SessionMcpCredential
 }
 
-/// 入口に MCP の口があるか(`credential: SessionMcp`)。
+/// Whether the entry exposes an MCP endpoint (`credential: SessionMcp`).
 pub fn entry_mcp(entry: Entry) -> Bool {
   entry.credential == SessionMcpCredential
 }
@@ -369,7 +369,7 @@ pub type EntryServices {
   AllServices
 }
 
-/// 入口が受ける subject の集合。型名は entry.gleam の構成子名をそのまま保持する。
+/// Set of subjects accepted by an entry. Preserves constructor names from `entry.gleam`.
 pub type EntrySubjects {
   AnyEntrySubject
   NamedEntrySubjects(List(String))
@@ -386,15 +386,15 @@ pub type Entry {
   )
 }
 
-/// Service でない HTTP の口。`src/server.gleam` の `attached` から読む(WGy ── 生成器は
-/// `http_runtime.mjs` を読まない)。`name` は PascalCase、`who` は "anyone" / "party"。
+/// Non-Service HTTP endpoint declared in `src/server.gleam`'s `attached` (the generator never reads
+/// `http_runtime.mjs`). `name` is PascalCase; `who` is `"anyone"` or `"party"`.
 pub type AttachedRoute {
   AttachedRoute(name: String, method: String, path: String, who: String)
 }
 
-/// `src/server.gleam` の `routes` の 1 行。method は "GET" などの大文字。
+/// One row of `routes` in `src/server.gleam`. `method` is uppercase (e.g. `"GET"`).
 pub type ServerRoute {
-  /// credential は `RouteVia` のときだけ Some("session" / "api_key")。
+  /// `credential` is `Some("session" / "api_key")` only for `RouteVia`.
   OverrideRoute(
     service: String,
     method: String,
@@ -404,7 +404,7 @@ pub type ServerRoute {
   InternalRoute(service: String)
 }
 
-/// `src/server.gleam` の `aliases` の 1 行。
+/// One row of `aliases` in `src/server.gleam`.
 pub type ServerAlias {
   ServiceAlias(
     name: String,
@@ -427,13 +427,13 @@ pub type ServerAlias {
 pub type CronJob {
   EachDue(service: String, query: String)
   HookedJob(service: String, hook: String)
-  /// `Windowed`(B14、0.16.0)。生成は便 B14
+  /// `Windowed` cron job.
   WindowedJob(service: String, windows: List(Window))
-  /// `Rekey`(B12b、0.16.0)。生成は便 B12b
+  /// `Rekey` cron job.
   RekeyJob(seal: String)
 }
 
-/// `server.Window`(B14)。`arg` は Args の欄の名。
+/// `server.Window`. `arg` is the name of the corresponding `Args` field.
 pub type Window {
   PreviousDay(arg: String, zone: String)
   PreviousMonth(arg: String, zone: String)
@@ -446,9 +446,9 @@ pub type Cron {
   Cron(schedule: String, jobs: List(CronJob))
 }
 
-/// gear の Durable Object(0.18.0)。gear の `gleam.toml` の `[yumemi.targets.workers]` の `durable_objects` の 1 項で、
-/// Workers の殻(`shell.mjs`)が `durableObject(adapter, methods)` で包み `class` の名で export する。`module` は gear の
-/// `src/` からの Workers の module の道(表の `module`)。
+/// A Durable Object exported by a gear package, declared under `[yumemi.targets.workers]`
+/// `durable_objects` in the gear's `gleam.toml`. The Workers shell (`shell.mjs`) wraps it with
+/// `durableObject(adapter, methods)` and exports it as `class`. `module` is relative to the gear's `src/`.
 pub type GearObject {
   GearObject(
     gear: String,
@@ -463,7 +463,7 @@ pub type Hook {
   Hook(name: String, module: String)
 }
 
-/// `server.connectors`。口だけ ── 型は ★。
+/// `server.connectors`. Declares port signatures only; implementations live in app source.
 pub type Connector {
   Connector(name: String, ports: List(ConnectorPort))
 }
@@ -474,11 +474,11 @@ pub type ConnectorPort {
   EnqueuePort(name: String, kind: String)
   FetchPort(name: String, module: String, js: String, arity: Int)
   PurePort(name: String, module: String, js: String, arity: Int)
-  /// `SystemCall`(B10、0.16.0)。生成は便 C9
+  /// `SystemCall` port for calling another system.
   SystemPort(name: String, system: String, method: String)
-  /// `AuthCall`(F1)。IdP(AuthSystem)を同期で呼ぶ口
+  /// `AuthCall` port invoking the IdP (`AuthSystem`) synchronously.
   AuthCallPort(name: String, method: AuthCallKind)
-  /// `AuthTask`(F1)。framework.auth_task に積む口
+  /// `AuthTask` port enqueueing work onto `framework.auth_task`.
   AuthTaskPort(name: String, method: AuthTaskKind)
 }
 
@@ -508,7 +508,7 @@ pub type AuthTaskKind {
   AuthProofRevoke
 }
 
-/// `server.reads` の 1 行(手書きの SQL の読み)。
+/// One row of `server.reads` (hand-written SQL read).
 pub type ManualRead {
   ManualRead(
     service: String,
@@ -520,7 +520,7 @@ pub type ManualRead {
   )
 }
 
-/// `server.reads` の `Read`(B1、0.16.0)。行の写しを生成器が書く読み。生成は便 B1a
+/// `Read` entry in `server.reads` whose row mapper is generated.
 pub type Read {
   Read(
     service: String,
@@ -531,7 +531,7 @@ pub type Read {
   )
 }
 
-/// `server.verbs` の 1 行(B2、0.16.0)。生成は便 B2a・B2b
+/// One row of `server.verbs`.
 pub type ManualVerb {
   ManualVerb(
     service: String,
@@ -543,7 +543,7 @@ pub type ManualVerb {
   )
 }
 
-/// `server.targets` の 1 行(0.16.0)。宣言が無ければ `Server.targets` は `None`(= `[Workers]` と読む)
+/// One entry of `server.targets`. `Server.targets` is `None` when omitted (defaults to `[Workers]`).
 pub type Target {
   WorkersTarget
   LambdaTarget(faces: List(FaceEntry))
@@ -553,12 +553,12 @@ pub type FaceEntry {
   FaceEntry(face: String, module: String)
 }
 
-/// `server.wakes`(B5)
+/// `server.wakes`
 pub type Wake {
   Wake(service: String, query: String)
 }
 
-/// `server.quotas`(B6)
+/// `server.quotas`
 pub type Quota {
   Quota(
     name: String,
@@ -569,12 +569,12 @@ pub type Quota {
   )
 }
 
-/// `server.challenge`(B8)。要件の `Challenged` は Service の `requires` から読む(reader/cms)
+/// `server.challenge`. `Challenged` requirements are read from each service's `requires` (`reader/cms`).
 pub type Challenge {
   Challenge(field: String, secret: String, provider: String)
 }
 
-/// `server.systems`(B10)
+/// `server.systems`
 pub type System {
   System(name: String, methods: List(SystemMethod))
 }
@@ -583,19 +583,19 @@ pub type SystemMethod {
   SystemMethod(name: String, service: String, fields: List(String))
 }
 
-/// `server.blobs`(B11)
+/// `server.blobs`
 pub type Blobs {
   Blobs(
     store: String,
     record_party: Bool,
     orphan_hours: Int,
-    /// 外れた媒体を戻して消すか(B11b r2、既定の宣言は False)
+    /// Whether detached blobs are reclaimed and deleted (defaults to `False`).
     reclaim: Bool,
     access: List(BlobAccess),
   )
 }
 
-/// `server.edge`(B11c)。`images` は Workers の Images の binding の名
+/// `server.edge`. `images` is the Workers Images binding name.
 pub type Edge {
   Edge(images: Option(String), cache: Option(EdgeCache))
 }
@@ -608,7 +608,7 @@ pub type BlobAccess {
   BlobAccess(kind: String, service: String, fields: List(String))
 }
 
-/// `server.seals`(B12a)
+/// `server.seals`
 pub type Seal {
   Seal(name: String, kek: String, previous: Option(String), dek: SealKey)
 }
@@ -617,21 +617,21 @@ pub type SealKey {
   PerOwner(entity: String)
 }
 
-/// `server.failures`(B13)
+/// `server.failures`
 pub type Failure {
   StatusFailure(code: String, status: Int)
   ServiceStatusFailure(service: String, code: String, status: Int)
   ConstraintFailure(name: String, code: String)
 }
 
-/// `server.intake`(B15)
+/// `server.intake`
 pub type Intake {
   EmptyIsNone(service: String)
   Idempotent(service: String, enabled: Bool)
   Origins(entry: String, env: String)
 }
 
-/// `server.roots` の 1 行(root の形の上書き)。
+/// One row of `server.roots` (root shape override).
 pub type RootShape {
   Rootless(service: String)
   OwnRoot(service: String)
@@ -641,7 +641,7 @@ pub type RootShape {
   QueueParty(service: String, party: String)
 }
 
-/// `server.storage` の 1 行(Entity の器と列の写像)。entity は module 名。
+/// One row of `server.storage` (entity table and column mapping). `entity` is the module name.
 pub type Storage {
   InSchema(entity: String, schema: String)
   DerivedProp(entity: String, property: String)
@@ -656,7 +656,7 @@ pub type Storage {
   ArrayColumn(entity: String, property: String, element: String)
 }
 
-/// `src/server.gleam` の宣言。`declared` は module があったか(無い app は back の表を出さない)。
+/// Declarations from `src/server.gleam`. `declared` records whether the module exists (omitted for apps without one).
 pub type Server {
   Server(
     declared: Bool,
@@ -670,65 +670,63 @@ pub type Server {
     roots: List(RootShape),
     attached_roles: List(AttachedRole),
     browser: Option(BrowserCookie),
-    /// 入口の主体の集合の検査を外す Service の名(`subject_free`)
+    /// Services exempt from entry subject-set checks (`subject_free`)
     subject_free: List(String),
-    /// 同意の種類の名(`consents`、0.12)
+    /// Declared consent kinds (`consents`)
     consents: List(String),
-    /// 画像の variant の表(`media`、0.12)
+    /// Image variant table (`media`)
     media: Option(Media),
-    /// 面の門の数える口(0.12)。`src/server.gleam` の宣言でなく、生成器が面の `src/gate.gleam` から足す
+    /// Pageview counters populated from frontend `src/gate.gleam` files (not declared in `src/server.gleam`)
     counted: List(Counted),
-    /// 札を出す読みの Service の名(0.14.1)。どこかの面の Page で `Live` に置かれた Block の読み。`src/server.gleam`
-    /// の宣言でなく、生成器が面の Page から足す(`counted` と同じ)
+    /// Read services used by `Live` blocks on any frontend page, populated by the generator (not declared in `src/server.gleam`)
     live_reads: List(String),
-    // ── 0.16.0 の語(便 D0 が読みだけを置く。生成は語ごとの便)──
-    /// 指し先(`targets`)。宣言が無ければ `None` で、`[Workers]` と読み、生成物は 0.15.0 と 1 字も変わらない。
-    /// `Some([])` は空の宣言(第 58 条で止める)
+    /// Deployment targets (`targets`). `None` defaults to `[Workers]` with unchanged output;
+    /// `Some([])` is rejected as an empty declaration (article 58).
     targets: Option(List(Target)),
-    /// `reads` の `Read`(B1)。`ManualRead` は `reads` に残す
+    /// Typed `Read` entries from `reads` (`ManualRead` entries stay in `reads`)
     generated_reads: List(Read),
-    /// `verbs`(B2)
+    /// `verbs`
     verbs: List(ManualVerb),
-    /// `wakes`(B5)
+    /// `wakes`
     wakes: List(Wake),
-    /// `quotas`(B6)
+    /// `quotas`
     quotas: List(Quota),
-    /// `before`(B7)
+    /// `before`
     before: List(String),
-    /// `challenge`(B8)
+    /// `challenge`
     challenge: Option(Challenge),
-    /// `systems`(B10)
+    /// `systems`
     systems: List(System),
-    /// `blobs`(B11)
+    /// `blobs`
     blobs: Option(Blobs),
-    /// `edge`(B11c)
+    /// `edge`
     edge: Option(Edge),
-    /// `seals`(B12a)
+    /// `seals`
     seals: List(Seal),
-    /// `failures`(B13)
+    /// `failures`
     failures: List(Failure),
-    /// `intake`(B15)
+    /// `intake`
     intake: List(Intake),
-    /// 殻が import する gear の指し先ごとの module(G3)。`#(指し先, "<gear>/<道>")`、指し先は "workers"・"lambda"。
-    /// `src/server.gleam` の宣言でなく、生成器が app の lock の gear から足す(`counted` と同じ)。gear の無い app は []
+    /// Per-target shell modules imported from gear packages: `#(target, "<gear>/<path>")` where
+    /// target is `"workers"` or `"lambda"`. Populated from the app's locked gears (empty if none).
     gear_shells: List(#(String, String)),
-    /// gear の Durable Object(0.18.0)。`src/server.gleam` の宣言でなく、生成器が app の lock の gear の `gleam.toml` から
-    /// 足す(`gear_shells` と同じ)。Workers を宣言しない app と、DO を宣言した gear の無い app は []
+    /// Durable Objects declared by gear packages in their `gleam.toml`, populated by the generator.
+    /// Empty when the app does not target Workers or no gear declares any DO.
     gear_objects: List(GearObject),
-    /// DB の口(`database`、0.20.0)。宣言が無ければ `None` で、Neon の HTTP と読み、生成物は 0.19.0 と 1 字も変わらない
+    /// Database adapter (`database`). `None` defaults to Neon HTTP.
     database: Option(Database),
-    /// 認証の宣言(`auth`、F1)。宣言が無ければ `None` で、既存アプリは 1 バイトも変わらない
+    /// Authentication declaration (`auth`). `None` leaves apps unchanged.
     auth: Option(Auth),
   )
 }
 
-/// DB の口(0.20.0)。`PostgresDatabase` の `env` は接続を引く env の名
+/// Database adapter. `PostgresDatabase.env` is the env variable name holding the connection URL.
 pub type Database {
   NeonHttpDatabase
   PostgresDatabase(env: String)
 }
 
-// ── Auth 宣言モデル(F1) ────────────────────────────────────────────────────
+// ── Auth declaration model ─────────────────────────────────────────────────
 
 pub type Auth {
   Auth(
@@ -751,8 +749,9 @@ pub type Auth {
   )
 }
 
-/// `auth` の文言。既定の 127 項目は生成物に展開せず、`base_locale`(`"ja"` / `"en"`)と、アプリが書いた差分 `overrides` だけを持つ。
-/// 実体は `yumemi_auth/idp/text_dict.mjs` の `resolveTexts(base, overrides)` が実行時に合成する。
+/// Text customisation for `auth`. The 127 default entries are not expanded into generated output;
+/// only `base` (`"ja"` / `"en"`) and app-supplied `overrides` are kept and merged at runtime by
+/// `resolveTexts(base, overrides)` in `yumemi_auth/idp/text_dict.mjs`.
 pub type AuthTexts {
   AuthTexts(base: String, overrides: List(#(String, AuthTextValue)))
 }
@@ -920,7 +919,7 @@ pub type ViewerToken {
   )
 }
 
-/// 面の門の `pageview`(0.12)。`face` は面(= 入口)の名。
+/// Frontend gate `pageview` configuration. `face` is the frontend surface (entry) name.
 pub type Counted {
   Counted(
     face: String,
@@ -930,7 +929,7 @@ pub type Counted {
   )
 }
 
-/// 門の条件(`WhenDeclared(kind)` / `WhenSignedIn`)。
+/// Gate condition (`WhenDeclared(kind)` or `WhenSignedIn`).
 pub type GateWhen {
   WhenDeclared(kind: String)
   WhenSignedIn
@@ -955,7 +954,7 @@ pub type PageviewSink {
   ServiceSink(service: String)
 }
 
-/// `src/server.gleam` の `media`(0.12)。
+/// `media` declaration from `src/server.gleam`.
 pub type Media {
   Media(path: String, variants: List(MediaVariant), theme_background: String)
 }
@@ -964,13 +963,14 @@ pub type MediaVariant {
   MediaVariant(name: String, width: Int, height: Option(Int), fit: String)
 }
 
-/// `src/server.gleam` の `attached_roles` の 1 行(WGy r4、0.12)。`role` は framework の JS の綴り
-/// (`declare` / `needs_declared` / `read_session` / `switch_subject` / `tail_path`)、`kind` は申告の種類(他の役は "")。
+/// One row of `attached_roles` in `src/server.gleam`. `role` uses the framework JS spelling
+/// (`declare` / `needs_declared` / `read_session` / `switch_subject` / `tail_path`); `kind` is
+/// the declaration kind (or `""` for other roles).
 pub type AttachedRole {
   AttachedRole(attached: String, role: String, kind: String)
 }
 
-/// `src/server.gleam` の `browser`(WGy r4、0.12)。
+/// `browser` declaration from `src/server.gleam`.
 pub type BrowserCookie {
   BrowserCookie(
     cookie: String,
@@ -980,7 +980,7 @@ pub type BrowserCookie {
   )
 }
 
-/// `consent` は `ConsentDeclaration` の同意の名(B9、0.16.0)。`Declaration` なら None
+/// `consent` holds the consent name for `ConsentDeclaration`; `None` for plain `Declaration`.
 pub type Declaration {
   Declaration(
     kind: String,
@@ -1043,7 +1043,7 @@ pub type Effect {
   WriteEffect
 }
 
-/// allow の `who`。Entity は Service の第一引数へ写す主体。
+/// `who` in an `allow` clause. An `Entity` maps to the service's first parameter.
 pub type Subject {
   SubjectEntity(module: String, type_name: String)
   SubjectAnonymous
@@ -1067,7 +1067,7 @@ pub type Service {
   )
 }
 
-/// 矢印。関係 Property 1つにつき1本。
+/// An arrow representing a single relation property.
 pub type Arrow {
   Arrow(
     /// "ArticleToMuse"
@@ -1080,16 +1080,16 @@ pub type Arrow {
   )
 }
 
-/// allow 句 1 つ。`who` / `at` / `owner` は構成子の名のまま持つ。
+/// A single `allow` clause. `who`, `at`, and `owner` retain their constructor names.
 pub type Clause {
   Clause(who: String, at: ClauseAt, owner: String)
-  /// 句が読めなかった(構成子でない式など)。読みへ allow 句を入れる時に exit 4。
+  /// Unreadable clause (e.g. non-constructor expression). Rejected with exit 4 when embedding allow clauses into reads.
   UnreadClause(text: String)
 }
 
 pub type ClauseAt {
   AnyPhaseAt
-  /// `Only([...])` の相の構成子名。
+  /// Phase constructor names inside `Only([...])`.
   OnlyAt(List(String))
   UnreadAt(text: String)
 }
@@ -1101,23 +1101,23 @@ pub type App {
     collections: List(Collection),
     services: List(Service),
     arrows: List(Arrow),
-    /// `with:` に書かれた Held の逆向き(親 -> 子)。`arrows` には混ぜない ──
-    /// join / Has / root の矢印 read は順向きだけを見る。
+    /// Reverse `Held` arrows referenced in `with:` (parent -> child). Kept separate from `arrows`
+    /// because join / `Has` / root arrow reads only inspect forward arrows.
     reverse_arrows: List(Arrow),
-    /// Service ごとの allow 句(module 名 -> 句)。
+    /// Allow clauses per service (module name -> clauses).
     clauses: List(#(String, List(Clause))),
     entries: List(Entry),
     attached: List(AttachedRoute),
-    /// `src/server.gleam` の宣言(HTTP の上書き・別名・cron・DO・hook)。
+    /// Declarations from `src/server.gleam` (HTTP overrides, aliases, cron, DOs, hooks).
     server: Server,
-    /// Entity / ER 外 module の手書き verb 名。header と警告に使う。
+    /// Hand-written verb names on entities / non-ER modules, used for headers and warnings.
     handwritten_verbs: List(#(String, List(String))),
-    /// ER 外 module の `manual_verbs`。header に載せ、警告は出さない。
+    /// `manual_verbs` on non-ER modules; listed in headers without warnings.
     manual_verbs: List(#(String, List(String))),
-    /// 0.17.0:置き場を移した Service・Entity の内の鍵 -> 本当の道(`gen/layout`)。旧い並びだけの app は []
+    /// Map from internal key path to actual path for relocated services/entities (`gen/layout`); empty for standard layouts.
     moved: List(#(String, String)),
-    /// `entry.gleam` が `pub fn entries()`(1.0 のビルダー宣言)なら True。生成する入口は `entry.entries()` を呼ぶ。
-    /// `pub const entries`(旧い宣言)なら False で、`entry.entries` を参照する
+    /// `True` when `entry.gleam` declares `pub fn entries()` (builder style); generated entry points call `entry.entries()`.
+    /// `False` for legacy `pub const entries`, referencing `entry.entries` directly.
     entries_fn: Bool,
   )
 }
@@ -1139,7 +1139,7 @@ pub fn value_type_by_name(
   }
 }
 
-/// 順序列の宣言上の値域。`Int` は int4 の全域、`Range` は宣言の両端。それ以外は None。
+/// Declared domain of an ordering column: full `int4` range for `Int`, declared bounds for `Range`, else `None`.
 pub fn order_bounds(prop: Prop, types: List(ValueType)) -> Option(#(Int, Int)) {
   case prop.kind {
     ValueProp(type_ref: TypeRef(module: None, name: "Int", ..)) ->

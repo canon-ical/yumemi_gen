@@ -1,23 +1,25 @@
-//// 0.17.0:Service と Entity の置き場。`src/service/**`・`src/entity/**` の外(ドメインの dir、`article.gleam` +
-//// `article/publish.gleam`)に置いた Service と Entity を中身で見分け、読んだ直後に「内の鍵」(`service/<名>`・
-//// `entity/<名>`、旧い並びの道と同じ形)へ写す。生成器の中は鍵で回り、書き出す生成物の中で module の在処を指す
-//// 字だけを出口(`relocate`)で本当の道へ戻す。旧い並びだけの app では写しも戻しも空になる。
+//// Module placement resolver for Services and Entities placed outside `src/service/**` and `src/entity/**`
+//// (e.g. domain directories like `article.gleam` + `article/publish.gleam`).
+//// Immediately after loading, detected modules are remapped to internal canonical keys
+//// (`service/<name>`, `entity/<name>`). The rest of the generator works with those keys, and
+//// `relocate` restores real paths only in emitted references. Apps using only the conventional
+//// layout have an empty mapping.
 ////
-//// | 置き場 | Service | Entity |
+//// | Location | Service | Entity |
 //// |---|---|---|
-//// | `service/**` | 全部(今と同じ) | ── |
-//// | `entity/**` | ── | 全部(今と同じ) |
-//// | それ以外(予約を除く) | `pub const service` の注釈が `Service(…)` | `pub fn key` か `pub fn path_key` の第 1 引数がその module の型 |
+//// | `service/**` | all (conventional) | -- |
+//// | `entity/**` | -- | all (conventional) |
+//// | other (non-reserved) | `pub const service` annotated as `Service(...)` | first arg of `pub fn key` / `path_key` is a type in the same module |
 ////
-//// 名は旧い並びなら道の最後の 1 節(今の式)、新しい並びの Service は道の `/` を `_`、新しい並びの Entity は
-//// src 直下だけに置けて道がそのまま名。
+//// Naming: conventional paths use the last path segment; relocated Services join path segments with `_`;
+//// relocated Entities must sit directly under `src/` and use their filename as the name.
 ////
-//// | 条 | 当たる形 | exit |
+//// | Article | Condition | exit |
 //// |---|---|---|
-//// | 第 87 条 | 1 つの module が Service と Entity の両方の印を持つ。予約の道が印を持つ | 4 |
-//// | 第 88 条 | `entity/` の外で `/` を含む道が Entity の印を持つ | 4 |
-//// | 第 89 条 | 2 つの道が同じ Service の名、または同じ Entity の名になる(どちらかが新しい並び) | 4 |
-//// | 第 90 条 | Entity でも Service でもない module が `/` を含む道で `collection`・`manual_verbs`・`handwritten_verbs` を持つ | 4 |
+//// | 87 | Module carries both Service and Entity marks, or a reserved path carries either mark | 4 |
+//// | 88 | Module outside `entity/` containing `/` carries an Entity mark | 4 |
+//// | 89 | Two paths produce the same Service or Entity name (at least one relocated) | 4 |
+//// | 90 | Non-Entity, non-Service module containing `/` exports `collection`, `manual_verbs`, or `handwritten_verbs` | 4 |
 
 import glance
 import gleam/list
@@ -36,17 +38,17 @@ pub type Kind {
   Other
 }
 
-/// 鍵 -> 本当の道。鍵と道が同じもの(旧い並び)は入れない
+/// Maps internal canonical key -> real module path (unmoved modules are omitted).
 pub type Layout {
   Layout(moved: List(#(String, String)))
 }
 
-/// 見分けた 1 つの unit。`key` は内の鍵(Service・Entity でなければ道のまま)
+/// Classification record for one unit (`key` equals `path` when not relocated).
 type Seen {
   Seen(path: String, kind: Kind, key: String)
 }
 
-/// `source.load` に `classify` を通したもの。test が `reader.read` を直に呼ぶ形のため
+/// Runs `source.load` followed by `classify` (convenience wrapper).
 pub fn load(app_dir: String) -> Result(#(List(Unit), Layout), LoadError) {
   use units <- result.try(
     source.load(app_dir) |> result.map_error(SourceFailed),
@@ -59,7 +61,8 @@ pub type LoadError {
   Classified(Note)
 }
 
-/// 全 unit を見分け、Service と Entity を鍵へ写す。第 87〜90 条に当たれば、当たった全部を 1 つの Note に並べる
+/// Classifies all units and remaps Services/Entities to internal keys.
+/// Any violations of articles 87-90 are combined into a single `Note`.
 pub fn classify(units: List(Unit)) -> Result(#(List(Unit), Layout), Note) {
   let seen = list.map(units, see)
   let problems =
@@ -93,7 +96,7 @@ pub fn classify(units: List(Unit)) -> Result(#(List(Unit), Layout), Note) {
   }
 }
 
-/// 鍵の本当の道。動いていなければ鍵をそのまま返す
+/// Returns the real path for a canonical key (or `key` itself if unmoved).
 pub fn real(layout: Layout, key: String) -> String {
   real_of(layout.moved, key)
 }
@@ -102,8 +105,9 @@ pub fn real_of(moved: List(#(String, String)), key: String) -> String {
   list.key_find(moved, key) |> result.unwrap(key)
 }
 
-/// import の module が動いた module の本当の道なら鍵へ替える。鍵の最後の節が本当の道の最後の節と違い、別名が
-/// 無ければ別名に本当の道の最後の節を入れて修飾の名を保つ。glance の積んだ順はそのまま
+/// Rewrites imports pointing at relocated modules to their internal keys.
+/// If the key's last segment differs from the real path's and there is no alias,
+/// adds the real last segment as an alias to preserve qualifiers. Preserves Glance ordering.
 pub fn key_imports(
   module: glance.Module,
   moved: List(#(String, String)),
@@ -139,8 +143,8 @@ pub fn key_import(
   }
 }
 
-/// `server.gleam` の `Read`・`ManualRead` の `imports`(手書きの import の字)も鍵へ写す。生成器は宣言の import と自分の
-/// import を module の字で束ねる(`emit/reads` の `merge`)ので、本当の道のまま残すと同じ module を 2 度入れる
+/// Also remaps handwritten `imports` strings on `Read` / `ManualRead` in `server.gleam` so
+/// `emit/reads` import merging matches them against generated imports by canonical module key.
 pub fn key_reads(app: model.App) -> model.App {
   case app.moved {
     [] -> app
@@ -166,7 +170,7 @@ pub fn key_reads(app: model.App) -> model.App {
   }
 }
 
-/// import の字(`import` の後、`note`・`note.{type Note}`・`article/read as r`)の module を鍵へ。規則は `key_import` と同じ
+/// Remaps the module path in an import string (e.g. `note.{type Note}` or `article/read as r`) using the same rules as `key_import`.
 pub fn key_import_text(line: String, moved: List(#(String, String))) -> String {
   let #(module, rest) = split_module(string.to_graphemes(line), "")
   case list.find(moved, fn(pair) { pair.1 == module }) {
@@ -190,7 +194,7 @@ fn split_module(chars: List(String), acc: String) -> #(String, String) {
   }
 }
 
-/// unit の種(§2)。予約の道と両方の印は `Other`(止めは `mark_problems`)
+/// Classification kind of a unit (reserved paths and ambiguous marks classify as `Other` and are rejected by `mark_problems`).
 pub fn kind(unit: Unit) -> Kind {
   see(unit).kind
 }
@@ -236,7 +240,7 @@ fn reserved(path: String) -> Bool {
   || list.any(reserved_heads, string.starts_with(path, _))
 }
 
-/// `pub const service` の注釈が `Service(…)`(修飾は問わない)
+/// True when `pub const service` has a `Service(...)` type annotation (qualified or unqualified).
 fn service_mark(module: glance.Module) -> Bool {
   case g.find_constant(module, "service") {
     Some(glance.Constant(
@@ -248,7 +252,7 @@ fn service_mark(module: glance.Module) -> Bool {
   }
 }
 
-/// `pub fn key` か `pub fn path_key` の第 1 引数の注釈が修飾の無い型で、その名の custom type が同じ module に在る
+/// True when the first parameter of `pub fn key` or `pub fn path_key` is an unqualified type defined in the same module.
 fn entity_mark(module: glance.Module) -> Bool {
   list.any(["key", "path_key"], fn(name) {
     case g.find_function(module, name) {
@@ -268,7 +272,7 @@ fn entity_mark(module: glance.Module) -> Bool {
   })
 }
 
-/// 第 87 条・第 88 条
+/// Validates articles 87 and 88.
 fn mark_problems(unit: Unit) -> List(String) {
   let path = unit.path
   case
@@ -323,7 +327,7 @@ fn mark_problems(unit: Unit) -> List(String) {
   }
 }
 
-/// 第 89 条。2 つの道が同じ名になり、どちらかが新しい並び(旧い並びどうしは今と同じに扱う)
+/// Validates article 89: name collisions where at least one path is relocated.
 fn name_problems(seen: List(Seen)) -> List(String) {
   let services =
     list.filter_map(seen, fn(item) {
@@ -372,7 +376,7 @@ fn clashes(named: List(#(String, Seen)), what: String) -> List(String) {
   })
 }
 
-/// 第 90 条
+/// Validates article 90.
 fn outer_problems(unit: Unit, seen: List(Seen)) -> List(String) {
   let path = unit.path
   let other = case list.find(seen, fn(item) { item.path == path }) {
@@ -413,9 +417,9 @@ fn outer_problems(unit: Unit, seen: List(Seen)) -> List(String) {
   }
 }
 
-/// 印の取りこぼしの警告(exit 0)。`service/`・`entity/` と予約の道の外で `pub const effect` を持つのに Service の印が
-/// 無い module は、普通の module として読んだことを名指す(`pub const service` の注釈が無い・型の別名で書いたもの)。
-/// `classify` の後の units に掛ける(移したものは鍵の道なので当たらない)。当たる module が無い app は 1 行も出さない
+/// Warning (exit 0) for modules outside `service/`, `entity/`, and reserved paths that export
+/// `pub const effect` without a `Service(...)` annotation on `pub const service`.
+/// Run after `classify` so relocated modules are skipped.
 pub fn unmarked_notes(units: List(Unit)) -> List(Note) {
   list.filter_map(units, fn(unit) {
     let path = unit.path
@@ -441,9 +445,8 @@ pub fn unmarked_notes(units: List(Unit)) -> List(Note) {
   })
 }
 
-/// 止めと警告の文言の中の、移した module の鍵の道を本当の道へ戻す(`service/article_publish` -> `article/publish`、
-/// `src/entity/article.gleam` -> `src/article.gleam`)。鍵の前後が道の字(英小文字・数字・`_`、後ろは `/` も)に続く所は
-/// 替えない。旧い並びだけの app(`moved == []`)は素通し
+/// Rewrites internal key paths back to real paths in diagnostic notes (e.g. `service/article_publish` -> `article/publish`).
+/// Skips matches adjacent to path characters (`[a-z0-9_]`, or trailing `/`).
 pub fn relocate_notes(notes: List(Note), layout: Layout) -> List(Note) {
   case layout.moved {
     [] -> notes
@@ -496,9 +499,9 @@ fn last(path: String) -> String {
   }
 }
 
-// ── 出口 ─────────────────────────────────────────────────────────────────────
+// ── Output relocation ────────────────────────────────────────────────────────
 
-/// 書く前の生成物の中で、module の在処を指す字だけを鍵から本当の道へ戻す
+/// Rewrites canonical key module references back to real paths before writing generated files.
 pub fn relocate(files: List(types.File), layout: Layout) -> List(types.File) {
   case layout.moved {
     [] -> files
@@ -533,7 +536,7 @@ fn relocate_text(
   }
 }
 
-/// 行頭の `import <鍵>` の後が `.`・空白・行末のものを本当の道へ
+/// Rewrites `import <key>` lines followed by `.`, whitespace, or end-of-line back to the real path.
 fn relocate_import_line(
   line: String,
   moved: List(#(String, String)),
@@ -568,7 +571,7 @@ fn imports_key(line: String, key: String) -> Bool {
   }
 }
 
-/// `'` か `"` の後の 1 つ以上の `../` に `<鍵>.mjs` が続く字の、鍵を本当の道へ
+/// Rewrites quoted JS relative imports ending in `/<key>.mjs` back to `<real>.mjs`.
 fn relocate_js(text: String, moved: List(#(String, String))) -> String {
   list.fold(moved, text, fn(text, pair) {
     let #(key, real) = pair
@@ -589,7 +592,7 @@ fn relocate_quoted(
   tail: String,
   replacement: String,
 ) -> String {
-  // `<quote>../` で割り、各片の頭の `../` の段を数えて、その後が `<tail><quote>` なら替える
+  // Split on `<quote>../`, count leading `../` segments, and replace if followed by `<tail><quote>`.
   case string.split(text, quote <> "../") {
     [] | [_] -> text
     [first, ..pieces] ->
@@ -614,7 +617,7 @@ fn drop_ups(piece: String, ups: String) -> #(String, String) {
   }
 }
 
-/// 戻した後に、移した module の旧い道(鍵)が生成物に残っていれば生成器の不足として止める
+/// Reports any relocated module keys still remaining in generated imports as `NotImplemented`.
 pub fn leftovers(files: List(types.File), layout: Layout) -> List(Note) {
   case layout.moved {
     [] -> []

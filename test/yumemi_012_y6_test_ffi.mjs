@@ -1,5 +1,5 @@
-// yumemi-012-y6 ── 門の読みの失敗(fixture cms の生成 `gate.mjs`)と数える口の受け口(`yumemi/server/http.mjs`)を node で起こす。
-// console.error は捕まえて数える(STDERR に出さない)。
+// Exercises gate read-failure handling (generated `gate.mjs` from the cms fixture) and the pageview receiver (`yumemi/server/http.mjs`) in Node.
+// Captures and counts console.error calls so they are not emitted to STDERR.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -21,20 +21,26 @@ console.error = (...args) => logged.push(args.map((a) => a instanceof Error ? "E
 const check = (name, ok, detail) => console.log((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 `;
 
-// 読みの 404 は not found、権限の拒否は 403 forbidden、読みの 5xx・APP binding の例外・session の path が無いときは
-// 503 unavailable と console.error(元の status と原因)。CSP の各指令に 'self' が 1 つ
+// Read 404 returns not found; authorization rejection returns 403 forbidden; 5xx reads, APP binding exceptions, and missing session path
+// return 503 unavailable and log the status and cause via console.error. Each CSP directive includes 'self'.
 export function gate_checks() {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "yumemi-y6-gate-"));
+  const genDir = path.join(dir, "gen");
+  fs.mkdirSync(genDir, { recursive: true });
+  fs.copyFileSync(path.resolve("build/dev/javascript/prelude.mjs"), path.join(dir, "gleam.mjs"));
   const source = fs.readFileSync("gen/fixtures/cms/public/src/gen/gate.mjs", "utf8");
-  fs.writeFileSync(path.join(dir, "gate.mjs"), source);
-  fs.writeFileSync(path.join(dir, "pathless.mjs"), source.replace(/const sessionPath = "[^"]*";/, "const sessionPath = null;"));
-  // rule の無い形:/status には redirect だけが当たる
-  fs.writeFileSync(path.join(dir, "ruleless.mjs"), source.replace(/const rules = \[[\s\S]*?\n\];/, "const rules = [];"));
-  fs.writeFileSync(path.join(dir, "route.mjs"), 'export const routes = [{path: "/article/:slug"}, {path: "/status"}, {path: "/free"}];\n');
+  fs.writeFileSync(path.join(genDir, "gate.mjs"), source);
+  fs.writeFileSync(path.join(genDir, "pathless.mjs"), source.replace(/const sessionPath = "[^"]*";/, "const sessionPath = null;"));
+  // Variant without rules: only redirects apply to /status.
+  fs.writeFileSync(path.join(genDir, "ruleless.mjs"), source.replace(/const rules = \[[\s\S]*?\n\];/, "const rules = [];"));
+  fs.writeFileSync(
+    path.join(genDir, "route.mjs"),
+    'import { List$Empty, List$NonEmpty } from "../gleam.mjs";\nexport const routes = [{path: "/article/:slug"}, {path: "/status"}, {path: "/free"}].reduceRight((acc, item) => List$NonEmpty(item, acc), List$Empty());\n',
+  );
   const out = node(`
-import { serve } from ${JSON.stringify(path.join(dir, "gate.mjs"))};
-import { serve as servePathless } from ${JSON.stringify(path.join(dir, "pathless.mjs"))};
-import { serve as serveRuleless } from ${JSON.stringify(path.join(dir, "ruleless.mjs"))};
+import { serve } from ${JSON.stringify(path.join(genDir, "gate.mjs"))};
+import { serve as servePathless } from ${JSON.stringify(path.join(genDir, "pathless.mjs"))};
+import { serve as serveRuleless } from ${JSON.stringify(path.join(genDir, "ruleless.mjs"))};
 ${capture}
 const html = "<!doctype html><html><head><title>t</title></head><body>x</body></html>";
 let handed = "none";
@@ -86,30 +92,26 @@ check("status csp has 'self' on each directive", r.status === 200
   return out;
 }
 
-// 受け口:ToService は Service の requires を評価し、印の cookie は Carried の browser を持つ Service に届く event だけ。
-// 想定外の失敗(SQL・Service の例外)は 202 と console.error、bot・先読み・形の外れは黙って 202。Args の Color
+// Receiver: ToService evaluates the Service's requires, and the mark cookie is only set for events reaching a Service that carries browser.
+// Unexpected failures (SQL or Service exceptions) return 202 and log to console.error; bots, prefetches, and malformed payloads silently return 202. Also checks Color in Args.
 export function receiver_checks() {
   return node(`
 import { http } from ${built("server/http.mjs")};
-import { Consented, Declared } from ${built("require.mjs")};
-import { Ok as GleamOk } from ${built("../gleam.mjs")};
+import { Requirement$Consented, Requirement$Declared } from ${built("require.mjs")};
+import { Result$isOk, Result$Ok$0, Result$Error$0 } from ${built("../gleam.mjs")};
 ${capture}
 const snake = (name) => name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 const tag = (v) => v?.__tag ?? snake(v.constructor.name);
 const t = (name) => ({ __tag: name });
-class Ok { constructor(v) { this[0] = v; } }
-class Err { constructor(v) { this[0] = v; } }
-class Fail {}
-class Accepted {}
 const anyone = [{ who: t("anyone"), at: t("any_phase"), owner: t("no_owner") }];
 const partyOnly = [{ who: t("party"), at: t("any_phase"), owner: t("no_owner") }];
 const service = (name, { method = "POST", allow = anyone, requires = [], effect = "write" } = {}) => ({
   name, method, path: "/api/" + name,
-  module: { effect: t(effect), service: { allow }, requires, Args: class { constructor(...v) { this.values = v; } } },
+  module: { effect: t(effect), service: { allow }, requires, Args$Args: (...v) => ({ values: v }) },
 });
 const registry = [
-  service("pv_consent", { requires: [new Consented("analytics")] }),
-  service("pv_declared", { requires: [new Declared("adult")] }),
+  service("pv_consent", { requires: [Requirement$Consented("analytics")] }),
+  service("pv_declared", { requires: [Requirement$Declared("adult")] }),
   service("pv_plain"),
   service("pv_carry"),
   service("pv_party", { allow: partyOnly }),
@@ -120,10 +122,9 @@ const invoked = [];
 let storeFails = false;
 const pvArgs = [["id", ["text"]], ["kind", ["text"]], ["path", ["text"]]];
 const h = http({
-  Ok, Error: Err, registry, attached: [],
+  registry, attached: [],
   c: { tag, encode: (x) => x, toList: (x) => x, text: (x) => String(x), scalar: {}, parse: (_k, v) => v,
-    checked: (result, field = "value") => { if (!(result instanceof GleamOk)) throw Object.assign(new Error("invalid_argument"), { status: 400, field }); return result[0]; },
-    None: class { constructor() { this.none = true; } }, Some: class { constructor(v) { this[0] = v; } } },
+    checked: (result, field = "value") => { if (!Result$isOk(result)) throw Object.assign(new Error("invalid_argument"), { status: 400, field }); return Result$Ok$0(result); } },
   runtime: {
     resolveSession: async (_db, cookie) => cookie === "party" ? { party: "p1", subject_kind: null, subjects: [], suspended: false, consents: [{ kind: "analytics" }] }
       : cookie === "bare" ? { party: "p2", subject_kind: null, subjects: [], suspended: false, consents: [] } : null,
@@ -133,7 +134,6 @@ const h = http({
       return [{ ok: true }];
     },
     run: async () => { if (storeFails) throw Object.assign(new Error("relation does not exist"), { code: "42P01" }); return []; },
-    step: { Fail, Accepted },
   },
   entryCredential: () => t("session"),
   hosts: { a: "A_HOST", b: "B_HOST", c: "C_HOST", d: "D_HOST", e: "E_HOST", f: "F_HOST", g: "G_HOST" },
@@ -160,11 +160,11 @@ async function call(method, host, p, { cookie, body, headers = {} } = {}) {
     headers: { origin: "https://" + host + ".example", ...(cookie ? { cookie } : {}), ...(body ? { "content-type": "application/json" } : {}), ...headers } });
   let r = await h.host({ request, env, db: {} }, entries);
   for (const stage of [h.route, h.origin, h.browser, h.admit, h.resolve, h.subject, h.decode, h.judge]) {
-    if (!(r instanceof Ok)) break;
-    r = await stage(r[0]);
+    if (!Result$isOk(r)) break;
+    r = await stage(Result$Ok$0(r));
   }
   const before = logged.length;
-  const response = r instanceof Ok ? await h.execute(r[0]) : r[0];
+  const response = Result$isOk(r) ? await h.execute(Result$Ok$0(r)) : Result$Error$0(r);
   const text = await response.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
@@ -218,8 +218,8 @@ check("broken Color is invalid_argument", r.status === 400 && r.json?.code === "
 `);
 }
 
-// shell が自分で session を読む道(fixture cms の生成 `shell.mjs` の renderPage を取り出して起こす):
-// 5xx と例外は 503 unavailable と console.error、匿名と 4xx は今どおり(必須の主体は 401 unauthorized、任意は匿名の頁)
+// Shell direct session read path (extracts renderPage from generated `shell.mjs` in the cms fixture):
+// 5xx and exceptions return 503 unavailable and log to console.error; anonymous and 4xx keep existing behavior (401 for required subject, anonymous render for optional).
 export function shell_checks() {
   const shell = fs.readFileSync("gen/fixtures/cms/public/src/gen/shell.mjs", "utf8");
   const failure = shell.match(/function failure\(status, body\) \{[\s\S]*?\n\}\n/);
@@ -227,7 +227,7 @@ export function shell_checks() {
   if (!failure || !render) return "NG missing renderPage";
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "yumemi-y6-shell-"));
   const file = path.join(dir, "render.mjs");
-  fs.writeFileSync(file, `import {Some, Option$None$const} from ${built("../../gleam_stdlib/gleam/option.mjs")};
+  fs.writeFileSync(file, `import {Option$None, Option$Some, Option$Some$0, Option$isSome} from ${built("../../gleam_stdlib/gleam/option.mjs")};
 const to_document_string = () => "<html><head><style></style></head><body></body></html>";
 const addGivenAttributes = (html) => html;
 const htmlWithGridCss = (html) => html;

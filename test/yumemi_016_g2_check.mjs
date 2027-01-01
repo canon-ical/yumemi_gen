@@ -1,10 +1,10 @@
-// 0.16.0 G2 ── `yumemi gear` のコマンドと、置き場の `gears/`(`YUMEMI_HOME`)。k1b の `yumemi_016_k1b_check.mjs` の型に揃える。
-// 置き場は最初の 1 回の手順(yumemi は root の path)で作り、`gleam deps download` で lock する。置き場は process の cwd。
-// コマンドは compile 済みの `build/dev/javascript/yumemi_gen/yumemi_gen/kit.mjs` を node で呼ぶ(`add` の 1 回だけは包みの shell 関数から、
-// 置き場で本物の `gleam run -m yumemi/kit` を走らせる)。**gear の check の段は本物**:PATH の頭の stub の `gleam` が
-// `run -m yumemi_gen/gear -- --gear .` だけを受け、compile 済みの `yumemi/gen/gear` の `main` を node で gear の dir から呼ぶ
-// (`gleam run` が gear の依存を Hex から取ってくる所だけを省く)。git は `file://` だけで、外のネットに出ない。
-// 1 行 1 件の ok / NG。写しは `build/g2-fx`(git の外)。
+// Tests `yumemi gear` CLI commands and the `gears/` workspace (`YUMEMI_HOME`).
+// Creates the workspace once (yumemi via root path) and locks via `gleam deps download` with cwd set to the workspace.
+// Invokes compiled `build/dev/javascript/yumemi_gen/yumemi_gen/kit.mjs` via node (one `add` call runs real `gleam run -m yumemi/kit`
+// through the wrapper). Runs the real gear check step via a stub `gleam` on PATH that handles `run -m yumemi_gen/gear -- --gear .`
+// by calling compiled `yumemi/gen/gear` `main` inside the gear dir (skipping Hex fetch). Uses `file://` git remotes only (offline).
+// Prints one ok/NG per line; scratch copies live in `build/g2-fx` (gitignored).
+//
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -16,11 +16,11 @@ const work = path.join(root, "build", "g2-fx");
 const gleamBuild = path.join(root, "build/dev/javascript/yumemi/yumemi");
 const kitModule = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen/kit.mjs")).href);
 const gearModule = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen/internal/gear.mjs")).href);
-const { toList: toGleamList } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/gleam.mjs")).href);
+const { listOf: toGleamList, arrayOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/codec.mjs")).href);
 const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${detail}`}`);
 const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "");
-// yumemi の版と、その minor 1 つの要求は gleam.toml の版から組む(版を上げても照らしの字を替えずに済む形、0.17.0 N1r2)。
+// Derives yumemi version and minor constraint from `gleam.toml` so version bumps require no edits here.
 const yumemiVersion = read(path.join(root, "gleam.toml")).match(/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/m)[1];
 const [vMajor, vMinor] = yumemiVersion.split(".").map(Number);
 const minorRequirement = `>= ${vMajor}.${vMinor}.0 and < ${vMajor}.${vMinor + 1}.0`;
@@ -59,7 +59,7 @@ fs.writeFileSync(
 );
 fs.writeFileSync(path.join(work, "gitconfig"), "");
 
-// 素の git(hook 無し・署名無し・名前つき)。fixture の commit と、コマンドが打つ commit の両方に効かせる。
+// Plain git config (no hooks, unsigned, explicit author) applied to both fixture commits and CLI commits.
 const gitEnv = {
   GIT_CONFIG_GLOBAL: path.join(work, "gitconfig"),
   GIT_CONFIG_NOSYSTEM: "1",
@@ -89,7 +89,7 @@ function log(name, text) {
   fs.writeFileSync(path.join(work, `${String(logCount).padStart(2, "0")}-${name}.txt`), text);
 }
 
-/** `yumemi <word> <args>` を `cwd` で打った形(node で kit.mjs を呼ぶ)。 */
+/** Runs `yumemi <word> <args>` in `cwd` by invoking `kit.mjs` with node. */
 function yumemi(word, cwd, args, extra = {}) {
   const result = spawnSync(process.execPath, [runner, cwd, word, ...args], {
     cwd: extra.home ?? home,
@@ -111,7 +111,7 @@ function run(command, args, cwd, name, env = {}) {
   return { status: result.status, text };
 }
 
-// Hex の API は続けて叩くと rate limit で落ちる(poc-4points の 1)。落ちたら間を置いてやり直す。
+// Hex API rate-limits rapid consecutive requests; retry after a short backoff on failure.
 function gleamRetry(args, cwd, name) {
   let result = run("gleam", args, cwd, name);
   for (let attempt = 0; attempt < 5 && result.status !== 0 && /rate limit|Hex API/i.test(result.text); attempt += 1) {
@@ -121,7 +121,7 @@ function gleamRetry(args, cwd, name) {
   return result;
 }
 
-/** アプリの代わりの Gleam package:article の fixture の public の写し(yumemi は root の絶対 path、lock は fixture のまま)。 */
+/** App stand-in Gleam package: copy of `article` fixture's `public` face (yumemi via absolute root path, existing lockfile). */
 function copyApp(name) {
   const app = path.join(work, name);
   fs.cpSync(path.join(root, "gen/fixtures/article/public"), app, { recursive: true });
@@ -133,7 +133,7 @@ function copyApp(name) {
   return app;
 }
 
-/** 他人が出した gear の形(`[yumemi]` の表と 1 つの関数、`files` は足す file)を `dir` に置いて commit する。 */
+/** Writes a third-party gear (`[yumemi]` table, one function, plus `files`) into `dir` and commits it. */
 function otherGear(dir, name, table, files = {}) {
   write(
     path.join(dir, "gleam.toml"),
@@ -148,7 +148,7 @@ function otherGear(dir, name, table, files = {}) {
 const lockedCommit = (app, name) => read(path.join(app, "manifest.toml")).match(new RegExp(`name = "${name}"[^\\n]*commit = "([0-9a-f]+)"`))?.[1] ?? "";
 const remoteMain = (bare) => spawnSync("git", ["-C", bare, "rev-parse", "main"], { encoding: "utf8" });
 
-// ── 置き場:最初の 1 回の手順 ─────────────────────────────────────────────────────
+// -- Workspace initial setup ----------------------------------------------------
 {
   fs.mkdirSync(path.join(home, "kits"), { recursive: true });
   fs.mkdirSync(path.join(home, "src"), { recursive: true });
@@ -156,7 +156,7 @@ const remoteMain = (bare) => spawnSync("git", ["-C", bare, "rev-parse", "main"],
     path.join(home, "gleam.toml"),
     `name = "yumemi_home"\nversion = "0.1.0"\ntarget = "javascript"\n\n[dependencies]\nyumemi = { path = ${JSON.stringify(yumemiDir(root))} }\nyumemi_gen = { path = ${JSON.stringify(root)} }\n`,
   );
-  // yumemi の依存の版は fixture の lock を借りて Hex の解決を減らす。
+  // Borrow yumemi's dependency versions from the fixture lockfile to minimize Hex resolution.
   const manifest = read(path.join(root, "gen/fixtures/article/public/manifest.toml"))
     
     .replace(/\n\[requirements\][\s\S]*$/, `\n[requirements]\nyumemi = { path = ${JSON.stringify(yumemiDir(root))} }\nyumemi_gen = { path = ${JSON.stringify(root)} }\n`);
@@ -212,7 +212,7 @@ const gearA = path.join(home, "gears/gear_a");
   const listed = gear(work, ["list"]);
   check("list: shows the gear, its yumemi requirement and the last check", listed.status === 0 && new RegExp(`gear_a {2}yumemi ${escapeRe(minorRequirement)} {2}check: passed \\(exit 0, [0-9a-f]{7}\\)\\n`).test(listed.text), listed.text);
 
-  // 止まる形:targets を書かない gear の Workers の部品(第 55 条)と env の読み(第 56 条)。止めの文言と exit 4 をそのまま返す
+  // Failing cases: Workers APIs without `targets` (article 55) and `env` reads (article 56) preserve message and exit 4.
   write(path.join(gearA, "src/gear_a/media.mjs"), "export const get = (x, key) => x.env.MEDIA.get(key);\nexport const host = (x) => x.env.HOST;\n");
   const failed = gear(work, ["check", "gear_a"]);
   check(
@@ -227,7 +227,7 @@ const gearA = path.join(home, "gears/gear_a");
   const relisted = gear(work, ["list"]);
   check("list: shows a stopped check", relisted.text.includes("check: stopped (exit 4"), relisted.text);
 
-  // 止まる形:gear が Gleam で import する gear でない local の package の Workers の部品(第 56 条、P1-3)
+  // Failing case: Workers APIs inside a non-gear local package imported by the gear via Gleam (article 56).
   fs.rmSync(path.join(gearA, "src/gear_a/media.mjs"));
   const helper = path.join(work, "helpers/kv_helper");
   write(path.join(helper, "gleam.toml"), 'name = "kv_helper"\nversion = "0.1.0"\ntarget = "javascript"\n\n[dependencies]\ngleam_stdlib = ">= 0.44.0 and < 2.0.0"\n');
@@ -262,7 +262,7 @@ const gearA = path.join(home, "gears/gear_a");
   gear(work, ["check", "gear_a"]);
 }
 
-// ── kit と gear は置き場で混ざらない ──────────────────────────────────────────────────
+// -- Kits and gears stay separate in the workspace -----------------------------
 {
   const kitSame = kit(work, ["new", "gear_a"]);
   check("kit/gear: a kit and a gear may share a name in the home", kitSame.status === 0 && fs.existsSync(path.join(home, "kits/gear_a/src/escapes")) && read(path.join(home, "kits/gear_a/gleam.toml")).includes("kit = true"), kitSame.text);
@@ -275,7 +275,7 @@ const gearA = path.join(home, "gears/gear_a");
   fs.rmSync(path.join(home, "checks/gear_a"), { force: true });
 }
 
-// ── add(path)── 包みから、置き場で本物の `gleam run -m yumemi/kit` を走らせる ──────────────────
+// -- add(path): runs real `gleam run -m yumemi/kit` through the wrapper --------
 const app = copyApp("app");
 const appToml = path.join(app, "gleam.toml");
 const original = read(appToml);
@@ -290,8 +290,8 @@ const original = read(appToml);
   const built = gleamRetry(["build"], app, "app-build-path");
   check("add: gleam build passes on the app", built.status === 0 && built.text.includes("Compiling gear_a"), built.text.slice(-600));
   check("add: gleam's lock has the gear as a local source", /name = "gear_a"[^\n]*source = "local"/.test(read(path.join(app, "manifest.toml"))));
-  const articles = gearModule.check(app, toGleamList(["workers", "lambda"]));
-  check("add: the app's lock passes the generator's articles 53〜57 with the gear (untargeted gear, both targets)", articles.toArray().length === 0, JSON.stringify(articles.toArray()));
+  const articles = arrayOf(gearModule.check(app, toGleamList(["workers", "lambda"])));
+  check("add: the app's lock passes the generator's articles 53〜57 with the gear (untargeted gear, both targets)", articles.length === 0, JSON.stringify(articles));
   const twice = gear(app, ["add", "gear_a"]);
   check("add: stops on a gear already in the app", twice.status === 1 && twice.text.includes(" is already in the app's gleam.toml. To move it, run yumemi gear update gear_a") && read(appToml) === after, twice.text);
   const nope = gear(app, ["add", "gear_nope"]);
@@ -342,7 +342,8 @@ const originA = path.join(work, "origin/gear_a.git");
   check("add --git: writes the origin and the commit's sha", added.status === 0 && read(toml).includes(line1), added.text + read(toml));
   const built1 = gleamRetry(["build"], appGit, "app-build-git1");
   check("add --git: gleam build passes and the lock pins the commit", built1.status === 0 && lockedCommit(appGit, "gear_a") === commit1, built1.text.slice(-600));
-  check("add --git: the app's lock passes articles 53〜57 with the git gear", gearModule.check(appGit, toGleamList(["workers"])).toArray().length === 0, JSON.stringify(gearModule.check(appGit, toGleamList(["workers"])).toArray()));
+  const gitArticles = arrayOf(gearModule.check(appGit, toGleamList(["workers"])));
+  check("add --git: the app's lock passes articles 53〜57 with the git gear", gitArticles.length === 0, JSON.stringify(gitArticles));
   write(path.join(gearA, "src/gear_a/more.gleam"), "pub fn more() -> Int {\n  2\n}\n");
   commit(gearA, "gear_a v4");
   const unpushed = gear(appGit, ["update", "gear_a"]);
@@ -362,7 +363,7 @@ const originA = path.join(work, "origin/gear_a.git");
   check("add --git: stops on a gear without an origin", noOrigin.status === 1 && noOrigin.text.includes("add an origin and run yumemi gear publish gear_b") && !read(toml).includes("gear_b"), noOrigin.text);
 }
 
-// ── 置き場の gear でない行には触らない ─────────────────────────────────────────────────
+// -- Existing non-gear rows in the workspace are left untouched ----------------
 {
   const appOther = copyApp("app_other");
   const toml = path.join(appOther, "gleam.toml");

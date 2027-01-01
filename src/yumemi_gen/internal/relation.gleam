@@ -1,9 +1,12 @@
-//// `join:` / `with:` の項を矢印へ解く規則。SQL 層(`emit/sql`)と型の層(`emit/typing`・
-//// `gen/query.gleam` の `Arrow`)は同じ関数で解く ── 片方だけ出る形を作らないため。
+//// Rules for resolving `join:` and `with:` items into arrows. Shared by the SQL layer
+//// (`emit/sql`) and the typing layer (`emit/typing` and `Arrow` in `gen/query.gleam`)
+//// so both layers agree on the exact same set of arrows.
 ////
-//// `with:` の逆向きの名は `<親>To<子の短い名の複数形>`(`RosterToPhotos` = RosterPhoto の
-//// `roster` の逆、`LinkImportToCandidates` = LinkImportCandidate の `link_import` の逆)。
-//// 子の名が親の名で始まればその分を落として短い名にする。名が合わなければ解かない。
+//// Reverse arrow names for `with:` follow `<Parent>To<plural short child name>`
+//// (e.g. `RosterToPhotos` for the reverse of `RosterPhoto.roster`,
+//// `LinkImportToCandidates` for the reverse of `LinkImportCandidate.link_import`).
+//// If the child name starts with the parent name, that prefix is stripped to form the short name.
+//// Names that do not match this pattern are not resolved.
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -12,12 +15,12 @@ import yumemi_gen/internal/model.{type App, type Arrow, type Entity}
 import yumemi_gen/internal/naming
 import yumemi_gen/internal/stop
 
-/// 解けなかった理由。`class` は 20 の exit code 表へそのまま写る。
+/// Reason resolution failed. `class` maps directly to `stop`'s exit code table.
 pub type Miss {
   Miss(class: stop.Class, text: String)
 }
 
-/// `join:` の項。順向きの矢印で、先が 1 行に決まるもの(Multi は中間表に居て列が無い)。
+/// Resolves a `join:` item to a forward arrow pointing to a single row (`Multi` lives in a join table and has no column).
 pub fn join_arrow(app: App, name: String) -> Result(Arrow, Miss) {
   case model.arrow_by_name(app.arrows, name) {
     Some(arrow) ->
@@ -41,7 +44,7 @@ pub fn join_arrow(app: App, name: String) -> Result(Arrow, Miss) {
   }
 }
 
-/// `with:` の項。`from` を親とする Held の逆向きに解き、逆向きの矢印(親 -> 子)を返す。
+/// Resolves a `with:` item as the reverse of a `Held` relation owned by `from`, returning the parent -> child arrow.
 pub fn with_arrow(
   entities: List(Entity),
   arrows: List(Arrow),
@@ -112,7 +115,7 @@ fn reverse(
   }
 }
 
-/// 逆向きの名の規則。`from` の名で始まる子はその分を落とし、複数形にして比べる。
+/// Reverse-arrow naming rule: strip the `from` prefix from the child name when present, pluralise, and compare.
 pub fn name_matches(name: String, from: Entity, child: Entity) -> Bool {
   let prefix = from.name <> "To"
   case string.starts_with(name, prefix) {
@@ -144,7 +147,7 @@ fn plural(word: String) -> String {
   }
 }
 
-/// 行の欄の名(SQL の `AS` と、型の層の組の位置の説明に使う)。`RosterToPhotos` -> `photos`。
+/// Output field name for a row (used for SQL `AS` and typing tuple descriptions). `RosterToPhotos` -> `photos`.
 pub fn with_output(from: Entity, name: String) -> String {
   let prefix = from.name <> "To"
   case string.starts_with(name, prefix) {
@@ -153,8 +156,8 @@ pub fn with_output(from: Entity, name: String) -> String {
   }
 }
 
-/// `with:` に書かれ、解けた逆向きの矢印。`gen/query.gleam` の `Arrow` に出す。
-/// 親の Entity の並び、同じ親の中は名の順。
+/// Resolved reverse arrows referenced in `with:`, emitted as `Arrow` variants in `gen/query.gleam`.
+/// Ordered by parent entity order, then alphabetically within each parent.
 pub fn reverse_arrows(
   entities: List(Entity),
   arrows: List(Arrow),

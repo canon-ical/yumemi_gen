@@ -1,16 +1,16 @@
-// yumemi-020-d2(0.20.0 の便 D2)── Lambda で接続を持ち越す口(`postgres.mjs` の `postgresPool`)を、Lambda の殻
-// (`target/lambda.mjs` の `lambda(lambdaApp(..))`、生成の `shell.lambda.mjs` と同じ組み)に載せ、母艦の本物の PostgreSQL に
-// つないで確かめる。出力は 1 行 1 件の `ok <名>` / `NG <名> ── <理由>`。`yumemi_020_d2_test.gleam` が子の node で回す。
+// Tests connection reuse on Lambda (`postgres.mjs` `postgresPool`) inside the Lambda shell
+// (`target/lambda.mjs` `lambda(lambdaApp(..))`, matching generated `shell.lambda.mjs`) against a real local PostgreSQL.
+// Emits one `ok <name>` / `NG <name> ── <reason>` per line; run in a child Node process by `yumemi_020_d2_test.gleam`.
 //
-// - PostgreSQL は `/usr/lib/postgresql/<版>/bin` の 18(無ければ在る中の一番新しい版)を、空きの port で build の下に起こし、
-//   終わりに pid で止める(信号で落ちた時も)
-// - 凍って起きる形は、要求の間に自分の中継(TCP)で、持ち越した接続に次の 3 つを仕掛けて作る:次の送りで RST を返す(凍った
-//   間に網が切った接続に起きてから書く形)、次の送りを黙って飲む(答えの来ない接続)、中継から閉じる(プールが閉じた)。
-//   サーバが落とす形は `pg_terminate_backend`(57P01)
-// - 文の字の印(`d2m_<名>`)で、どの接続に文が載ったかを見る。中継は送りの frame を読み、名前付きの Parse(prepared
-//   statement)と、簡易の Query の字を記録する
-// - 合否は真か偽の性質だけ(行の値・code・status・どの接続に印が載ったか・行が残ったか・子が自分で終わったか)。ms・回数の
-//   線は置かない。待つ時は条件が成るまで(上限は落とすためだけ)
+// - Starts PostgreSQL 18 (or the newest installed version under `/usr/lib/postgresql/<ver>/bin`) on a free port
+//   under `build/` and stops it by PID on exit (including on termination signals).
+// - Freeze/thaw failures are simulated via a local TCP relay between requests with three traps on reused connections:
+//   RST on next send (network dropped while frozen), black hole (drops silently), and relay close (pool closed).
+//   Server drops use `pg_terminate_backend` (`57P01`).
+// - Statement markers (`d2m_<name>`) track which connection carried each statement. The relay parses client frames
+//   to record named Parse (prepared statement) and simple Query text.
+// - Assertions check boolean/value properties only (rows, code, status, connection markers, persistence, clean exit).
+//   No timing/count thresholds; waits poll until a condition holds (caps only prevent hangs).
 import fs from "node:fs";
 import os from "node:os";
 import net from "node:net";
@@ -30,7 +30,7 @@ const lines = [];
 const check = (name, pass, why = "") => lines.push(pass ? `ok ${name}` : `NG ${name} ── ${why}`);
 const show = (value) => { try { return JSON.stringify(value); } catch { return String(value); } };
 
-// ── 子の process(PostgreSQL・子の node)は pid で止める ───────────────────────────────
+// ── Stop child processes (PostgreSQL, child Node) by PID ─────────────────────
 const children = [];
 process.on("exit", () => { for (const child of children) { try { process.kill(child.pid, "SIGKILL"); } catch {} } });
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => process.exit(1));
@@ -70,11 +70,11 @@ await admin.query(`
   insert into d2_slow values (1);
 `);
 
-// ── 中継 ────────────────────────────────────────────────────────────────────────
-// 接続ごとに番号を振り、印ごとに「載った接続の番号」を記録する。`trap` は接続の番号 → 次の送りへの仕掛け
-// (`reset`:RST を返して切る、`hole`:黙って飲む)。`armed` の印を見たら、その送りを DB へ渡さずに切る(1 回)
+// ── TCP relay ────────────────────────────────────────────────────────────────
+// Assigns a numeric ID per connection and records which IDs carried each marker. `trap` configures the next send
+// (`reset`: RST and close, `hole`: drop silently). Armed markers drop the send once before reaching the DB.
 const relay = { next: 0, open: new Map(), trap: new Map(), armed: new Set(), seen: new Map(), named: [], simple: [] };
-// 送りの frame を読む(始めの 1 つは型の字の無い startup)。Parse('P')の文の名と、簡易の Query('Q')の字を記録する
+// Parse client frames (the first frame is the untyped startup message). Records Parse ('P') names and Query ('Q') text.
 const frames = (state, chunk) => {
   state.buffer = Buffer.concat([state.buffer, chunk]);
   for (;;) {
@@ -126,17 +126,17 @@ const count = async (sql, params = []) => (await admin.query(sql, params)).rows[
 const rowsOf = async (tag) => await count("select count(*)::int as n from d2_rows where tag = $1", [tag]);
 const carried = (mark) => relay.seen.get(mark) ?? [];
 async function waitFor(condition, label) {
-  // 条件が成るまで待つ。上限は落とすためだけ(成らなければ NG の理由に label を出して投げる)
+  // Wait until condition holds. Cap only prevents hangs (throws with `label` otherwise).
   for (let i = 0; i < 3000; i++) { if (await condition()) return true; await new Promise((resolve) => setTimeout(resolve, 20)); }
   throw new Error(`never: ${label}`);
 }
 
-// ── Lambda の殻(生成の shell.lambda.mjs と同じ組み)──────────────────────────────────
+// ── Lambda shell (matching generated `shell.lambda.mjs`) ─────────────────────
 const database = postgresPool("DATABASE_URL");
 const observe = () => {};
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const failed = (error) => json({ status: error.status ?? null, connector: error.connector ?? null, code: error.code ?? null, name: error.name ?? null }, 599);
-// 生成の `runtime.mjs` の `run` の代わり(framework の key → 文)
+// Stand-in for generated `runtime.mjs` `run` (framework key -> SQL).
 const statements = {
   "framework/counter_take": "insert into d2_counter(name, key, w, n) values ($1, $2, $3, 1) on conflict (name, key, w) do update set n = d2_counter.n + 1 returning n",
   "framework/live_socket_drop": "delete from d2_sockets where id = any($1::text[])",
@@ -166,7 +166,7 @@ async function dispatch({ request, db, target }) {
         { sql: `insert into d2_rows(tag) values ($1) /* ${mark} */`, params: [tag], key: "d2/a" },
         { sql: `insert into d2_rows(tag) values ($1) /* d2cut_${tag} */`, params: [tag + "-2"], key: "d2/b" },
       ]));
-      // 応答の後の仕事:outbox に書いた要求(`recording`)は `t.after(sweep(db, t))`
+      // Post-response work: requests that wrote to the outbox (`recording`) call `t.after(sweep(db, t))`.
       case "/outbox": return json(await db.query(`insert into framework.outbox(id) values ($1) returning id /* ${mark} */`, [tag], "d2/outbox"));
       case "/limit": return json({ within: await target.limit("api", tag, 100) });
       case "/parallel": {
@@ -196,7 +196,7 @@ const httpEvent = (at, method = "GET") => {
   return { version: "2.0", rawPath, rawQueryString, requestContext: { http: { method, path: rawPath } }, headers: { "x-yumemi-origin-secret": "origin", "x-forwarded-host": "app.test" } };
 };
 const quiet = async (work) => { const original = console.error; console.error = (line) => logs.push(String(line)); try { return await work(); } finally { console.error = original; } };
-// 返らない要求は NG にする(上限は落とすためだけ ── 合否は返った値で見る)
+// Fail requests that never resolve (cap only prevents hangs; pass/fail uses the returned value).
 const hung = Symbol("hung");
 const bounded = (promise) => new Promise((resolve, reject) => {
   const guard = setTimeout(() => resolve(hung), 60000);
@@ -205,17 +205,17 @@ const bounded = (promise) => new Promise((resolve, reject) => {
 const get = async (at) => {
   const result = await quiet(() => bounded(handler(httpEvent(at), {})));
   if (result === hung) {
-    // 黙って飲む接続に載って返らない要求(直す前の形)。その接続を中継から切り、後の確かめが待ち続けないようにする
+    // A request sent on a black-holed connection won't resolve; close it from the relay so later checks aren't blocked.
     for (const [id, trap] of relay.trap) if (trap === "hole") { relay.trap.delete(id); relay.open.get(id)?.destroy(); }
     return { status: "hung", body: null };
   }
   let body = result.body; try { body = JSON.parse(result.body); } catch {}
   return { status: result.statusCode, body };
 };
-// 直前の要求が使った(今、持ち越している)接続の番号
+// Connection ID used (and currently retained) by the previous request.
 const heldAfter = (mark) => carried(mark).at(-1);
 
-// ── 1. 持ち越し ─────────────────────────────────────────────────────────────────────
+// ── 1. Connection reuse ──────────────────────────────────────────────────────
 {
   check("poolSize: one connection per execution environment; Managed Instances use AWS_LAMBDA_MAX_CONCURRENCY", poolSize({}) === 1 && poolSize({ AWS_LAMBDA_MAX_CONCURRENCY: "8" }) === 8 && poolSize({ AWS_LAMBDA_MAX_CONCURRENCY: "x" }) === 1);
   const first = await get("/read?tag=carry1");
@@ -225,8 +225,8 @@ const heldAfter = (mark) => carried(mark).at(-1);
   check("lambda: the source keeps one open, idle connection between invocations", isDeepStrictEqual(sizeNow(), [{ open: 1, idle: 1, waiting: 0 }]), show(sizeNow()));
 }
 
-// ── 2. 凍って起きる形:使っていない間に切れた接続に書きを載せない ───────────────────────────
-// 書きの文の印が、仕掛けた(切れた)接続に 1 度も載らず、新しい接続に 1 度だけ載って、行が 1 つ残る
+// ── 2. Freeze/thaw: never send a write on a dead idle connection ─────────────
+// Write marker never hits the trapped connection, hits a new connection exactly once, and leaves one row.
 async function staleWrite(name, at, tag, trap, expectRows) {
   const held = heldAfter((await get(`/read?tag=${tag}_before`), `d2m_${tag}_before`));
   trap(held);
@@ -242,7 +242,7 @@ await staleWrite("frozen (the next send is never answered)", "/write", "frozen_h
 await staleWrite("frozen, then a transaction", "/tx", "frozen_tx", (id) => relay.trap.set(id, "reset"), 2);
 await staleWrite("pool closed it while idle", "/write", "pool_closed", (id) => relay.open.get(id)?.end(), 1);
 {
-  // サーバが使っていない接続を落とす(57P01)。process は接続の 'error' で落ちない
+  // Server terminates the idle connection (`57P01`); the process must not crash on connection `'error'`.
   const before = await get("/read?tag=term_before");
   const pid = (await admin.query("select pid from pg_stat_activity where query like '%d2m_term_before%' and pid <> pg_backend_pid()")).rows[0]?.pid;
   await admin.query("select pg_terminate_backend($1)", [pid]);
@@ -251,7 +251,7 @@ await staleWrite("pool closed it while idle", "/write", "pool_closed", (id) => r
   check("terminated while idle (57P01): the next write answers on a new connection, once", before.status === 200 && result.status === 200 && carried("d2m_term_after").length === 1 && carried("d2m_term_after")[0] !== held && await rowsOf("term_after") === 1, show({ result, held, on: carried("d2m_term_after") }));
 }
 {
-  // 読みは確かめない:切れた接続に載れば、読みの 1 回のやり直しが新しい接続で読む
+  // Reads are not pre-probed: if a read hits a dead connection, the single retry reads on a new connection.
   const held = heldAfter((await get("/read?tag=stale_read_before"), "d2m_stale_read_before"));
   relay.trap.set(held, "reset");
   const read = await get("/read?tag=stale_read");
@@ -259,7 +259,7 @@ await staleWrite("pool closed it while idle", "/write", "pool_closed", (id) => r
   check("frozen, then a read: retried on a new connection and answers", read.status === 200 && isDeepStrictEqual(read.body, [{ n: 0 }]) && on.length === 2 && on[0] === held && on[1] !== held, show({ read, held, on }));
 }
 
-// ── 3. 失敗の後 ─────────────────────────────────────────────────────────────────────
+// ── 3. After failures ────────────────────────────────────────────────────────
 {
   const unique = await get("/tx-unique?tag=fail_unique");
   const failedOn = heldAfter("d2m_fail_unique");
@@ -273,7 +273,7 @@ await staleWrite("pool closed it while idle", "/write", "pool_closed", (id) => r
   const after = await get("/write?tag=after_cut");
   check("a transaction cut in the middle is 503 connector postgres, not sent again, and leaves no row", cut.body.status === 503 && cut.body.connector === "postgres" && carried("d2m_fail_cut").length === 1 && await count("select count(*)::int as n from d2_rows where tag like 'fail_cut%'") === 0, show(cut));
   check("after a cut transaction the next request runs on a new connection", after.status === 200 && carried("d2m_after_cut")[0] !== cutOn && await rowsOf("after_cut") === 1, show({ after, cutOn, on: carried("d2m_after_cut") }));
-  // 時間切れの読み(この試験だけ短い上限の env)。接続を捨て、次の読みは新しい接続で通る
+  // Timed-out read (short timeout env for this case only). Drops the connection; next read succeeds on a new one.
   const timed = postgresPool("DATABASE_URL");
   const slowEnv = { DATABASE_URL: viaRelay, DATABASE_READ_TIMEOUT_MS: "300" };
   await admin.query("update d2_slow set n = 2000000000");
@@ -286,7 +286,7 @@ await staleWrite("pool closed it while idle", "/write", "pool_closed", (id) => r
   check("after a timed-out read the next read runs on a new connection", isDeepStrictEqual(again, [{ v: 5 }]) && !tries.includes(carried("d2m_after_timeout")[0]), show({ again, on: carried("d2m_after_timeout") }));
 }
 
-// ── 4. 同じ口で動く入口 ────────────────────────────────────────────────────────────────
+// ── 4. Entry points sharing the same connector ───────────────────────────────
 {
   const outbox = await get("/outbox?tag=ob1");
   check("t.after: the sweep after a write ran on the carried connection before the handler returned", outbox.status === 200 && await count("select count(*)::int as n from d2_after where tag = 'after'") === 1, show(outbox));
@@ -306,11 +306,11 @@ await staleWrite("pool closed it while idle", "/write", "pool_closed", (id) => r
   check("after all of it, the source still keeps one connection", isDeepStrictEqual(sizeNow(), [{ open: 1, idle: 1, waiting: 0 }]), show(sizeNow()));
 }
 
-// ── 5. プールの下 ────────────────────────────────────────────────────────────────────
+// ── 5. Pool internals ────────────────────────────────────────────────────────
 check("no named prepared statement was sent (every Parse is unnamed)", relay.named.length === 0, show(relay.named.slice(0, 5)));
 check("the only simple-protocol statement besides BEGIN/COMMIT is the SELECT 1 check; no SET, PREPARE, LISTEN or session lock", relay.simple.every((text) => /^(BEGIN|COMMIT|SELECT 1)$/.test(text)) && relay.simple.includes("SELECT 1"), show([...new Set(relay.simple)].slice(0, 8)));
 
-// ── 6. handler が持ち越した接続のせいで返れなくならない(子の node が自分で終わる)──────────────────
+// ── 6. Retained connections do not prevent the handler/child Node from exiting ─
 {
   const childScript = path.join(work, "child.mjs");
   fs.writeFileSync(childScript, `
@@ -340,7 +340,7 @@ console.log(JSON.stringify({ plain: a.statusCode, body: a.body, streamed: b }));
   let out = "";
   child.stdout.on("data", (chunk) => { out += chunk; });
   child.stderr.on("data", (chunk) => { out += chunk; });
-  // 子が自分で終わるのを待つ。上限は落とすためだけ(終わらなければ止めて NG)
+  // Wait for the child to exit on its own (cap only prevents hangs; kill and report NG otherwise).
   const exit = await new Promise((resolve) => {
     const guard = setTimeout(() => { try { process.kill(child.pid, "SIGKILL"); } catch {} resolve("hung"); }, 60000);
     child.on("exit", (code) => { clearTimeout(guard); resolve(code); });
@@ -350,11 +350,11 @@ console.log(JSON.stringify({ plain: a.statusCode, body: a.body, streamed: b }));
   check("the process ends on its own with the idle connection still held (it does not keep the event loop alive)", exit === 0, show({ exit, out: out.slice(-400) }));
 }
 
-// ── 7. 束 ─────────────────────────────────────────────────────────────────────────
+// ── 7. Bundling ──────────────────────────────────────────────────────────────
 {
   const esbuild = await load("node_modules/esbuild/lib/main.js");
   const out = path.join(work, "bundle");
-  // 殻と同じく、gleam の build の木(framework の .mjs と、それが import する gleam の module)から束ねる
+  // Bundle from the Gleam build tree (framework `.mjs` and imported Gleam modules), matching the shell.
   const framework = path.join(root, "build/dev/javascript/yumemi/yumemi/server");
   fs.mkdirSync(out, { recursive: true });
   const shellLike = (database) => `import { lambda, lambdaApp } from ${JSON.stringify(path.join(framework, "target/lambda.mjs"))};

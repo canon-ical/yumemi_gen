@@ -1,22 +1,22 @@
-//// 束2 ── 読みの語彙。3 module に割れる。
-////   `src/gen/query/from.gleam`  ── From だけ
-////   `src/gen/query/field.gleam` ── Field だけ
-////   `src/gen/query.gleam`       ── 残り(Arrow / Operand / Cond / … / Select)と From / Field の型別名
-//// From と Field を同じ module に置くと構成子の名前空間が衝突する(Entity `consent_version` の
-//// From と Entity Consent の `version` 列が `ConsentVersion` で衝突し `Duplicate definition`)。
-//// From / Field / Arrow / Operand は Entity 宣言から、残りは yumemi/query.gleam の
-//// 構成子をそのまま単型に写す(アプリは語彙を足せない、20:664)。`Select` の `Pick` も
-//// framework 側に同じ形で在る(1 対 1 は test が見る)。
+//// Query vocabulary emitter. Splits output across three modules:
+////   `src/gen/query/from.gleam`  -- From only
+////   `src/gen/query/field.gleam` -- Field only
+////   `src/gen/query.gleam`       -- Everything else (Arrow / Operand / Cond / ... / Select) plus type aliases for From and Field
+//// Putting From and Field in the same module would collide in the constructor namespace
+//// (e.g. a `consent_version` entity's From and a `Consent` entity's `version` field would both produce `ConsentVersion`).
+//// From, Field, Arrow, and Operand come from entity declarations; the remaining constructors mirror
+//// `yumemi/query.gleam` monomorphically (apps cannot extend the vocabulary). `Select`'s `Pick`
+//// also mirrors the framework definition (verified 1-to-1 by tests).
 
 import gleam/list
 import gleam/string
 import yumemi_gen/internal/emit/types.{type File, File}
 import yumemi_gen/internal/model.{type App}
 
-/// From を持つ module の道(アプリの import に出る)。
+/// Module path holding `From` (referenced by app imports).
 pub const from_module = "gen/query/from"
 
-/// Field を持つ module の道。
+/// Module path holding `Field`.
 pub const field_module = "gen/query/field"
 
 pub fn emit(app: App, input_hash: String) -> List(File) {
@@ -61,9 +61,9 @@ fn field_variants(app: App) -> List(String) {
   })
 }
 
-/// 構成子は module ごとに1つの名前空間に並ぶ。割ったあとも同じ module の中で
-/// 名前が重なりうる(Arrow と KeyOf、Field どうし)ので、module ごとに数えて報告する。
-/// 20 は直し方を決めていないので、生成器は黙って直さない。
+/// Constructors share a single namespace per module. Even after splitting,
+/// names can still collide within a module (e.g. Arrow vs KeyOf, or two Fields),
+/// so count and report collisions per module without silently renaming them.
 pub fn collisions(app: App) -> List(#(String, String)) {
   let lifecycles = list.filter(entities_in_order(app), model.has_lifecycle)
   let query_names =
@@ -111,7 +111,7 @@ fn text(app: App, input_hash: String) -> String {
   let imports =
     list.flatten([
       list.map(entities, fn(entity) { "import entity/" <> entity.module }),
-      // `Key` は Entity ごとの `KeyOf…` だけが使う(Entity の無い app に出すと使わない import の warning)
+      // `Key` is only used by per-entity `KeyOf...` variants (avoid unused import warnings in apps with no entities).
       case entities {
         [] -> []
         _ -> ["import yumemi/er.{type Key}"]
@@ -231,7 +231,7 @@ fn text(app: App, input_hash: String) -> String {
   ])
 }
 
-/// Arrow の構成子。順向きのあとに逆向き。
+/// `Arrow` constructors: forward arrows followed by reverse arrows.
 fn arrow_names(app: App) -> List(String) {
   list.append(
     list.map(app.arrows, fn(arrow) { arrow.name }),

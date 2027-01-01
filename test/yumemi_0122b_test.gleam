@@ -1,6 +1,6 @@
-//// yumemi-0122b(0.12.2)── id を DB に任せる素直な Entity(`pub const auto_key = ["id"]`)の作る Service が
-//// 400 になる穴と、穴の size が 1 未満の頁が 503 になる穴。★ の書き方は変えない。
-//// 題材は `gen/fixtures/notes`(Note は `auto_key` の Entity)。
+//// Regression tests for 0.12.2 fixes: create Services on Entities with DB-managed keys (`pub const auto_key = ["id"]`)
+//// returning 400, and parameterized page sizes < 1 returning 503. App code is unchanged.
+//// Uses `gen/fixtures/notes` (Note is an `auto_key` Entity).
 
 import gleam/list
 import gleam/string
@@ -22,7 +22,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_0122b_test_ffi.mjs", "runtime_check")
 fn runtime_check(which: String, verb: String) -> String
 
-/// fixture の写しを `edits` で替えて生成し、(停止コード, 止まる理由の行, 書いた file)。
+/// Copy the fixture, apply `edits`, generate, and return (exit_code, diagnostic_lines, written_files).
 fn generated(
   edits: List(#(String, String, String)),
 ) -> #(Int, String, List(#(String, String))) {
@@ -55,7 +55,7 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   text
 }
 
-/// 生成の `runtime.mjs` の verb の表から `<name>:{..}` の 1 行。
+/// Extract the `<name>:{..}` entry from the generated `runtime.mjs` verb table.
 fn verb_line(files: List(#(String, String)), name: String) -> String {
   let assert Ok(line) =
     text_of(files, "src/gen/runtime.mjs")
@@ -72,9 +72,9 @@ fn ok_lines(out: String, count: Int) -> Nil {
 
 // ── auto_key ────────────────────────────────────────────────────────────
 
-/// `auto_key` の key は Draft に無く、作る verb を stage すると runtime が要求の seed から採番して INSERT に渡す。
-/// 作った値(`NoteCreated`)の key はその採番の値。0.12.1 は INSERT が key を DB の DEFAULT に任せたまま、
-/// 作った値を commit の前に組んで `c.parse('note_id', null)` で 400(field は key)だった。
+/// An `auto_key` key is absent from Draft; staging the create verb allocates it from the request seed and passes it to INSERT.
+/// The created value (`NoteCreated`) carries that allocated key. Previously INSERT relied on the DB DEFAULT and built
+/// the created value before commit, failing with 400 in `c.parse('note_id', null)`.
 pub fn auto_key_create_stages_a_runtime_key_test() {
   let #(code, _, files) = generated([])
   code |> should.equal(0)
@@ -89,7 +89,7 @@ pub fn auto_key_create_stages_a_runtime_key_test() {
   runtime_check("auto", verb_line(files, "create_note")) |> ok_lines(5)
 }
 
-/// `auto_key` の key が Uuid でない(連番・文字列)と生成器で止める(採番は UUID だけ)。
+/// Reject `auto_key` keys that are not Uuid (serial or string), since allocation only supports UUIDs.
 pub fn auto_key_on_a_non_uuid_key_stops_test() {
   let #(code, reason, _) =
     generated([
@@ -104,7 +104,7 @@ pub fn auto_key_on_a_non_uuid_key_stops_test() {
   |> should.be_true
 }
 
-/// 複合の key の `auto_key` も止める(採番する key は 1 つ。key の一部だけを採番すると作った値の key が崩れる)。
+/// Reject composite `auto_key` keys (only a single key can be allocated without corrupting the created value).
 pub fn auto_key_on_a_composite_key_stops_test() {
   let #(code, reason, _) =
     generated_from("gen/fixtures/flag", [
@@ -122,11 +122,11 @@ pub fn auto_key_on_a_composite_key_stops_test() {
   |> should.be_true
 }
 
-// ── 穴の size が 1 未満 ───────────────────────────────────────────────────
+// ── Parameterized page size < 1 ──────────────────────────────────────────────
 
-/// size が穴の頁は keyset に穴の名(`sizeField`)も添え、runtime は size が 1 未満なら SQL を流す前に
-/// 400 `invalid_argument`(field は穴の名)で止める。0.12.2 の r1 は `cursorText(keyset, undefined)` の
-/// TypeError で 503 `unavailable` だった。
+/// Parameterized pages also record the parameter name (`sizeField`) in keyset; the runtime rejects size < 1
+/// before running SQL with 400 `invalid_argument` (field = parameter name), avoiding a 503 `unavailable`
+/// from a `TypeError` in `cursorText(keyset, undefined)`.
 pub fn page_size_below_one_is_invalid_argument_test() {
   let #(_, _, files) = generated([])
   text_of(files, "src/gen/runtime.mjs")

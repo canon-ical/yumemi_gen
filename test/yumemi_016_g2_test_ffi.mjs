@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 
 let output = null;
 
-/// `test/yumemi_016_g2_check.mjs` の出力(1 行 1 件の ok / NG)。コマンドの test が同じ 1 回の走りを見る(Hex の rate limit を避ける)。
+/// Output of `test/yumemi_016_g2_check.mjs` (one ok/NG per line) so CLI tests share one run (avoiding Hex rate limits).
 export function g2_check() {
   if (output !== null) return output;
   const result = spawnSync(process.execPath, [path.resolve("test/yumemi_016_g2_check.mjs")], { encoding: "utf8", timeout: 600000 });

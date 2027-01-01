@@ -1,11 +1,13 @@
-// yumemi-016-b7 ── 入口の前段の ★ の module(`src/<module>.mjs`)が export する名を字で読む(第 75 条)。拾う形は
-// `export (async) function(*) 名`・`export const|let|var|class 名`・`export { a, b as 名 }`(`from` 付きも)。
-// `export * from './x.mjs'` は道の相対の file を辿る(2 度は読まない)。相対でない `export * from '<package>'` は辿れないので
-// `open` を立てる(名が見つからなくても止めない)。注釈(`/* */`・行の `//`)は外してから読む。字の中の `export` は拾いうる
-// (字の検査の網で、構文は解かない)。
+// Statically scan the export names of an app-owned pre-entry module (`src/<module>.mjs`).
+// Matches `export (async) function(*) name`, `export const|let|var|class name`, and
+// `export { a, b as name }` (including `from` re-exports).
+// Follows relative `export * from './x.mjs'` targets (each file visited at most once).
+// Non-relative `export * from '<package>'` cannot be followed, so `open` is set to true
+// (missing names will not fail validation). Comments (`/* */` and `//`) are stripped before
+// scanning; regex-based rather than full JS parsing, so `export` inside string literals may match.
 import fs from "node:fs";
 import path from "node:path";
-import { toList } from "../../../gleam.mjs";
+import { listOf } from "../list_ffi.mjs";
 
 const strip = (text) =>
   text
@@ -19,10 +21,10 @@ const named = (spec) => {
   return parts[parts.length - 1].trim();
 };
 
-/// (file が在るか, 名の一覧, 辿れない `export *` が在るか)
+/// Returns [fileExists, sortedExportNames, hasUnfollowedStarExport].
 export function module_exports(appDir, module) {
   const first = path.join(appDir, "src", `${module}.mjs`);
-  if (!fs.existsSync(first) || !fs.statSync(first).isFile()) return [false, toList([]), false];
+  if (!fs.existsSync(first) || !fs.statSync(first).isFile()) return [false, listOf([]), false];
   const names = new Set();
   const seen = new Set();
   let open = false;
@@ -50,5 +52,5 @@ export function module_exports(appDir, module) {
     }
   };
   visit(first);
-  return [true, toList([...names].sort()), open];
+  return [true, listOf([...names].sort()), open];
 }

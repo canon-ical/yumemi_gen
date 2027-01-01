@@ -1,12 +1,12 @@
-// 0.16.0 B2a ── 手書きの SQL の verb の口(`server.verbs` の `ManualVerb`)と、C1・B3 のゲート 2 の P1 の残り。
-// `yumemi_016_b2a_test_ffi.mjs` が `node test/yumemi_016_b2a_check.mjs` で走らせ、1 行 1 件の ok / NG を出す。
+// Hand-written SQL verb helpers (`ManualVerb` in `server.verbs`), HMAC short-key warnings, and connector HTTP status diagnostics.
+// Run by `yumemi_016_b2a_test_ffi.mjs` via `node test/yumemi_016_b2a_check.mjs`, printing one ok/NG per line.
 //
-// 1. `gen/fixtures/manual_verb` を生成・build・束ねて偽の要求を通す:生成の口の字、runtime の表の行、`At` に要求の at、
-//    `NewKey` に `new_<entity>()` と同じ通し番号の id、生成の verb と同じ transaction に呼びの順で積む
-// 2. 冪等:同じ seed で積み直すと同じ id、冪等キーの再投稿は記録した応答(同じ id)を返し、書きを積み直さない
-// 3. `labeledHmac`:`SECRET_HMAC` が 32 字より短くても断らず、isolate に 1 度だけ名と長さの警告(値を含めない)
-// 4. `connectorFailureDiagnostic`:`http_status` は 400〜599 だけ(aws の口の `read_failed` が 200 を持つ)
-// 5. 宣言しない app(notes・article・cms)の生成物は commit した fixture と 1 字も変わらない
+// 1. Generates, builds, and bundles `gen/fixtures/manual_verb` and sends fake requests: generated helper signature, runtime table entry,
+//    `At` receives the request timestamp, `NewKey` generates sequential ids matching `new_<entity>()`, ordered within the same transaction.
+// 2. Idempotency: re-running with the same seed yields the same id; replaying an idempotency key returns the stored response without re-executing writes.
+// 3. `labeledHmac`: a `SECRET_HMAC` shorter than 32 chars is accepted and logs one warning per isolate with name and length (never the value).
+// 4. `connectorFailureDiagnostic`: `http_status` only records 400..599 (e.g. an AWS `read_failed` error carrying 200 is omitted).
+// 5. Apps without `ManualVerb` (notes, article, cms) keep identical generated output.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -44,7 +44,7 @@ fs.mkdirSync(work, { recursive: true });
 const runner = path.join(work, "gen-run.mjs");
 fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href)};\nmain();\n`);
 
-// ── 1. 生成 ─────────────────────────────────────────────────────────────────────
+// -- 1. Generate ----------------------------------------------------------------
 fs.cpSync(path.join(root, "gen/fixtures/manual_verb"), app, { recursive: true });
 const face = path.join(root, "gen/fixtures/article/public");
 const absolute = (text) => localizeYumemi(text, root);
@@ -153,7 +153,7 @@ try {
     created.status < 300 && createStamp?.params?.length === 2 && typeof createStamp.params[0] === "string" && uuid.test(String(createStamp.params[1])) && createStamp.params[1] !== insert?.params?.[0]
     && createOps.findIndex((op) => op === insert) < createOps.findIndex((op) => op === createStamp), createOps.map((op) => [op.key, op.params]));
 
-  // ── 2. 冪等 ─────────────────────────────────────────────────────────────────
+  // -- 2. Idempotency -------------------------------------------------------------
   const seed = "0b6a3c52-6f0e-4c8e-9a43-2a6c1d3f9e01";
   const stageOnce = async () => {
     const ctx = makeContext({ record: { name: "note_edit" }, db: {}, root: {}, at: "2026-11-12T00:00:00Z", seed, env });
@@ -179,7 +179,7 @@ try {
 }
 check("request: nothing logged as unavailable", !errors.some((line) => line.includes("unavailable")), errors);
 
-// ── 3. labeledHmac の短い鍵 ───────────────────────────────────────────────────
+// -- 3. Short key in labeledHmac ------------------------------------------------
 {
   const { runtime } = await load("server/runtime.mjs");
   const spec = { SQL: {}, c: {}, verbs: {}, manualVerbs: { names: new Set() }, reads: {}, connectors: {}, apiKeyLabel: "yumemi.api_key:" };
@@ -203,7 +203,7 @@ check("request: nothing logged as unavailable", !errors.some((line) => line.incl
     console.warn = warn;
   }
 
-  // ── 4. http_status は 400〜599 だけ ──────────────────────────────────────────
+  // -- 4. http_status restricted to 400..599 --------------------------------------
   const rt = runtime(spec);
   const readFailed = rt.connectorFailureDiagnostic("outbox", Object.assign(new Error("sqs SendMessage failed (read)"), { code: "read_failed", status: 200 }));
   check("connector: read_failed with status 200 gives no http_status", readFailed.reason === undefined && readFailed.status === undefined, readFailed);
@@ -215,7 +215,7 @@ check("request: nothing logged as unavailable", !errors.some((line) => line.incl
   check("connector: 400, 404 and 599 are kept, 399 and 600 are not", edges.join() === "400,404,599" && outside.every((status) => status === undefined), { edges, outside });
 }
 
-// ── 5. 宣言しない app の生成物 ─────────────────────────────────────────────────
+// -- 5. Generated output for apps without ManualVerb ----------------------------
 {
   const skip = (relative) => /(^|\/)(build|node_modules)(\/|$)/.test(relative) || relative.endsWith("gleam.toml") || relative.startsWith("src/gen/reads/");
   const files = (dir, base = dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((item) => {
@@ -241,7 +241,7 @@ check("request: nothing logged as unavailable", !errors.some((line) => line.incl
     const result = run(process.execPath, [runner, copy, copy], root, `gen-${name}.txt`);
     const before = files(fixture).sort();
     const after = files(copy).sort();
-    // notes の fixture は 0.13.0 の生成物のまま commit してあり、0.15.0 の audit(`audit_entry`)の 2 file が基点の生成器でも違う
+    // The committed notes fixture predates the audit (`audit_entry`) files, so those 2 files also differ from the baseline generator.
     const stale = name === "notes" ? ["db/framework/audit_entry.sql", "src/gen/sql.mjs"] : [];
     const differ = after.filter((file) => !stale.includes(file) && (!before.includes(file) || !fs.readFileSync(path.join(fixture, file)).equals(fs.readFileSync(path.join(copy, file)))));
     const missing = before.filter((file) => !after.includes(file));

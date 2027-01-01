@@ -1,4 +1,4 @@
-import { toList } from "../../gleam.mjs";
+import { listOf } from "./list_ffi.mjs";
 
 const fields = ["connector", "host", "name", "information", "purpose", "side"];
 
@@ -76,9 +76,9 @@ export function parse_external_hosts(source) {
     expect("]");
     expect(")");
     if (peek()?.value === ";") take();
-    return toList(values);
+    return listOf(values);
   } catch {
-    return toList([]);
+    return listOf([]);
   }
 }
 

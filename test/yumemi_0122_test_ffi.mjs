@@ -1,20 +1,21 @@
-// yumemi-0122 ── runtime の 2 つの柵を子の node で回す(globals を汚さない)と、生成物の import の行き先の検査。
+// Run runtime checks in child Node processes (avoiding global pollution) and verify generated import targets.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { arrayOf } from "./yumemi_gen/internal/list_ffi.mjs";
 
-/// `test/yumemi_0122_check.mjs <which>` の出力(1 行 1 件の ok / NG)。
+/// Output of `test/yumemi_0122_check.mjs <which>` (one ok / NG line per check).
 export function runtime_check(which) {
   const result = spawnSync(process.execPath, [path.resolve("test/yumemi_0122_check.mjs"), which], { encoding: "utf8", timeout: 60000 });
   return `${result.stdout}${result.stderr ? `\nSTDERR ${result.stderr}` : ""}`.trim();
 }
 
-/// 生成物の相対の import(`.mjs` の `from '..'`、`.gleam` の `@external(javascript, "..", ..)`)のうち、
-/// 行き先が生成物にも app の ★ にも無いものを `<file>: <行き先>` で返す。`src/` の外へ出る行き先
-/// (yumemi の runtime、`../gleam.mjs` の prelude)は build の木で解けるので数えない。
+/// Return relative imports (`.mjs` `from '..'`, `.gleam` `@external(javascript, "..", ..)`) in generated files
+/// whose targets exist in neither generated output nor app code, formatted as `<file>: <target>`.
+/// Targets leaving `src/` (yumemi runtime, `../gleam.mjs` prelude) resolve in the build tree and are skipped.
 export function unresolved_imports(dir, paths, texts) {
-  const files = paths.toArray();
-  const bodies = texts.toArray();
+  const files = arrayOf(paths);
+  const bodies = arrayOf(texts);
   const generated = new Set(files);
   const exists = (target) => {
     const gleam = target.replace(/\.mjs$/, ".gleam");

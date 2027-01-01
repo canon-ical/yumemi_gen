@@ -1,4 +1,5 @@
-//// `yumemi_gen/migrate`(旧い宣言 -> 1.0 のビルダー宣言)の単体 test。入力はすべて文字列で、ほかのファイルに依らない。
+//// Unit tests for `yumemi_gen/migrate` (converting legacy declarations to 1.0 builder declarations).
+//// All inputs are self-contained strings with no external file dependencies.
 
 import gleam/list
 import gleam/string
@@ -49,11 +50,11 @@ pub const entries: List(Entry(Subject, Host)) = [
   assert has(out, "|> entry.with_services(All)")
   assert has(out, "|> entry.with_pages(NoPages)")
   assert has(out, "entry.http_api(\"b\", [BHost], \"/b\", Session)")
-  // 既定値と同じ欄の手は出さない
+  // Do not emit builder calls for fields matching their defaults.
   assert !has(out, "with_subjects")
   assert !has(out, "Authenticated)")
   assert !has(out, "AllPages")
-  // 構成子の import は外れ、型の import は残る
+  // Constructor imports are removed while type imports remain.
   assert has(out, "import yumemi/entry.{type Entry, Anonymous, AnySubject}")
 }
 
@@ -115,10 +116,10 @@ pub const kinds: List(String) = [\"a\", \"b\"]
   assert has(out, "|> server.with_read_hook(\"h\")")
   assert has(out, "server.image_variant(\"w1\", 1)")
   assert has(out, "|> server.with_height(2)")
-  // 既定値の fit は手を出さない
+  // Do not emit `with_fit` for the default `fit`.
   assert !has(out, "with_fit")
   assert has(out, "|> server.with_theme_background(\"w1\")")
-  // 構成子を持たない const はそのまま
+  // Constants without legacy constructors are left untouched.
   assert has(out, "pub const kinds: List(String) = [\"a\", \"b\"]")
 }
 
@@ -141,7 +142,7 @@ pub const connectors: List(server.Connector) = [
   assert has(out, "auth.call_port(\"party_info\", auth.PartyInfo)")
   assert has(out, "auth.task_port(\"unlink\", auth.Unlink)")
   assert has(out, "import yumemi_auth as auth")
-  // Auth でない口は connectors に残る
+  // Non-Auth ports stay in `connectors`.
   assert has(out, "pub fn connectors() -> List(server.Connector) {")
   assert has(out, "server.connector(\"mail\", [server.Send(name: \"s\")])")
   assert !has(out, "server.AuthCall")
@@ -201,7 +202,7 @@ pub const auth: server.Auth = server.Auth(
   assert has(out, "import yumemi_auth/text as auth_text")
   assert has(out, "import yumemi_auth/idp")
   assert !has(out, "import yumemi/auth_text")
-  // 既定値の欄(session_days: 7)の手は出さない
+  // Do not emit a setter for the default `session_days: 7`.
   assert !has(out, "with_session_days")
 }
 
@@ -273,7 +274,7 @@ pub const page: Page(service.Service, blocks.Block) = Page(
   assert has(out, "|> front.with_area_style(style.page)")
   assert has(out, "|> front.with_of(service.Home)")
   assert has(out, "|> front.with_theme(\"page_theme\")")
-  // 既定値(空のリスト・None・NoPin)の手は出さない
+  // Do not emit setters for default values (empty lists, `None`, `NoPin`).
   assert !has(out, "with_pc")
   assert !has(out, "with_cols")
   assert !has(out, "with_pin")
@@ -320,7 +321,7 @@ pub fn part() {
     )
   assert has(out, "live.after(ok: live.Stay, error: live.Stay)")
   assert has(out, "live.reloads(read: service.Title, on: [title.Slug])")
-  // post と同じなので、基点は post で手は出ない
+  // Matches `post()` defaults, so use `markdown.post()` with no extra setters.
   assert has(out, "markdown.post()")
   assert !has(out, "markdown.document()")
   assert has(out, "markdown.part(css.class([]))")
@@ -352,7 +353,7 @@ pub fn use_it() { layout.www }
   let assert [#(_, layout_text), #(_, page_text)] = done
   assert has(layout_text, "pub fn www() -> Layout(a, b) {")
   assert has(layout_text, "front.layout(front.frame([]))")
-  // 他のファイルからの参照も関数の呼び出しになり、それを引く const も関数になる
+  // References from other files become function calls, and constants referencing them become functions too.
   assert has(page_text, "front.page(layout.www(), layout.sp)")
   assert has(page_text, "pub fn alias() {")
   assert has(page_text, "layout.www()")
@@ -370,7 +371,7 @@ pub const entries: List(Entry(S, H)) = [
   let once = migrated(source)
   assert once == migrated(source)
   assert migrated(once) == once
-  // 1.0 の宣言はそのまま返る
+  // Existing 1.0 builder declarations are returned unchanged.
   let already =
     "import yumemi/entry
 

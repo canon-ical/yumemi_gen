@@ -1,11 +1,11 @@
-// yumemi-019-y4 ── 生成した JS を esbuild で束ねる(wrangler の build と同じく、同じ名の宣言が 2 つあれば落ちる)。
-// esbuild の build は非同期なので子の node で回す。同じ app の中で解ける相対の import は辿り、それ以外(framework・
-// gleam の build の出力)は外に置く。
+// Bundles generated JS with esbuild (fails on duplicate declarations just like wrangler build).
+// Runs in a child Node process because esbuild's build is async. Relative imports within the app are resolved;
+// external imports (framework / Gleam build output) are left external.
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-/// `dir` の下の `entries`(改行で区切った path)を 1 本ずつ束ね、1 行 1 件の `ok <path>` / `NG <path> ── <誤り>` を返す。
+/// Bundles each newline-separated entry under `dir`, returning one `ok <path>` / `NG <path> ── <error>` per line.
 export function bundle(dir, entries) {
   const esbuild = pathToFileURL(path.resolve("node_modules/esbuild/lib/main.js")).href;
   const code = `

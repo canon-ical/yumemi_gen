@@ -1,6 +1,6 @@
-//// 0.16.0 R0 ── codec と認可が型の名を `constructor.name` で読まない。notes の fixture の写し(System の Service を
-//// 1 本足す)を生成・build し、生成の入口を esbuild の `--bundle --minify`(`--keep-names` 無し)で束ねて node の偽の
-//// 要求を通す(`yumemi_016_r0_check.mjs`)。1 行 1 件の ok / NG を数える。
+//// Verifies that codec and authorization do not rely on `constructor.name` for type names.
+//// Copies the `notes` fixture (adding a System Service), generates and builds it, bundles the entry
+//// with esbuild `--bundle --minify` (no `--keep-names`), and runs fake requests in `yumemi_016_r0_check.mjs`.
 
 import gleam/list
 import gleam/string
@@ -39,8 +39,8 @@ pub fn type_names_come_from_the_table_test() {
   )
 }
 
-/// B3(R0 のゲート 2 の P1-1):`"sideEffects": false` を写した束でも、registry が `names.mjs` の `modules` を使うので
-/// 型の名の表が落とされない(名を使わない `import './names.mjs'` は落とされ、読み込みの時に `unnamed_type` で落ちた)
+/// Even with `"sideEffects": false`, `names.mjs`'s `modules` table is retained because `registry` uses it
+/// (a bare side-effect import `import './names.mjs'` would be tree-shaken and fail with `unnamed_type`).
 pub fn names_survive_a_side_effects_false_bundle_test() {
   all_ok(lines_with("bundle(sideEffects false): "), 3)
 }

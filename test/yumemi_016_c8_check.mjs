@@ -1,10 +1,10 @@
-// yumemi-016-c8(0.16.0)── 面を Lambda の関数に入れた生成の `shell.lambda.mjs` を node で import し、偽の Function URL の event を
-// 流す。`gen/fixtures/article`(面 public・admin)の写しに `[Workers, Lambda]` を足して生成器(compile 済みの
-// `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)で生成し、殻を Gleam の build の形の木(`<work>/app/build/dev/javascript/app/gen/`、
-// `yumemi` は yumemi の build への symlink)に置く。面の入口は殻が import する道(`<work>/app/<面>/build/dev/javascript/<面>/gen/
-// shell.mjs`)に偽の module を置き、静的な file は関数の束の置き場(`LAMBDA_TASK_ROOT/static/<面>/`)に置く。殻が import する
-// app の生成物と DB は c4b の check と同じく偽に差す。FaceEntry の殻は 2 つ目の木(★ の `admin/worker/entry.mjs` が生成の shell を
-// 包む)。1 行 1 件の ok / NG。
+// Imports generated `shell.lambda.mjs` with bundled frontend faces and feeds fake Function URL events.
+// Generates a copy of `gen/fixtures/article` (faces: public, admin) with `[Workers, Lambda]` using compiled
+// `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`, placing the shell in a mock build tree
+// (`<work>/app/build/dev/javascript/app/gen/`, `yumemi` symlinked to yumemi build). Face entrypoints are stubbed at
+// `<work>/app/<face>/build/dev/javascript/<face>/gen/shell.mjs` and static files under `LAMBDA_TASK_ROOT/static/<face>/`.
+// App modules and DB are stubbed. A second tree tests `FaceEntry` (hand-written `admin/worker/entry.mjs` wrapping the generated shell).
+// Prints one ok/NG per line.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -17,12 +17,14 @@ const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
 
 const gen = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href);
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/gleam.mjs")).href);
+const { arrayOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/codec.mjs")).href);
 const { isTarget, envOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/target.mjs")).href);
 
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 
-// article の写しに指し先(と ★ の file)を足して生成し、殻を木に置く。返りは (殻の道, 生成物)
+// Generates a copy of `article` with target declaration (and optional hand-written files) and returns (shell_path, generated_files).
 function tree(name, decl, extra = {}) {
   const src = path.join(work, `src-${name}`, "article");
   fs.cpSync(path.join(root, "gen/fixtures/article"), src, { recursive: true, filter: (s) => !/[\\/](build|node_modules)$/.test(s) });
@@ -33,7 +35,7 @@ function tree(name, decl, extra = {}) {
     fs.writeFileSync(path.join(src, p), t);
   }
   const made = gen.generate(src);
-  const files = made.isOk() ? made[0][0].toArray() : [];
+  const files = Result$isOk(made) ? arrayOf(Result$Ok$0(made)[0]) : [];
   const text = (p) => files.find((f) => f.path === p)?.text;
   const app = path.join(work, name);
   const javascript = path.join(app, "build/dev/javascript");
@@ -47,7 +49,7 @@ function tree(name, decl, extra = {}) {
  return new Response('{"app":true}',{status:200,headers:{'content-type':'application/json'}});}\n`);
   fs.writeFileSync(path.join(gendir, "runtime.mjs"), `export async function run(){return [];}\nexport async function issueSession(){}\nexport async function resolveSession(){}\nexport async function revokeParty(){}\n`);
   fs.writeFileSync(path.join(gendir, "queue_runtime.mjs"), `export async function sweep(){return 0;}\nexport async function consume(){}\n`);
-  // 面の生成の shell(偽)。殻が import する面の build の道に置く
+  // Stub generated face shell placed where the Lambda shell imports the face build.
   for (const face of ["public", "admin"]) {
     const dir = path.join(app, face, "build/dev/javascript", face, "gen");
     fs.mkdirSync(dir, { recursive: true });
@@ -63,7 +65,7 @@ function tree(name, decl, extra = {}) {
   return { gendir, made, files, text };
 }
 
-// ── 偽の DB・Secrets Manager・env ─────────────────────────────────────────────────
+// -- Fake DB, Secrets Manager, and env ------------------------------------------
 registerHooks({
   resolve(specifier, context, next) {
     const result = next(specifier, context);
@@ -77,7 +79,7 @@ registerHooks({
 const SECRET = "origin-secret-for-the-c8-shell";
 const bundle = path.join(work, "bundle");
 Object.assign(process.env, { PUBLIC_HOST: "www.example.com", ADMIN_HOST: "admin.example.com", DATABASE_URL: "postgres://fake", AWS_ACCESS_KEY_ID: "ASIAEXAMPLE", AWS_SECRET_ACCESS_KEY: "aws-secret-example", AWS_SESSION_TOKEN: "token-example", AWS_REGION: "ap-northeast-1", LAMBDA_TASK_ROOT: bundle });
-// 外への fetch は Secrets Manager の読みだけ。面 → app の呼びが網へ出たら `network` に残る
+// Only Secrets Manager requests are expected on fetch; any face-to-app call hitting the network is recorded in `network`.
 const network = [];
 globalThis.fetch = async (url, init) => {
   const target = init?.headers?.["x-amz-target"];
@@ -104,11 +106,11 @@ const event = (method, rawPath, host = "www.example.com", over = {}) => ({
   ...(over.body ? { body: over.body } : {}),
 });
 
-// ── 1 つ目の木:生成の shell を面の入口に ───────────────────────────────────────────
+// -- Tree 1: generated shell as face entrypoint --------------------------------
 const first = tree("app1", "[server.Workers, server.Lambda(faces: [])]");
 const shellText = first.text("src/gen/shell.lambda.mjs") ?? "";
-check("生成:殻が 2 つの面を import し faces・statics を lambda に渡す", first.made.isOk() && shellText.includes("import * as face_public from '../../../../../public/build/dev/javascript/public/gen/shell.mjs';") && shellText.endsWith("export const handler=lambda(app,{build,crons,secrets,count,sockets,faces,statics});\n"), first.made.isOk() ? shellText.slice(-400) : JSON.stringify(first.made[0]));
-// 静的な file を関数の束に置く(表の道のうち article_font.css は置かない ── 束に無い file)
+check("生成:殻が 2 つの面を import し faces・statics を lambda に渡す", Result$isOk(first.made) && shellText.includes("import * as face_public from '../../../../../public/build/dev/javascript/public/gen/shell.mjs';") && shellText.endsWith("export const handler=lambda(app,{build,crons,secrets,count,sockets,faces,statics});\n"), Result$isOk(first.made) ? shellText.slice(-400) : JSON.stringify(Result$Error$0(first.made)));
+// Place static files in the bundle directory (omits `article_font.css` to test missing-bundle behavior).
 const statics = JSON.parse(first.text("src/gen/targets.json") ?? "{}").statics ?? [];
 const fixtureCss = fs.readFileSync(path.join(root, "gen/fixtures/article/public/priv/static/fixture.css"));
 const clientMjs = Buffer.from("export const client = 1;\n");
@@ -139,7 +141,7 @@ const send = (...args) => shell.handler(event(...args), {});
   const forged = await shell.handler(event("GET", "/article/hello", "www.example.com", { headers: { "x-yumemi-origin-secret": "wrong" } }), {});
   check("振り分け:origin の秘密が合わない要求は面にも app にも届かず 403", forged.statusCode === 403 && globalThis.c8.face.length === 0 && globalThis.c8.dispatch.length === 0, forged);
 }
-// ── 静的な file ──────────────────────────────────────────────────────────────
+// -- Static files --------------------------------------------------------------
 {
   reset();
   const css = await send("GET", "/fixture.css");
@@ -162,7 +164,7 @@ const send = (...args) => shell.handler(event(...args), {});
   check("静的な file:表にあって束に無い file は面へ渡し、値を含まない log の 1 行", missing.body === "public face" && line?.face === "public" && line?.path === "/article_font.css", { missing, logs });
   check("targets.json:statics は面ごとの dir と関数の束の置き場", statics.some((s) => s.face === "public" && s.from === "public/priv/static" && s.to === "static/public" && s.files === 4), statics);
 }
-// ── 面 → app ─────────────────────────────────────────────────────────────────
+// -- Face -> app ---------------------------------------------------------------
 {
   reset();
   network.length = 0;
@@ -176,7 +178,7 @@ const send = (...args) => shell.handler(event(...args), {});
   const after = await send("GET", "/after");
   check("面 → after:面の ctx.waitUntil の仕事は handler が返る前に済む(t.after)", after.body === "public face" && globalThis.c8.order.includes("after:done"), globalThis.c8.order);
 }
-// ── 2 つ目の木:FaceEntry の ★ の入口 ───────────────────────────────────────────────
+// -- Tree 2: hand-written FaceEntry wrapper ------------------------------------
 {
   const star = `import shell from "../build/dev/javascript/admin/gen/shell.mjs";\nexport default {async fetch(request, env, ctx) { globalThis.c8.order.push("star"); const response = await shell.fetch(request, env, ctx); const headers = new Headers(response.headers); headers.set("x-star", "1"); return new Response(response.body, {status: response.status, headers}); }};\n`;
   const second = tree("app2", '[server.Workers, server.Lambda(faces: [server.FaceEntry(face: "admin", module: "worker/entry")])]', { "admin/worker/entry.mjs": star });
@@ -184,7 +186,7 @@ const send = (...args) => shell.handler(event(...args), {});
   reset();
   const wrapped = await starShell.handler(event("GET", "/", "admin.example.com"), {});
   const plain = await starShell.handler(event("GET", "/", "www.example.com"), {});
-  check("FaceEntry:★ の入口が生成の shell を包む(admin は ★ を通り、public は生成の shell のまま)", second.made.isOk() && wrapped.body === "admin face" && wrapped.headers["x-star"] === "1" && plain.body === "public face" && plain.headers["x-star"] === undefined && JSON.stringify(globalThis.c8.order) === JSON.stringify(["star"]) && globalThis.c8.face.map((f) => f.face).join(",") === "admin,public", { wrapped, order: globalThis.c8.order });
+  check("FaceEntry:★ の入口が生成の shell を包む(admin は ★ を通り、public は生成の shell のまま)", Result$isOk(second.made) && wrapped.body === "admin face" && wrapped.headers["x-star"] === "1" && plain.body === "public face" && plain.headers["x-star"] === undefined && JSON.stringify(globalThis.c8.order) === JSON.stringify(["star"]) && globalThis.c8.face.map((f) => f.face).join(",") === "admin,public", { wrapped, order: globalThis.c8.order });
 }
 
 console.error = error;

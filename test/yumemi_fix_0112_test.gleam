@@ -1,5 +1,5 @@
-//// 0.11.2(yumemi-fix-0112)── 生成の live の Args の encode(H1)、GET の Args の query(H2)、
-//// 読みの別名の `import service/*` の推移(H3)。
+//// Tests for typed Args encoding on POST, GET query parameter serialization,
+//// and transitive `import service/*` read alias collection.
 
 import glance
 import gleam/list
@@ -30,8 +30,8 @@ fn replace(
   )
 }
 
-/// `article_publish`(POST)に Bool / Int / Float / Option(Int) の Args、`article_read`(GET、path の穴 `slug`)に
-/// String / Bool / Option(String) の Args を足した fixture。
+/// Fixture adding Bool/Int/Float/Option(Int) Args to `article_publish` (POST) and
+/// String/Bool/Option(String) Args to `article_read` (GET with path param `slug`).
 const publish_source =
   "//// Service publish ── 下書きを公開する。1 module 1 Service。
 //// オーナーが読むのはこのファイル。ここに書かれていない判断は実装に存在しない。
@@ -159,7 +159,7 @@ pub fn logic(_by: Actor, it: Root, _args: Args) -> Step(Out, Error, Start) {
 }
 "
 
-// 0.12 段 C:interactive Component は view と宣言だけ(lustre の app は無い)。読みは reloads で呼ぶ。
+// Interactive Components emit only view and declaration (no Lustre app); reads run via `reloads`.
 const read_component =
   "
 import gen/live/article_read as read
@@ -227,8 +227,8 @@ fn live_files() -> List(#(String, String)) {
   |> list.map(fn(file) { #(file.path, file.text) })
 }
 
-/// 生成の client.mjs(束ねる前)の字。0.12 段 C で Args の送り方は runtime の表(Service ごとの method・
-/// path・Args の欄の型)に移った。
+/// Unbundled generated `client.mjs` text (Args encoding lives in the runtime table of
+/// method, path, and field types per Service).
 fn client(files: List(#(String, String))) -> String {
   let assert Ok(#(_, text)) =
     list.find(files, fn(file) {
@@ -242,14 +242,14 @@ fn live(files: List(#(String, String)), name: String) -> String {
     list.find(files, fn(file) {
       file.0 == "public/src/gen/live/" <> name <> ".gleam"
     })
-  // 生成物は gleam の構文として読める
+  // Generated output parses as valid Gleam syntax.
   let assert Ok(_) = glance.module(text)
   text
 }
 
-/// H1:POST の body は Args の型で encode する ── Bool は真偽、Int / Float は数、Option の中身も同じ。
-/// 0.12 段 C:encode は runtime(`interactive.mjs` の wireValue)が表の型で行う。期待を live の Gleam の字から
-/// 表の行に替えた(runtime の振る舞いは yumemi_012_y3_test の runtime_wire_* で見る)。
+/// POST body encodes Args by type: Bool as boolean, Int/Float as numbers, and Option payloads likewise.
+/// Encoding runs in the runtime (`interactive.mjs` `wireValue`) from the table types
+/// (runtime behavior is covered by `runtime_wire_*` in `yumemi_012_y3_test`).
 pub fn live_body_encodes_args_by_type_test() {
   let files = live_files()
   let text = client(files)
@@ -258,8 +258,8 @@ pub fn live_body_encodes_args_by_type_test() {
     "\"article_publish\": { \"method\": \"POST\", \"path\": \"/api/articles/:slug/publish\", \"read\": false, \"upload\": false, \"accepted\": false, \"entry\": false, \"args\": [{ \"name\": \"slug\", \"wire\": \"text\", \"blob\": false }, { \"name\": \"pinned\", \"wire\": \"bool\", \"blob\": false }, { \"name\": \"rank\", \"wire\": \"int\", \"blob\": false }, { \"name\": \"weight\", \"wire\": \"float\", \"blob\": false }, { \"name\": \"note\", \"wire\": { \"option\": \"int\" }, \"blob\": false }]",
   )
   |> should.be_true
-  // live module は Args を Service の Args の欄の型で持ち(0.12 r2、Block が初期値を型で書く)、
-  // 送り方を持たない。字への写しは args_json が live.json_* で持つ
+  // Live modules type Args using the Service's field types (so Blocks write typed initial values)
+  // and contain no transport logic; JSON conversion lives in `args_json` via `live.json_*`.
   let module = live(files, "article_publish")
   string.contains(
     module,
@@ -274,8 +274,8 @@ pub fn live_body_encodes_args_by_type_test() {
   string.contains(module, "json.") |> should.be_false
 }
 
-/// H2:GET は path の穴に入らない Args を query に載せ、body は空。Option の空は載せない。
-/// 0.12 段 C:query は runtime が組む。表に GET と穴のある path と欄の型が載る(期待を Gleam の字から替えた)。
+/// GET puts non-path Args into the query string with an empty body, omitting `None` Options.
+/// The runtime builds the query string from the table's GET method, parameterized path, and field types.
 pub fn live_get_puts_args_in_query_test() {
   let files = live_files()
   let text = client(files)
@@ -304,7 +304,7 @@ pub fn live_get_puts_args_in_query_test() {
     "\"article_list\": { \"method\": \"GET\", \"path\": \"/api/articles\"",
   )
   |> should.be_true
-  // 読みは reloads で呼び直す(Out に List がある article_list は一覧、article_read も tags の List で一覧)
+  // Reads are refreshed via `reloads` (`article_list` and `article_read` both carry `List` fields in `Out`).
   string.contains(
     text,
     "\"reloads\": { \"read\": \"article_list\", \"on\": [\"limit\"], \"list\": true }",
@@ -312,8 +312,8 @@ pub fn live_get_puts_args_in_query_test() {
   |> should.be_true
 }
 
-/// transport の JS は変えない(GET は body を送らない)。0.12 段 C:transport_ffi.mjs は無くなり、runtime の
-/// `call` が GET で body を送らない(期待を transport_ffi の字から runtime の字に替えた)。
+/// Runtime `call` never sends a body on GET requests.
+/// (Replaces the former `transport_ffi.mjs` check.)
 pub fn transport_keeps_get_without_body_test() {
   list.any(live_files(), fn(file) {
     string.ends_with(file.0, "transport_ffi.mjs")
@@ -339,7 +339,7 @@ fn read_aliases(units: List(source.Unit)) -> String {
   table
 }
 
-/// H3:`import service/<Y>` の先の `gen/reads/<Z>` も別名に入る(捨て名の import が要らない)。循環は止まる。
+/// Transitive `gen/reads/<Z>` imports through `import service/<Y>` are included in aliases (no discard imports needed); cycles terminate.
 pub fn read_aliases_follow_service_imports_test() {
   let assert Ok(units) = source.load("gen/fixtures/article")
   read_aliases(units) |> string.contains("article_read:") |> should.be_false
@@ -362,9 +362,9 @@ pub fn read_aliases_follow_service_imports_test() {
       unit("service/article_list", list_text),
     ])
   let table = read_aliases(units)
-  // article_read は article_list を辿り、その読み(article_list)を引く。自分の名は入れない
+  // `article_read` reaches `article_list` and pulls in its read (`article_list`), excluding itself.
   table |> string.contains(" article_read:['article_list'],") |> should.be_true
-  // 循環(article_list -> article_read -> article_list)は止まり、辿った先の article_read の読みが入る
+  // Cycle (`article_list -> article_read -> article_list`) terminates and includes `article_read`'s read.
   table |> string.contains(" article_list:['article_read'],") |> should.be_true
 }
 
@@ -373,7 +373,7 @@ fn source_text(units: List(source.Unit), path: String) -> String {
   found.text
 }
 
-/// r2:List / record / 組 / Dict の Args ── `article_publish` の Args を差し替えた fixture。
+/// Fixture replacing `article_publish` Args with List / record / tuple / Dict types.
 fn wire_files() -> List(#(String, String)) {
   let source =
     publish_source
@@ -427,9 +427,9 @@ pub opaque type Token {
   |> list.map(fn(file) { #(file.path, file.text) })
 }
 
-/// r2:`List(X)`(X がスカラ)は欄の JSON の文字列の配列を読み、要素を X の規則で JSON の配列に。
-/// record・組・Dict は欄の文字列を JSON の本文として送る。構成子が複数の sum は文字列のまま。
-/// 0.12 段 C:同じ規則を runtime の表の型(`list`・`json`・`text`)で持つ(期待を Gleam の字から替えた)。
+/// `List(X)` (scalar `X`) parses a JSON string array and encodes each element using `X`'s rule;
+/// records, tuples, and Dicts send the field string as raw JSON; multi-constructor sums stay strings.
+/// The runtime table encodes the same rules via `list`, `json`, and `text` types.
 pub fn live_body_encodes_list_and_record_args_test() {
   let text = client(wire_files())
   [
@@ -445,7 +445,7 @@ pub fn live_body_encodes_list_and_record_args_test() {
   |> list.each(fn(row) { string.contains(text, row) |> should.be_true })
 }
 
-/// r2:List も record も無い live には助け手を出さない。
+/// Live modules without List or record fields omit the helper functions.
 pub fn live_without_list_has_no_wire_helpers_test() {
   let text = live(live_files(), "article_publish")
   string.contains(text, "fn list_items") |> should.be_false

@@ -1,5 +1,5 @@
 name = "yumemi_gen"
-version = "1.0.0"
+version = "1.0.1"
 target = "javascript"
 gleam = ">= 1.14.0"
 description = "Code generator, project scaffolder, and kit/gear verifier for the yumemi framework."

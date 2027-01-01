@@ -1,12 +1,12 @@
-// yumemi-016-b12a(0.16.0 B12a)── `Sealed` の持ち主ごとの鍵・AAD・開く口。`yumemi_016_b12a_test_ffi.mjs` が
-// `node test/yumemi_016_b12a_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。DB は偽(DEK の表を Map で持つ)。
-// `owner`:持ち主ごとに DEK が別、同じ持ち主は 1 本を使い回す、競りに負けた側は入った行を読み直す。暗号文の形(版・nonce・tag)
-// `aad`:Entity・持ち主・行の鍵のどれを替えた暗号文も開かない(閉じたまま投げる)
-// `allow`:runtime の `invoke` は読みの Service で allow の句が通ったときだけ開く。句が無い・書きの Service・業務の失敗は閉じたまま
-// `previous`:今の KEK と違う key_id の DEK は previous の鍵で開く。previous が無ければ開かない。新しい DEK は今の KEK で包む
-// `lambda`:Lambda の Target(Secrets Manager の偽)でも同じに封じて開け、Workers の Target が封じた値を Lambda が開く
-// `fixed`:今の形の固定の暗号文(`test/fixtures/seal_b12a.json`、sample chat_do.mjs の AAD で別に作った)を開く
-// `kek`:KEK は Target の `secret` だけで読む(env を直に読まない)。無い KEK は 503 で DEK を作らない
+// Verify per-owner `Sealed` DEKs, AAD binding, and allow-gated decryption in a child Node process.
+// Invoked by `yumemi_016_b12a_test_ffi.mjs` as `node test/yumemi_016_b12a_check.mjs <which>` (fake DEK Map DB, one ok / NG per line).
+// `owner`: distinct DEK per owner, reused within an owner, race loser re-reads winning row, ciphertext format (version/nonce/tag).
+// `aad`: swapping Entity, owner, or row key fails decryption (throws while staying sealed).
+// `allow`: runtime `invoke` opens only on read Services whose allow clause passes; missing clause, writes, or domain errors stay sealed.
+// `previous`: DEKs wrapped with an older key_id decrypt with `previous`; fails without `previous`; new DEKs wrap with current KEK.
+// `lambda`: Lambda target (fake Secrets Manager) seals/opens identically and interoperates with Workers target.
+// `fixed`: decrypts a fixed legacy ciphertext (`test/fixtures/seal_b12a.json`, built with the sample AAD format).
+// `kek`: KEK is read only via target `secret` (never raw env); missing KEK returns 503 without creating a DEK.
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -33,7 +33,7 @@ const seals = { chat: { name: "chat", kek: "KEK_A", previous: "KEK_A_PREV" } };
 const CHAT1 = "11111111-1111-4111-8111-111111111111";
 const CHAT2 = "22222222-2222-4222-8222-222222222222";
 
-/** 偽の DB:DEK の表(持ち主 → {dek, key_id})と、問い合わせの名の並び */
+/** Fake DB: DEK table (owner -> {dek, key_id}) and recorded query names */
 function fakeDb(rows = new Map(), { loseRace = false } = {}) {
   const calls = [];
   return {
@@ -47,7 +47,7 @@ function fakeDb(rows = new Map(), { loseRace = false } = {}) {
       }
       if (key === "framework/seal_chat_put") {
         if (loseRace) {
-          // 同時のもう 1 本が先に入れた行(別の DEK)
+          // Row inserted first by a concurrent request (different DEK)
           rows.set(params[0], loseRace);
           return [];
         }
@@ -83,7 +83,7 @@ const rejects = async (run) => {
   }
 };
 
-// ── 持ち主ごとの DEK ────────────────────────────────────────────────────────────
+// ── Per-owner DEK ────────────────────────────────────────────────────────────
 async function owner() {
   const t = workers({ KEK_A: kekA });
   const db = fakeDb();
@@ -97,10 +97,10 @@ async function owner() {
   check("owner: the value's form is version 1 byte + nonce 12 + cipher and tag 16 (the same as sealed_ffi.mjs)", bytes[0] === 1 && bytes.length === 13 + Buffer.byteLength("hello") + 16, { first: bytes[0], length: bytes.length });
   check("owner: the same plaintext of 2 owners seals to different bytes", one !== other);
   check("owner: each value opens under its own owner", (await opened(t, db, one, CHAT1, "m1")) === "hello" && (await opened(t, db, two, CHAT1, "m2")) === "again" && (await opened(t, db, other, CHAT2, "m3")) === "hello");
-  // 別の持ち主の DEK では開かない(AAD の持ち主を合わせても、鍵が違う)
+  // Another owner's DEK cannot decrypt (even when AAD owner matches, the key differs)
   const foreign = await rejects(() => opened(t, db, one, CHAT2, "m1"));
   check("owner: a value of one owner does not open under another owner's DEK", foreign?.code === "sealed_open", foreign?.code);
-  // 競りに負けた側:put が 0 行なら、入った行の DEK で封じる(負けた側の DEK で封じた値が開かなくなるのを避ける)
+  // Race loser: if `put` affects 0 rows, seal using the winning row's DEK so data remains decryptable
   const winner = new Map();
   const seed = fakeDb(winner);
   await sealed(t, seed, CHAT1, "seed", "x");
@@ -108,7 +108,7 @@ async function owner() {
   const racing = fakeDb(new Map(), { loseRace: won });
   const raced = await sealed(t, racing, CHAT1, "m9", "raced");
   check("owner: losing the insert race re-reads the winner's row and seals with the winner's DEK", (await opened(t, seed, raced, CHAT1, "m9")) === "raced" && racing.calls.filter((c) => c.key === "framework/seal_chat_get").length === 2, racing.calls.map((c) => c.key));
-  // 鍵・平文を例外に載せない
+  // Never leak keys or plaintext in exceptions
   const missing = await rejects(() => opened(t, fakeDb(), one, CHAT1, "m1"));
   check("owner: an owner without a DEK row does not open, and the error carries only the code", missing?.code === "sealed_open" && !String(missing?.message).includes("hello"), missing?.message);
 }
@@ -123,7 +123,7 @@ async function aad() {
   check("aad: the value moved to another row does not open", row?.code === "sealed_open", row?.code);
   const entity = await rejects(() => opened(t, db, raw, CHAT1, "m1", "note"));
   check("aad: the value moved to another Entity does not open", entity?.code === "sealed_open", entity?.code);
-  // 持ち主の DEK を CHAT2 にも同じ包みで写しても(包みの AAD に持ち主が入るので)開かない
+  // Copying CHAT1's wrapped DEK to CHAT2 fails to unwrap because owner is bound into the wrap AAD
   db.rows.set(CHAT2, db.rows.get(CHAT1));
   const owner = await rejects(() => opened(t, db, raw, CHAT2, "m1"));
   check("aad: a DEK row copied to another owner does not unwrap", owner?.code === "sealed_open", owner?.code);
@@ -134,18 +134,9 @@ async function aad() {
   check("aad: bytea from the driver (Uint8Array) and the JSON form (\\x hex) both open", (await opened(t, db, new Uint8Array(Buffer.from(raw, "hex")), CHAT1, "m1")) === "secret body" && (await opened(t, db, "\\x" + raw, CHAT1, "m1")) === "secret body");
 }
 
-// ── 開く口は allow が通った読みだけ ──────────────────────────────────────────────
-class Out {
-  constructor(body, label) {
-    this.body = body;
-    this.label = label;
-  }
-}
-class Root {
-  constructor(...values) {
-    this.values = values;
-  }
-}
+// ── Decryption only on allow-passed reads ────────────────────────────────────
+const Out$Out = (body, label) => ({ body, label });
+const Root$Root = (...values) => ({ values });
 const c = {
   tag: (value) => value?.tag,
   checked: (value) => value,
@@ -156,7 +147,7 @@ const c = {
 };
 function invoker({ effect = "read", logic } = {}) {
   const rt = runtime({ SQL, c, manualVerbs: { names: new Set() }, verbs: {}, roots: {}, actors: {}, seals });
-  const record = (name) => ({ name, module: { effect: { tag: effect }, logic, service: { allow: [] } }, root: { Root } });
+  const record = (name) => ({ name, module: { effect: { tag: effect }, logic, service: { allow: [] } }, root: { Root$Root } });
   return { rt, record };
 }
 async function allow() {
@@ -166,44 +157,42 @@ async function allow() {
   const fresh = () => sealedOwner(raw, "chat", "message", CHAT1, "m1");
   const run = async ({ effect = "read", clauses, failing = false }) => {
     const value = fresh();
-    const logic = () => (failing ? step.fail("no") : step.done(new Out(value, "x")));
+    const logic = () => (failing ? step.fail("no") : step.done(Out$Out(value, "x")));
     const { rt, record } = invoker({ effect, logic });
     const outcome = await rt.invoke({ record: record("message_read"), db, target: t, clauses, resolved: null, at: "2026-11-13T00:00:00Z", seed: "s", args: null });
     return { outcome, value };
   };
   const passed = await run({ clauses: [{ phases: null, owner: "no_owner" }] });
-  check("allow: a read Service whose allow passed opens the value (the response field is the plaintext)", passed.outcome instanceof step.Done && encode(passed.outcome[0].body) === "for the party", passed.value.value);
+  check("allow: a read Service whose allow passed opens the value (the response field is the plaintext)", step.Outcome$isDone(passed.outcome) && encode(step.Outcome$Done$0(passed.outcome).body) === "for the party", passed.value.value);
   const none = await run({ clauses: [] });
-  check("allow: a read with no allow clause returns the value closed (the response field is null)", none.outcome instanceof step.Done && none.value.value === null && JSON.stringify({ body: none.value }) === '{"body":{"value":null}}');
+  check("allow: a read with no allow clause returns the value closed (the response field is null)", step.Outcome$isDone(none.outcome) && none.value.value === null && JSON.stringify({ body: none.value }) === '{"body":{"value":null}}');
   const absent = await run({ clauses: undefined });
   check("allow: an invoke without clauses (not through a gate) returns the value closed", absent.value.value === null);
   const write = await run({ effect: "write", clauses: [{ phases: null, owner: "no_owner" }] });
   check("allow: a write Service does not open the value it returns", write.value.value === null);
   const failed = await run({ clauses: [{ phases: null, owner: "no_owner" }], failing: true });
-  check("allow: a business failure opens nothing", failed.outcome instanceof step.Fail && failed.value.value === null);
-  // 応答の写し(framework の codec の encode)── 閉じた値は null、開いた値は平文
+  check("allow: a business failure opens nothing", step.Outcome$isFail(failed.outcome) && failed.value.value === null);
+  // Response encoding (framework codec): closed values encode as null, opened values as plaintext
   const { codec } = await load("server/codec.mjs");
-  const { Some, None } = await load("../../gleam_stdlib/gleam/option.mjs");
-  const { List } = await load("../gleam.mjs");
-  const real = codec({ scalar: {}, integerKeys: new Set(), Some, None, List, time: {} });
+  const real = codec({ scalar: {}, integerKeys: new Set(), time: {} });
   check("allow: the framework codec encodes a closed value as null and an opened value as its plaintext", JSON.stringify(real.encode({ body: none.value })) === '{"body":null}' && JSON.stringify(real.encode({ body: passed.value })) === '{"body":"for the party"}', [real.encode({ body: none.value }), real.encode({ body: passed.value })]);
-  // ★ の読み(runtime の外)で得た値は開かない:sealedOwner の値に開く口は無く、encode は null
+  // Values read outside the runtime cannot be opened: `sealedOwner` has no open handle, so encode yields null
   const hookValue = fresh();
   check("allow: a value read outside invoke stays closed (no open function is exported to Gleam; the value's only field is null)", hookValue.value === null && Object.keys(hookValue).join(",") === "value");
-  // seals の無い spec(宣言しない app)は開く段を通らない ── DB を引かない
+  // Specs without `seals` skip the open step entirely (no DB queries)
   const plainRt = runtime({ SQL, c, manualVerbs: { names: new Set() }, verbs: {}, roots: {}, actors: {} });
   const quiet = fakeDb();
   const v = fresh();
-  await plainRt.invoke({ record: { name: "message_read", module: { effect: { tag: "read" }, logic: () => step.done(new Out(v, "x")), service: { allow: [] } }, root: { Root } }, db: quiet, target: t, clauses: [{ phases: null, owner: "no_owner" }], resolved: null, at: "2026-11-13T00:00:00Z", seed: "s", args: null });
+  await plainRt.invoke({ record: { name: "message_read", module: { effect: { tag: "read" }, logic: () => step.done(Out$Out(v, "x")), service: { allow: [] } }, root: { Root$Root } }, db: quiet, target: t, clauses: [{ phases: null, owner: "no_owner" }], resolved: null, at: "2026-11-13T00:00:00Z", seed: "s", args: null });
   check("allow: a spec without seals never opens and never reads the DEK table", v.value === null && quiet.calls.length === 0, quiet.calls);
 }
 
-// ── 書きの段:verb の穴 `owner_sealed` ─────────────────────────────────────────
+// ── Write path: `owner_sealed` verb parameter ────────────────────────────────
 async function stage() {
   const t = workers({ KEK_A: kekA });
   const db = fakeDb();
   const verbs = {
-    // 生成の `gen/runtime.mjs` の create_message と同じ形(fixture gen/fixtures/seals)。本文の穴は id の後に封じる
+    // Mirrors `create_message` in generated `gen/runtime.mjs` (`gen/fixtures/seals`); body param seals after id
     create_message: { key: "verb/create_message", tuple: false, params: [["owner_sealed", "body", ["chat", "message", "chat", "uuid", "uuid"]], ["id"], ["f", "chat", null]] },
     create_chat_note: { key: "verb/create_message", tuple: false, params: [["id"], ["owner_sealed", "body", ["chat", "chat", null, "uuid", "uuid"]]] },
   };
@@ -225,8 +214,8 @@ async function stage() {
   check("kek: without the KEK the write stops with 503 seal_kek_missing and makes no DEK row", error?.code === "seal_kek_missing" && error?.status === 503 && !emptyDb.calls.some((c) => c.key === "framework/seal_chat_put"), { code: error?.code, calls: emptyDb.calls.map((c) => c.key) });
 }
 
-// ── 持ち主・行の鍵を DB の返す字に揃える(r2、ゲート 2 の P0-1)──────────────────────
-/** uuid の列の偽の DB(sample の `framework.chat_key`):引きは大文字と小文字を区別せず、行は小文字の字で持つ */
+// ── Canonicalize owner/row keys to DB return format ──────────────────────────
+/** Fake DB for a uuid column: lookups are case-insensitive, stored rows are lowercase */
 function uuidColumnDb() {
   const db = fakeDb();
   const query = db.query;
@@ -242,24 +231,24 @@ async function canonical() {
     const db = makeDb();
     const rt = runtime({ SQL, c, manualVerbs: { names: new Set() }, verbs, roots: {}, actors: {}, seals });
     const ctx = rt.makeContext({ record: { name: "message_send" }, db, target: t, at: "2026-11-13T00:00:00Z", seed: "seed-case", env: {} });
-    // 最初の封じが大文字の uuid、次が小文字(柏木の probe_poison と同じ順)
+    // First seal uses an uppercase uuid, second uses lowercase
     await ctx.stage("create_message", { chat: { key: UPPER }, body: forOwner("first upper") });
     await ctx.stage("create_message", { chat: { key: lower }, body: forOwner("then lower") });
     const [up, low] = ctx.pending.filter((o) => o.key === "verb/create_message");
     check(`canonical (${label}): the DEK row is keyed by the lowercase chat id, one row for both spellings`, db.rows.size === 1 && db.rows.has(lower), [...db.rows.keys()]);
     check(`canonical (${label}): the chat column still gets the input text (the DB casts it to uuid)`, up.params[1] === UPPER && low.params[1] === lower);
-    // 読みの decoder は DB の返す字(小文字)で AAD を組む
+    // Read decoder builds AAD using the DB-returned (lowercase) string
     const open = (raw, row) => opened(t, db, raw, lower, row).catch((error) => `threw ${error?.code ?? error}`);
     const first = await open(up.params[2], up.params[0]);
     check(`canonical (${label}): a value written with an uppercase uuid opens with the lowercase row text`, first === "first upper", first);
     const second = await open(low.params[2], low.params[0]);
     check(`canonical (${label}): a later lowercase write opens with the same DEK`, second === "then lower", second);
-    // 1 つの読みで両方の行を返しても開く(悪い行が 1 つで全体が 503 にならない)
+    // A single read returning both rows opens both (one row never causes a 503 for the whole read)
     const both = [sealedOwner(up.params[2], "chat", "message", lower, up.params[0]), sealedOwner(low.params[2], "chat", "message", lower, low.params[0])];
     await openOut({ SQL, db, t, seals }, both);
     check(`canonical (${label}): one read returning both rows opens both`, both[0].value === "first upper" && both[1].value === "then lower");
   }
-  // 古い token(列の型が無い)は字のまま ── 今の小文字の暗号文はそのまま開く
+  // Legacy tokens without column type stay verbatim (existing lowercase ciphertexts still open)
   const plainVerbs = { create_message: { key: "verb/create_message", tuple: false, params: [["id"], ["f", "chat", null], ["owner_sealed", "body", ["chat", "message", "chat"]]] } };
   const db = fakeDb();
   const rt = runtime({ SQL, c, manualVerbs: { names: new Set() }, verbs: plainVerbs, roots: {}, actors: {}, seals });
@@ -270,7 +259,7 @@ async function canonical() {
   const t2 = workers({ KEK_A: fixture.kek });
   const fixedDb = fakeDb(new Map([[fixture.owner, { dek: fixture.dek, key_id: fixture.key_id }]]));
   check("canonical: the committed fixture owner is already canonical (lowercase), so the fixed ciphertext keeps opening", canonicalKey("uuid", fixture.owner) === fixture.owner && (await opened(t2, fixedDb, fixture.body, fixture.owner, fixture.row, fixture.entity)) === fixture.plain);
-  // 型ごとの字
+  // Formatting per column type
   const cases = [
     ["uuid", UPPER, lower],
     ["uuid", `{${UPPER}}`, lower],
@@ -287,7 +276,7 @@ async function canonical() {
   check("canonical: canonicalKey lowercases uuid, writes integers in decimal, and leaves text as typed", wrong.length === 0, wrong);
 }
 
-// ── previous の鍵 ──────────────────────────────────────────────────────────────
+// ── Previous key ─────────────────────────────────────────────────────────────
 async function previous() {
   const old = workers({ KEK_A: kekA });
   const db = fakeDb();
@@ -299,12 +288,12 @@ async function previous() {
   check("previous: without previous it does not open (key_id_mismatch, 503)", gone?.code === "key_id_mismatch" && gone?.status === 503, gone?.code);
   await sealed(rotated, db, CHAT2, "m2", "after rotation");
   check("previous: a new DEK is wrapped by the current KEK, not by previous", db.rows.get(CHAT2).key_id !== oldKeyId && db.rows.get(CHAT1).key_id === oldKeyId);
-  // 既にある DEK(古い鍵で包んだ)にも今の KEK の下で値を足せる(包み直しは B12b)
+  // Existing DEKs wrapped with the old key can still seal new values under the current KEK (rewrapping is tested in b12b)
   const more = await sealed(rotated, db, CHAT1, "m3", "added later");
   check("previous: an owner whose DEK is wrapped by previous still seals new values with that DEK", (await opened(rotated, db, more, CHAT1, "m3")) === "added later" && db.rows.get(CHAT1).key_id === oldKeyId);
 }
 
-// ── Lambda の Target(Secrets Manager の偽)─────────────────────────────────────
+// ── Lambda target (fake Secrets Manager) ─────────────────────────────────────
 async function lambdaTarget() {
   const SECRET = "origin-secret-0123456789";
   const secrets = { KEK_A: kekB, KEK_A_PREV: kekA };
@@ -338,12 +327,12 @@ async function lambdaTarget() {
   const wdb = fakeDb();
   const onWorkers = await sealed(workers({ KEK_A: kekA }), wdb, CHAT2, "m2", "on workers");
   check("lambda: a value sealed on Workers under the old KEK opens on Lambda with previous from Secrets Manager", (await opened(t, wdb, onWorkers, CHAT2, "m2")) === "on workers" && reads.includes("KEK_A_PREV"), reads);
-  // Workers の binding(`.get()` の秘密)も同じ
+  // Same for Workers binding (`.get()` secret)
   const bound = workers({ KEK_A: { get: async () => kekB } });
   check("lambda: a Workers secret binding with get() reads the same KEK", (await opened(bound, db, sealedOnLambda, CHAT1, "m1")) === "on lambda");
 }
 
-// ── 今の形の固定の暗号文 ────────────────────────────────────────────────────────
+// ── Fixed legacy ciphertext ──────────────────────────────────────────────────
 async function fixed() {
   const t = workers({ KEK_A: fixture.kek });
   const db = fakeDb(new Map([[fixture.owner, { dek: fixture.dek, key_id: fixture.key_id }]]));
@@ -355,7 +344,7 @@ async function fixed() {
   check("fixed: the fixed ciphertext moved to another row does not open", moved?.code === "sealed_open");
 }
 
-// ── KEK は secret だけ ──────────────────────────────────────────────────────────
+// ── KEK comes from `secret` only ─────────────────────────────────────────────
 async function kek() {
   const source = fs.readFileSync(path.join(root, "build/dev/javascript/yumemi/yumemi/server/seal.mjs"), "utf8").replace(/\/\/.*$/gm, "");
   check("kek: seal.mjs reads the KEK only through the Target's secret (no env, no binding)", !/\benv\b/.test(source) && !/process\./.test(source) && /t\.secret\(/.test(source));

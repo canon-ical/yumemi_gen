@@ -1,24 +1,28 @@
-//// 手書きの SQL の verb の口(B2a、0.16.0、`server.verbs`)── `src/gen/verbs/<service>.gleam`。
-//// `ManualVerb` 1 行につき型付きの口 `<name>` を 1 本書き、runtime の verb の表(`gen/runtime.mjs` の `verbs`)に
-//// 行 `'<service>/<name>'` を足す。SQL は ★ の `db/queries/<service>/<query>.sql`(`$n` は `args` の並びの順)。
-//// 値は生成の verb と同じ `stageVerb` が積むので、同じ transaction に Logic の呼びの順で入る。
+//// Handwritten SQL verb bindings (`server.verbs`) — emits `src/gen/verbs/<service>.gleam`.
+//// Generates one typed function `<name>` per `ManualVerb` and registers `'<service>/<name>'` in
+//// `gen/runtime.mjs`'s `verbs` table. The SQL comes from `db/queries/<service>/<query>.sql`
+//// (`$n` binds in `args` declaration order) and is staged through the same `stageVerb` path so it
+//// executes in the same transaction in Logic call order.
 ////
-//// 型の字は「写しの表」(`slot_of`)で Gleam の型と DB の値型に引く。`yumemi.At` は要求の `at`、`yumemi.NewKey` は
-//// `new_<entity>()` と同じ通し番号の列(`x.nextId`)の新しい id で、どちらも口の引数に出さない。
+//// Type strings are resolved via `slot_of` to Gleam types and DB value types. `yumemi.At` uses the
+//// request's `at` timestamp and `yumemi.NewKey` allocates a fresh ID from `x.nextId` (same sequence
+//// as `new_<entity>()`); neither appears as a function parameter.
 ////
-//// B2b:`Key(<Entity>)`(生成の key の在る Entity の `er.Key`、DB へは key の字)と `List(<表の型>)`(jsonb の穴 `['ja']`、
-//// 中の値型は要素ごとに hook `encode_<名>` を通す)を表に足す。`lock: True` の口は runtime が transaction の先頭(先に
-//// 積んだ lock の後、他の文の前)に置く。`checks` の名は同じ Service の ★ query `db/queries/<service>/<名>.sql` で、
-//// 口の文の直後に確かめの文として積む。確かめが 0 行か、どこかの行の 1 列目が偽・NULL なら、`framework.require_rows` が
-//// `<名>` を RAISE(P0001)して transaction ごと取り消し、要求は業務の失敗 `<名>` になる(status は B13 の
-//// `failures` の表 → ★ `failure_status` → 422、0.16.0 B8)。確かめの穴は口と同じ値の先頭からその SQL が使う `$n` の数だけ。
+//// `Key(<Entity>)` maps to `er.Key` for keyed Entities (passed as its key string).
+//// `List(<type>)` binds as a jsonb slot (`['ja']`), applying `encode_<name>` per element for value
+//// types. `lock: True` places the statement at the start of the transaction (after earlier locks,
+//// before other statements). `checks` lists app queries `db/queries/<service>/<name>.sql` staged
+//// immediately after the verb; if a check returns 0 rows or any row's first column is false/NULL,
+//// `framework.require_rows` raises P0001 with `<name>` to roll back the transaction and surface
+//// business failure `<name>` (status: `failures` table -> `failure_status` hook -> 422). Checks
+//// bind the leading `$n` parameters of the verb's own values.
 ////
-//// 第 63 条 手書きの verb の口(exit 4、SQL の file が無いのは exit 3):`service` が宣言に無い、同じ Service に
-//// 同じ `name` が 2 つ、`args` の型の字が写しの表に無い、名が Gleam の名でない・口の中の名と重なる。B2b で
-//// 足したもの:1 つの Service に `lock: True` が 2 つ、`checks` の名が符号にならない・SQL が無い(exit 3)・口の穴より
-//// 多い `$n`、`query`・`checks` が生成の SQL(`-- GENERATED`)や root の 1 文(`root.sql`)を指す、生成の口の module で
-//// unqualified な型の名・module の名が重なる。C10 で足したもの:`checks` の名が `conflict`(verb の CAS の負けの符号と同じ字で、
-//// 確かめの落ちが consumer で業務の失敗に数えられず retry され続ける)。宣言の無い app は 1 行も出さず、生成物も変えない。
+//// Article 63 — Manual verb bindings (exit 4; exit 3 for missing SQL files): unknown `service`,
+//// duplicate `name` within a Service, unknown type string, invalid or colliding Gleam identifier,
+//// more than one `lock: True` per Service, invalid/missing/`conflict`/over-parameterized `checks`
+//// (`conflict` collides with verb CAS failure and would trigger infinite consumer retries),
+//// `query`/`checks` pointing at generated SQL (`-- GENERATED`) or `root.sql`, or unqualified type/
+//// module name collisions in the generated module. Apps without `server.verbs` are unchanged.
 
 import gleam/int
 import gleam/list
@@ -30,8 +34,8 @@ import yumemi_gen/internal/emit/types.{type File, File}
 import yumemi_gen/internal/model.{type App}
 import yumemi_gen/internal/stop.{type Note, Note}
 
-/// 引数 1 つの写し。`Arg` は口の引数(Gleam の型・import・encode の値型の名・jsonb の穴か)、`At`・`NewKey` は
-/// runtime が入れる
+/// Mapping of one argument. `Arg` is a function parameter (Gleam type, import, optional value-type
+/// encoder name, jsonb flag); `At` and `NewKey` are supplied by the runtime.
 pub type Slot {
   Arg(
     name: String,
@@ -44,25 +48,25 @@ pub type Slot {
   NewKey
 }
 
-/// verb の CAS の負けの符号(`framework.require_rows(…,'conflict')` の P0001)。`checks` の名に使えない(yumemi-016-c10)
+/// Failure code reserved for verb CAS conflicts (`framework.require_rows(…,'conflict')`, P0001); disallowed as a `checks` name.
 const conflict_code = "conflict"
 
-/// 写しの表に載る yumemi の型(型の字, Gleam の型, module)
+/// Built-in yumemi types in the mapping table as `(type_string, gleam_type, module)`.
 const framework_types = [
   #("yumemi.Datetime", "Datetime", "yumemi/time"),
   #("yumemi.Date", "Date", "yumemi/time"),
   #("yumemi.PartyId", "PartyId", "yumemi/party"),
 ]
 
-/// 口の中で使う名と Gleam の予約語(口の名・引数の名に使うと口が壊れる)
+/// Identifiers used inside generated wrappers and Gleam reserved keywords (disallowed for verb and argument names).
 const reserved = [
   "ctx", "stage", "verb", "as", "assert", "auto", "case", "const", "delegate",
   "derive", "echo", "else", "fn", "if", "implement", "import", "let", "macro",
   "opaque", "panic", "pub", "test", "todo", "type", "use",
 ]
 
-/// 写しの表。型の字 -> 引数の写し。表に無ければ Error。`Key(<Entity>)` は Entity の型名なら通す(生成の key の在る
-/// Entity かは第 63 条が `keyed` で見る)
+/// Maps a type string to its `Slot`, or `Error` if unknown. Any Entity type name is accepted for
+/// `Key(<Entity>)` here; Article 63 verifies via `keyed` that it has a generated key.
 pub fn slot_of(app: App, name: String, type_: String) -> Result(Slot, Nil) {
   case type_ {
     "yumemi.At" -> Ok(At)
@@ -97,7 +101,7 @@ pub fn slot_of(app: App, name: String, type_: String) -> Result(Slot, Nil) {
   }
 }
 
-/// `<head>…)` の中身
+/// Extracts the interior of `<head>...)`.
 fn wrapped(type_: String, head: String) -> Result(String, Nil) {
   case string.starts_with(type_, head) && string.ends_with(type_, ")") {
     True ->
@@ -106,8 +110,8 @@ fn wrapped(type_: String, head: String) -> Result(String, Nil) {
   }
 }
 
-/// `List(…)` は jsonb の穴(中身は 1 つの型、Option と List の入れ子は無し)。中の値型の名も持ち、runtime は要素ごとに
-/// hook `encode_<名>` を通す(単独の値型と同じ値が DB へ渡る、B2b のゲート 2 の P1-5)
+/// `List(...)` binds as a jsonb slot (single inner type; no nested `Option`/`List`). Retains the
+/// inner value type name so the runtime applies `encode_<name>` to each element.
 fn plain(
   app: App,
   type_: String,
@@ -127,7 +131,7 @@ fn plain(
   }
 }
 
-/// `Key(<Entity>)` は `yumemi/er.Key` と `entity/<module>` の型。DB へは key の字(`er.key` に入れた字)を渡す
+/// `Key(<Entity>)` maps to `yumemi/er.Key` with the `entity/<module>` type and passes the raw key string to SQL.
 fn one_type(
   app: App,
   type_: String,
@@ -170,12 +174,12 @@ fn base(
   }
 }
 
-/// 写しの表の型の字(第 63 条の文言に並べる)。`keyed` は生成の key の在る Entity の型名
+/// Supported type names formatted for Article 63 error messages (`keyed`: Entities with generated keys).
 fn table_text(app: App, keyed: List(String)) -> String {
   type_names(app, keyed) <> "; also yumemi.At and yumemi.NewKey"
 }
 
-/// 写しの表の型の字と包み(B1a の `Read` の args も同じ表を引く)
+/// Supported type names including wrappers (shared with manual `Read` arg validation).
 pub fn type_names(app: App, keyed: List(String)) -> String {
   list.flatten([
     ["String", "Int", "Float", "Bool"],
@@ -187,12 +191,12 @@ pub fn type_names(app: App, keyed: List(String)) -> String {
   <> "; each may be wrapped in Option(…), List(…) or Option(List(…))"
 }
 
-/// 型の字に出る `Key(<Entity>)` の Entity がどれも生成の key の在る Entity か(B1a の `Read` の args も引く)
+/// Checks whether every `Key(<Entity>)` appearing in `type_` names an Entity in `keyed` (shared with manual `Read` args).
 pub fn keys_declared(type_: String, keyed: List(String)) -> Bool {
   keys_known(type_, keyed)
 }
 
-/// 型の字に出る `Key(<Entity>)` の Entity がどれも生成の key の在る Entity か
+/// Checks whether every `Key(<Entity>)` appearing in `type_` names an Entity in `keyed`.
 fn keys_known(type_: String, keyed: List(String)) -> Bool {
   case string.split(type_, "Key(") {
     [_, ..rest] ->
@@ -219,7 +223,7 @@ fn visible(slots: List(Slot)) -> List(Slot) {
   })
 }
 
-// ── 生成物 ──────────────────────────────────────────────────────────────────
+// ── Generated output ─────────────────────────────────────────────────────────
 
 pub fn emit(app: App, hashes: hash.Hashes) -> List(File) {
   app.server.verbs
@@ -233,7 +237,7 @@ pub fn emit(app: App, hashes: hash.Hashes) -> List(File) {
   })
 }
 
-/// 生成の口の module の import(module, unqualified な型の名)
+/// Imports needed by a generated verb module as `(module, unqualified_type_name)`.
 fn service_imports(
   app: App,
   verbs: List(model.ManualVerb),
@@ -255,8 +259,7 @@ fn service_imports(
   |> list.unique
 }
 
-/// 口の module の入力の hash:Service(と types・entities)の hash に、その Service の `server.verbs` の行を足す
-/// (B2a のゲート 2 の P1-4。宣言を替えれば hash が変わる)
+/// Input hash for a verb module: combines the Service hash (plus types/entities) with its `server.verbs` declarations.
 fn verbs_hash(service_hash: String, verbs: List(model.ManualVerb)) -> String {
   digest.short(
     service_hash
@@ -360,15 +363,15 @@ fn one(
   )
 }
 
-/// runtime の verb の表の名。Service ごとに名前空間を分け、生成の verb の名とも重ならない
+/// Runtime table key namespaced by Service so it cannot collide with generated verbs.
 fn key(verb: model.ManualVerb) -> String {
   verb.service <> "/" <> verb.name
 }
 
-/// runtime の verb の表の行(`emit/runtime` の `verbs` に足す)。穴の並びは `args` の順、
-/// 口の引数は `['a', 何番目, 値型]`(`List(…)` は `['ja', 何番目]`、中が値型なら `['ja', 何番目, 値型]`)、`At` は `['at']`、`NewKey` は `['id']`(`x.nextId`)。
-/// `lock: True` は `lock:true`、`checks` は `checks:[['<service>/<名>','<名>',穴の数]]`(宣言の無い口は B2a の行のまま)。
-/// `queries` は app の `db/queries/**`(確かめの SQL の `$n` を数える)
+/// Emits runtime `verbs` table entries appended in `emit/runtime`. Slots follow `args` order:
+/// `['a', idx, value_type]` (or `['ja', idx]` / `['ja', idx, value_type]` for `List(...)`), `['at']`
+/// for `At`, `['id']` for `NewKey` (`x.nextId`). `lock: True` emits `lock:true`, and `checks` emits
+/// `checks:[['<service>/<name>','<name>',arity]]`. `queries` supplies `db/queries/**` to count `$n`.
 pub fn runtime_table(
   app: App,
   queries: List(#(String, String)),
@@ -462,13 +465,13 @@ pub fn runtime_table(
   })
 }
 
-/// 注記と字を空白 1 つに替えた SQL(B1a の `Read` が SELECT の列の名を読む)
+/// Returns SQL with comments and string literals collapsed to single spaces (shared with manual `Read` SELECT column parsing).
 pub fn code(sql: String) -> String {
   code_only(string.to_graphemes(sql), []) |> string.concat
 }
 
-/// SQL の字に出る `$n` の最大(無ければ 0)。注記(`--` の行・`/* */`)と字(`'…'`・`$tag$…$tag$`)の中は数えない
-/// ── ★ SQL は頭の注記に `$n` を書く慣例(B2b のゲート 2 の P1-2)。確かめの SQL の穴は先頭から詰めて書く
+/// Returns the highest `$n` placeholder index in `sql` (0 if none), ignoring comments (`--`, `/* */`)
+/// and literals (`'...'`, `$tag$...$tag$`) so header comments documenting `$n` are not miscounted.
 pub fn placeholders(sql: String) -> Int {
   code_only(string.to_graphemes(sql), [])
   |> string.concat
@@ -487,7 +490,7 @@ pub fn placeholders(sql: String) -> Int {
   })
 }
 
-/// 注記と字を空白 1 つに替えた SQL。閉じない注記・字は終わりまで外す
+/// Collapses comments and literals to single spaces (unterminated comments/literals run to EOF).
 fn code_only(chars: List(String), kept: List(String)) -> List(String) {
   case chars {
     [] -> list.reverse(kept)
@@ -512,7 +515,7 @@ fn code_only(chars: List(String), kept: List(String)) -> List(String) {
   }
 }
 
-/// `/* */` の後ろ(PostgreSQL の注記は入れ子になる)
+/// Scans past `/* ... */` (supports PostgreSQL nested block comments).
 fn block_comment(chars: List(String), depth: Int) -> List(String) {
   case chars {
     [] -> []
@@ -523,7 +526,7 @@ fn block_comment(chars: List(String), depth: Int) -> List(String) {
   }
 }
 
-/// `'…'` の後ろ(`''` は字の中の `'`)
+/// Scans past `'...'` (`''` escapes a single quote).
 fn quoted(chars: List(String)) -> List(String) {
   case chars {
     [] -> []
@@ -533,7 +536,7 @@ fn quoted(chars: List(String)) -> List(String) {
   }
 }
 
-/// `$` の後ろが `tag$`(tag は空か、数字で始まらない英字・数字・`_`)なら tag とその後ろ。`$1` は Error
+/// If `$` begins a dollar-quote delimiter `$tag$`, returns `(tag, rest)`; rejects positional `$1`.
 fn dollar_tag(
   chars: List(String),
   tag: List(String),
@@ -555,10 +558,10 @@ fn dollar_tag(
   }
 }
 
-// ── 第 63 条 ────────────────────────────────────────────────────────────────
+// ── Article 63 ───────────────────────────────────────────────────────────────
 
-/// 第 63 条。`app_queries` は app の `db/queries/**`(道は `.sql` 無し)、`keyed` は生成の key の在る Entity の型名
-/// (`emit/back.keyed_entities`、生成の key.gleam と同じ判定)
+/// Article 63 checks. `app_queries` lists `db/queries/**` paths without `.sql`; `keyed` lists
+/// Entity type names with generated keys (matches `emit/back.keyed_entities`).
 pub fn notes(
   app: App,
   app_queries: List(#(String, String)),
@@ -659,7 +662,7 @@ pub fn notes(
           }
         })
           |> list.unique,
-        // B2b:lock は 1 つの Service に 1 つ
+        // At most one `lock: True` verb per Service
         case
           verb.lock
           && list.count(app.server.verbs, fn(other) {
@@ -738,7 +741,7 @@ pub fn notes(
   list.append(per_verb, clashes(app, services))
 }
 
-/// `query`・`checks` が ★ の SQL でない:生成の SQL(1 行目が `-- GENERATED`)か root の 1 文(`root.sql`)を指す
+/// Returns whether `query` or `checks` points to generated SQL (`-- GENERATED`) or `root.sql` instead of user SQL.
 fn foreign(
   what: String,
   service: String,
@@ -776,7 +779,7 @@ fn foreign(
   }
 }
 
-/// 生成の口の module(`src/gen/verbs/<service>.gleam`)で unqualified な型の名か module の名が重なる形(build で落ちる)
+/// Detects unqualified type or module name collisions inside `src/gen/verbs/<service>.gleam`.
 fn clashes(app: App, services: List(String)) -> List(Note) {
   app.server.verbs
   |> list.map(fn(verb) { verb.service })
@@ -860,7 +863,7 @@ fn conflict(text: String) -> Note {
   Note(class: stop.Conflict, text: located(text))
 }
 
-/// 止めの字:条を「なぜ」の後ろ、直し方(` — ` の後)の前に置く
+/// Formats diagnostic text by inserting the article label before the fix hint (` — ...`).
 fn located(text: String) -> String {
   "server.gleam: "
   <> case string.split_once(text, " — ") {

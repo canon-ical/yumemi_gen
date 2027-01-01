@@ -1,4 +1,4 @@
-//// glance の木を覗くための小道具。glance は定義を逆順に積むので、順を戻すのもここ。
+//// Helpers for inspecting Glance ASTs. Glance prepends definitions in reverse order, so restoring order lives here too.
 
 import glance
 import gleam/int
@@ -8,7 +8,7 @@ import gleam/result
 import gleam/string
 import yumemi_gen/internal/builder_table
 
-/// glance は Module の各リストへ先頭から積むので、宣言順に戻す。
+/// Glance prepends definitions onto each module list; reverse them back to declaration order.
 pub fn in_order(module: glance.Module) -> glance.Module {
   glance.Module(
     imports: list.reverse(module.imports),
@@ -19,7 +19,7 @@ pub fn in_order(module: glance.Module) -> glance.Module {
   )
 }
 
-/// 構成子の名。module 修飾は落とす(`q.Select` -> "Select")。
+/// Constructor name with any module qualifier stripped (e.g. `q.Select` -> `"Select"`).
 pub fn ctor_name(expression: glance.Expression) -> Option(String) {
   case expression {
     glance.Call(function: function, ..) -> ctor_name(function)
@@ -29,7 +29,7 @@ pub fn ctor_name(expression: glance.Expression) -> Option(String) {
   }
 }
 
-/// 構成子の module 修飾(`article.Published` -> "article")。
+/// Module qualifier of a constructor (e.g. `article.Published` -> `"article"`).
 pub fn ctor_module(expression: glance.Expression) -> Option(String) {
   case expression {
     glance.Call(function: function, ..) -> ctor_module(function)
@@ -39,7 +39,7 @@ pub fn ctor_module(expression: glance.Expression) -> Option(String) {
   }
 }
 
-/// 呼び出しの引数。ラベルは無視して順に返す。
+/// Call arguments in order, ignoring labels.
 pub fn args(expression: glance.Expression) -> List(glance.Expression) {
   case expression {
     glance.Call(arguments: arguments, ..) ->
@@ -54,7 +54,7 @@ pub fn args(expression: glance.Expression) -> List(glance.Expression) {
   }
 }
 
-/// ラベル付き引数を名で引く。
+/// Looks up a labelled argument by name.
 pub fn labelled(
   expression: glance.Expression,
   label: String,
@@ -92,7 +92,7 @@ pub fn int_value(expression: glance.Expression) -> Option(String) {
   }
 }
 
-/// Gleam の整数リテラルの文字列(`86_400` のように `_` で区切ってよい。`gleam format` が付ける)を `Int` に読む。
+/// Parses a Gleam integer literal string (allowing `_` separators such as `86_400`) into `Int`.
 pub fn parse_int(raw: String) -> Result(Int, Nil) {
   raw |> string.replace("_", "") |> int.parse
 }
@@ -104,7 +104,7 @@ pub fn string_value(expression: glance.Expression) -> Option(String) {
   }
 }
 
-/// 型注釈の名(`q.Select(P)` -> "Select")。
+/// Type annotation name (e.g. `q.Select(P)` -> `"Select"`).
 pub fn type_name(annotation: glance.Type) -> Option(String) {
   case annotation {
     glance.NamedType(name: name, ..) -> Some(name)
@@ -168,9 +168,9 @@ pub fn find_type_alias(
   }
 }
 
-/// `pub const <name>` を探す。1.0 の宣言(`pub fn <name>()`、ビルダー)も同じ形で返す ── 値の式はビルダーを旧い構成子の式へ畳んだもの
-/// (`normalize`)。構文が静的でない・畳めない宣言は無いものとして返す。名指しで止めたいときは `find_declaration` を使う
-/// (`check_module` が読み込みの段で全宣言を `find_declaration` に通すので、畳めない宣言はそこで先に止まる)。
+/// Finds `pub const <name>`, or a zero-arg builder `pub fn <name>()` normalized into a constructor
+/// expression (`normalize`). Returns `None` for non-static or unnormalizable declarations; use
+/// `find_declaration` to report errors explicitly (`check_module` validates all declarations during load).
 pub fn find_constant(
   module: glance.Module,
   name: String,
@@ -185,10 +185,10 @@ pub fn find_constant(
   }
 }
 
-/// 宣言の探し方(1.0)。`pub const` は空の環境のまま、0 引数の `pub fn` は本体の `let` 束縛を環境に積み、末尾の式を値とする。
-/// `pub` でないもの・畳めないビルダー(未知の `with_*`、深さの上限を超える鎖)は `Error`。引数付きの関数と、`use` /
-/// `assert` / `case` を含む本体はビルダーの宣言ではないので `Ok(None)`(無いのと同じ)で、その名を要る reader が
-/// 「`pub fn <名>()` が無い」として exit 4 で名指して止める。
+/// Looks up a `pub const` or zero-arg `pub fn` declaration. Zero-arg functions fold `let` bindings
+/// into an environment and evaluate the final expression. Returns `Error` for unnormalizable builders
+/// (unknown `with_*`, chain depth exceeded). Functions with parameters or `use`/`assert`/`case` bodies
+/// are treated as non-builder declarations (`Ok(None)`).
 pub fn find_declaration(
   module: glance.Module,
   name: String,
@@ -209,8 +209,8 @@ pub fn find_declaration(
   }
 }
 
-/// 読み込んだ module の全宣言(`pub const` と 0 引数の `pub fn`)を `find_declaration` に通し、畳めないビルダーを名指しで返す。
-/// 本体が動的な(`use`・`case` を含む)関数はビルダーの宣言ではないので見ない。
+/// Passes every `pub const` and zero-arg `pub fn` in a loaded module through `find_declaration`
+/// to report unnormalizable builders explicitly. Dynamic function bodies (`use`/`case`) are skipped.
 pub fn check_module(module: glance.Module) -> Result(Nil, String) {
   let names =
     list.append(
@@ -239,7 +239,7 @@ pub fn check_module(module: glance.Module) -> Result(Nil, String) {
 
 const normalize_depth = 64
 
-/// ビルダーを畳む前の宣言(`pub const` か 0 引数の `pub fn`)。
+/// Raw declaration (`pub const` or zero-arg `pub fn`) prior to builder normalization.
 pub fn raw_declaration(
   module: glance.Module,
   name: String,
@@ -273,7 +273,7 @@ pub fn raw_declaration(
   }
 }
 
-/// 0 引数関数の本体を、`let` 束縛を埋め込んだ 1 つの式に畳む。
+/// Folds a zero-arg function body into a single expression with `let` bindings inlined.
 fn static_body(
   body: List(glance.Statement),
   env: List(#(String, glance.Expression)),
@@ -293,7 +293,7 @@ fn static_body(
   }
 }
 
-/// `let` で束縛した変数を、束縛の式で置き換える(式の木をたどる)。
+/// Substitutes `let`-bound variables with their binding expressions across the expression tree.
 pub fn substitute(
   env: List(#(String, glance.Expression)),
   expression: glance.Expression,
@@ -314,7 +314,7 @@ pub fn substitute(
   }
 }
 
-/// 式の木を深さ優先で書き換える(`leaf` は子を書き換えた後の式に掛ける)。
+/// Rewrites an expression tree bottom-up (`leaf` runs after children are rewritten).
 pub fn map_expression(
   expression: glance.Expression,
   leaf: fn(glance.Expression) -> glance.Expression,
@@ -382,9 +382,9 @@ pub fn map_expression(
   leaf(rebuilt)
 }
 
-// ── ビルダーの展開(1.0) ───────────────────────────────────────────────────────
+// ── Builder unfolding ───────────────────────────────────────────────────────
 
-/// ビルダーの 1 手(`|> mod.with_x(..)`)。`args` は先頭(畳まれる値)を除く。
+/// One builder step (`|> mod.with_x(..)`). `args` excludes the piped receiver.
 pub type BuilderStep {
   BuilderStep(
     module: Option(String),
@@ -393,7 +393,7 @@ pub type BuilderStep {
   )
 }
 
-/// ビルダーの鎖。`base_*` は先頭の構成子の呼び出し(`entry.http(..)`)、`steps` は `with_*` の並び。
+/// Flattened builder chain: `base_*` is the initial constructor call (`entry.http(..)`); `steps` are `with_*` calls.
 pub type BuilderChain {
   BuilderChain(
     base_module: Option(String),
@@ -403,16 +403,17 @@ pub type BuilderChain {
   )
 }
 
-/// 鎖の深さの上限。
+/// Maximum builder chain nesting depth.
 pub const builder_depth = 32
 
-/// 手の名か(`with_*`・`except`・`within`)。
+/// Whether `name` is a builder step name (`with_*`, `except`, `within`).
 pub fn is_step_name(name: String) -> Bool {
   string.starts_with(name, "with_") || name == "except" || name == "within"
 }
 
-/// ビルダーの式を平坦な鎖へ展開する。変数(ローカルの環境と、同じ module の 0 引数の宣言)・パイプ `|>`・入れ子の呼び出し
-/// (`mod.with_x(mod.new(..), v)`)をたどる。深さの上限は `builder_depth`(32)。未知の `with_*` は黙って流さず `Error`(exit 4)。
+/// Unfolds a builder expression into a flat chain, following local and zero-arg module variables,
+/// pipes `|>`, and nested calls (`mod.with_x(mod.new(..), v)`). Limited to `builder_depth` (32).
+/// Unknown `with_*` calls fail with `Error` (exit 4).
 pub fn unfold_builder(
   env: List(#(String, glance.Expression)),
   module: glance.Module,
@@ -521,13 +522,14 @@ pub fn find_function(
   }
 }
 
-// ── ビルダーの式を旧い構成子の式へ畳む ─────────────────────────────────────────────
+// ── Normalizing builder expressions to constructor expressions ──────────────
 
 const no_span = glance.Span(0, 0)
 
-/// 式の中のビルダーの鎖(`entry.http(..) |> entry.with_admit(..)`)を、旧い構成子の式(`Http(name: .., admit: .., ..)`)へ畳む。
-/// 構成子の欄は宣言順にすべて埋める(既定値は表の値)。reader はこの形を読む。0 引数の関数の呼び出し(`layout.www()`)は、
-/// 構成子でなければ参照(`layout.www`)に直す。未知の `with_*` と、引数の足りない構成子は `Error`(exit 4)。
+/// Folds builder chains (`entry.http(..) |> entry.with_admit(..)`) into constructor expressions
+/// (`Http(name: .., admit: .., ..)`) with all fields filled in declaration order from table defaults.
+/// Zero-arg non-constructor calls (`layout.www()`) become plain references (`layout.www`).
+/// Unknown `with_*` steps or missing constructor arguments fail with `Error` (exit 4).
 pub fn normalize(
   module: glance.Module,
   expression: glance.Expression,
@@ -624,7 +626,7 @@ fn descend(
   }
 }
 
-/// `name()` / `module.name()` を、定数の参照(`name` / `module.name`)に直す(小文字の名だけ)。
+/// Converts lowercase `name()` / `module.name()` into constant references (`name` / `module.name`).
 fn reference_of(function: glance.Expression) -> Option(glance.Expression) {
   case function {
     glance.Variable(name: name, ..) ->
@@ -648,7 +650,7 @@ fn lower_name(name: String) -> Bool {
   }
 }
 
-/// `module` が `import <path> as <alias>` した yumemi の module の別名か(`yumemi/` と `yumemi_auth` で始まる path)。
+/// Whether `alias` refers to an imported `yumemi/*` or `yumemi_auth` module.
 fn yumemi_alias(module: glance.Module, alias: String) -> Bool {
   list.any(module.imports, fn(definition) {
     let import_ = definition.definition
@@ -670,7 +672,7 @@ fn is_yumemi_path(path: String) -> Bool {
   || string.starts_with(path, "yumemi_auth")
 }
 
-/// 修飾無しで import した yumemi の値(`import yumemi/server.{route}`)か。
+/// Whether `name` is an unqualified import from a `yumemi` module (e.g. `import yumemi/server.{route}`).
 fn yumemi_unqualified(module: glance.Module, name: String) -> Bool {
   list.any(module.imports, fn(definition) {
     let import_ = definition.definition
@@ -695,7 +697,7 @@ fn from_yumemi(module: glance.Module, function: glance.Expression) -> Bool {
   }
 }
 
-/// ビルダーの式か。構成子の呼び出し(`entry.http(..)`)、手のパイプ(`x |> mod.with_y(..)`)、入れ子の手(`mod.with_y(x, v)`)。
+/// Whether an expression is a builder call, piped step, or nested step call.
 fn is_builder(module: glance.Module, expression: glance.Expression) -> Bool {
   case expression {
     glance.BinaryOperator(name: glance.Pipe, left: left, right: right, ..) ->
@@ -740,7 +742,7 @@ fn step_function(right: glance.Expression) -> Option(glance.Expression) {
   }
 }
 
-/// 表の構成子の名か。`new` は `idp.new`(ラベル付きの引数)と `gate.new` で同名なので、引数で見分ける。
+/// Whether `name` is a constructor name in the builder table. Disambiguates `idp.new` (labelled) vs `gate.new` by arguments.
 fn is_ctor_name(name: String, arguments: List(glance.Field(a))) -> Bool {
   case table_key(name, arguments) {
     "" -> False
@@ -760,7 +762,7 @@ fn table_key(name: String, arguments: List(glance.Field(a))) -> String {
   }
 }
 
-/// 値の式 `source`(表の既定値)を glance の式へ読む。
+/// Parses a default value expression string from the builder table into a Glance expression.
 fn parse_default(source: String) -> Result(glance.Expression, String) {
   case glance.module("const x = " <> source) {
     Ok(parsed) ->
@@ -784,7 +786,7 @@ fn string_of(value: String) -> glance.Expression {
   glance.String(location: no_span, value: value)
 }
 
-/// 構成子の欄(宣言順)。
+/// Constructor fields in declaration order.
 type Fields =
   List(#(String, glance.Expression))
 
@@ -812,7 +814,7 @@ fn arg_value(
             _ -> Error(Nil)
           }
         })
-      // ラベル付きで渡された引数は位置から外れる(`f(a, label: b)` の位置は a だけ)
+      // Labelled arguments are excluded from positional indexing (in `f(a, label: b)`, only `a` is positional).
       case list.drop(positional, index) {
         [item, ..] -> Some(item)
         [] -> None
@@ -906,7 +908,7 @@ fn has_field(fields: Fields, label: String) -> Bool {
   list.any(fields, fn(pair) { pair.0 == label })
 }
 
-/// `with_*` 1 手を欄へ当てる。ビルダーが無い欄への手(`with_alias_who` を `Alias` へ)は何もしない。
+/// Applies a single `with_*` step to constructor fields. Steps absent from a variant (e.g. `with_alias_who` on `Alias`) are no-ops.
 fn apply_step(
   module: glance.Module,
   state: #(String, Fields),
@@ -941,7 +943,7 @@ fn apply_step(
             ))
           False ->
             case step.name {
-              // ビルダーが片方の構成子にしか無い欄(`Alias.external_id` を `AttachedAlias` へ、など)は何もしない
+              // Steps targeting a field present only on the sibling constructor (e.g. `Alias.external_id` on `AttachedAlias`) are no-ops.
               "with_external_id" | "with_alias_who" -> Ok(state)
               _ ->
                 Error(
@@ -1038,7 +1040,7 @@ fn multi(
   Ok(#(variant, updated))
 }
 
-/// 文言の手。`with_text(key, value)`・`with_<key>(value)`・`with_reasons([..])` を `overrides` の `#(key, value)` に積む。
+/// Text override step: accumulates `with_text(key, value)`, `with_<key>(value)`, and `with_reasons([..])` into `overrides`.
 fn text_step(
   module: glance.Module,
   fields: Fields,
@@ -1088,7 +1090,7 @@ fn text_step(
   ))
 }
 
-/// 引数の式(ラベルは落とす)。
+/// Extracts the expression from a call argument field (dropping any label).
 pub fn field_item(field: glance.Field(glance.Expression)) -> glance.Expression {
   case field {
     glance.LabelledField(item: item, ..) -> item
@@ -1098,8 +1100,8 @@ pub fn field_item(field: glance.Field(glance.Expression)) -> glance.Expression {
   }
 }
 
-/// 構成子の式へ組み直す。旧い型と 1.0 の型の違い(`Frame` の `style`、`Declaration` の `consent`、`Brand` の門の
-/// レイアウト)をここで旧い構成子に戻す。
+/// Rebuilds the constructor expression, converting builder-level shapes (`Frame.style`,
+/// `Declaration.consent`, `Brand` gate layout) back into the reader's constructor shapes.
 fn finalize(
   variant: String,
   fields: Fields,

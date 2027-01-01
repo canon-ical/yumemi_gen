@@ -1,6 +1,6 @@
-//// IdP OAuth 2.1 SQL 辞書(spec-05、F12a)。
-//// `auth/hit_take` は `auth_sql_core.gleam` の 5 引数版を共用するため、ここには定義しない。
-//// `auth/proof_*` の台帳結線 SQL は `auth_sql_tokens.gleam`(F12b)の担当。
+//// IdP OAuth 2.1 SQL dictionary.
+//// Reuses the 5-argument `auth/hit_take` from `auth_sql_core.gleam`, so it is not redefined here.
+//// Ledger-binding SQL for `auth/proof_*` lives in `auth_sql_tokens.gleam`.
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -33,7 +33,7 @@ fn has_static(auth: model.Auth) -> Bool {
   })
 }
 
-/// OAuth 2.1 SQL エントリ `(key, sql)` の一覧。
+/// List of OAuth 2.1 SQL entries as `(key, sql)`.
 pub fn entries(app: App) -> List(#(String, String)) {
   case app.server.auth {
     None -> []

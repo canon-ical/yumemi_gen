@@ -1,7 +1,7 @@
-//// IdP 上流 OAuth SQL 辞書(spec-04)。
-//// Google OIDC / GitHub App の state 束ね・サインイン解決(same_email 真理値表)・
-//// link(10 分新鮮度 / 同一ブラウザ束ね)・unlink(最後の有効手段保護と失効)・
-//// 別手段ブラウザの app_session_hash 更新を出力する。
+//// IdP upstream OAuth SQL dictionary.
+//// Emits SQL for Google OIDC / GitHub App state binding, sign-in resolution (`same_email` truth table),
+//// link (10-minute freshness / same-browser binding), unlink (last active method protection and revocation),
+//// and updating `app_session_hash` for browsers signed in via another method.
 
 import gleam/list
 import gleam/option.{None, Some}

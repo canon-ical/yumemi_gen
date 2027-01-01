@@ -1,5 +1,5 @@
-// 0.12 段 C(Y3 r2、柏木 ゲート 2 の P1)── runtime(interactive.mjs)と送り手(pageview.mjs)を偽の DOM で回す。
-// `yumemi_012_y3_test_ffi.mjs` が子の node で走らせ(globals を汚さない)、1 行 1 件の ok / NG を出す。
+// Verify runtime (`interactive.mjs`) and pageview sender (`pageview.mjs`) behavior with a fake DOM.
+// Run in a child Node process by `yumemi_012_y3_test_ffi.mjs` (without polluting globals); emits one ok / NG line per check.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -49,13 +49,13 @@ start({
 });
 const Component = defined["probe-one"];
 
-// Block が型で書いた初期値(Bool・Int・Option・List)は JSON の値のまま表の型で送る
+// Typed initial values written in Block (Bool, Int, Option, List) are sent as JSON values matching the table wire types
 const w = internals.wireValue;
 check("typed initial values", w("bool", true) === true && w("int", 3) === 3 && w({ option: "int" }, null) === null
   && w({ option: "int" }, 7) === 7 && JSON.stringify(w({ list: "text" }, ["a", "b"])) === '["a","b"]'
   && JSON.stringify(w({ list: "int" }, [1, 2])) === "[1,2]" && w("float", 2.5) === 2.5);
 
-// 読みの戻り(out)は option・select・textarea の中には入れない(書きの Args に流れる)
+// Read outputs (`out`) are never inserted into option, select, or textarea elements (which feed into write Args)
 const place = (slot, inside) => ({ textContent: "", getAttribute: () => `article_publish.${slot}`, closest: (q) => (inside && q.includes(inside) ? {} : null) });
 const element = new Component();
 const plain = place("slug", null);
@@ -67,7 +67,7 @@ element.yumemiDone("article_publish", Component.yumemiSpec.services.article_publ
 check("out outside controls is filled", plain.textContent === "from-read", plain);
 check("out inside option / select / textarea is not filled", inOption.textContent === "" && inSelect.textContent === "" && inTextarea.textContent === "");
 
-// error 側の GoTo は失敗の本文で穴を埋めない
+// Error-side GoTo does not fill route placeholders from the failure body
 reply = { ok: false, value: { code: "conflict", slug: "leak" } };
 element.attrs["data-yumemi-args"] = JSON.stringify({ article_publish: { slug: "s" } });
 const button = { name: "", type: "submit", getAttribute: (name) => (name === "data-yumemi-send" ? "article_publish" : null) };
@@ -75,7 +75,7 @@ const form = { elements: [button], querySelector: () => null, contains: () => fa
 await element.yumemiSubmit({ submitter: button }, form, Component.yumemiSpec);
 check("error goto does not fill holes from the failure body", gone.length === 1 && !gone[0].href.includes("leak"), gone);
 
-// 一覧の reloads は go に count: false を渡す(送り手が数えない)
+// List reloads pass `count: false` to `go` (so the sender does not count them)
 gone.length = 0;
 const select = { name: "widget_list.widget", value: "b" };
 const listForm = { elements: { namedItem: (name) => (name === "widget_list.widget" ? select : null) } };
@@ -83,7 +83,7 @@ element.yumemiChange({ target: select }, listForm, Component.yumemiSpec);
 check("list reloads go without counting", gone.length === 1 && gone[0].options.count === false && gone[0].options.replace === true
   && new URL(gone[0].href).searchParams.get("widget") === "b", gone);
 
-// navigate.go(count: false) は頁の読み込みに落ちても印を置く
+// `navigate.go(count: false)` leaves the suppress marker even when falling back to a full page load
 const navigate = await import("../build/dev/javascript/yumemi/yumemi/front/navigate.mjs");
 let replaced = null;
 globalThis.location = Object.assign(new URL("https://www.example/feed?widget=a"), { replace: (href) => { replaced = href; }, assign: () => {} });
@@ -91,7 +91,7 @@ navigate.go("https://www.example/feed?widget=c", { replace: true, count: false }
 const mark = JSON.parse(store.get(navigate.uncountedKey) ?? "null");
 check("go without counting marks the page", replaced === "https://www.example/feed?widget=c" && mark?.href === "https://www.example/feed?widget=c", { replaced, mark });
 
-// 送り手:印のある頁の読み込みは数えない(印は 1 回で消える)、info の count: false の client 遷移も数えない
+// Sender: skips marked page loads (clearing the marker after one read) and client navigations with `count: false`
 const beacons = [];
 globalThis.fetch = async (url, init) => { beacons.push({ url, body: JSON.parse(init.body) }); return new Response(null, { status: 202 }); };
 const navigation = new EventTarget();

@@ -1,7 +1,7 @@
-//// 0.16.0 G3 ── gear の module を殻へ配る(`"<gear>:<道>"`、指し先ごとの module)、第 85・86 条、G2 のゲート 2 の P1-1 の裁定
-//// (a) と P2-1〜4。走査と `gear check` は `build/g3/<case>/` に gear を置いて当て、殻への配りは lambda_target の写しに gear
-//// `heaven`(Workers の module と Lambda の module を並べた gear)を lock で足して生成する。宣言しない fixture の生成物が基点と
-//// 1 字も変わらないことは便の results(`build/g3-golden-diff.txt`)。
+//// Wiring gear modules into generated shells (`"<gear>:<path>"`, per-target modules),
+//// cross-target import checks, env access rules, and edge cases in JS scanning.
+//// Scanning and `gear check` run against gears placed under `build/g3/<case>/`; shell wiring
+//// copies `lambda_target` and adds gear `heaven` (with both Workers and Lambda modules) via lock.
 
 import gleam/list
 import gleam/string
@@ -23,7 +23,7 @@ fn remove_app(dir: String) -> Nil
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "edit")
 fn edit(dir: String, path: String, from: String, to: String) -> Bool
 
-// ── 置き場 ───────────────────────────────────────────────────────────────────
+// ── Helpers ──────────────────────────────────────────────────────────────────
 
 const base = "build/g3"
 
@@ -35,7 +35,7 @@ fn put(path: String, text: String) -> Nil {
   Nil
 }
 
-/// gear `g` 1 つ(`build/g3/<case>/g`、lock 無し)。`yumemi` は `[yumemi] gear = true` の後に足す字。返りは gear の dir。
+/// Creates a single gear `g` at `build/g3/<case>/g` (no lock). `yumemi` is appended after `[yumemi] gear = true`. Returns the gear dir.
 fn lone_gear(case_: String, yumemi: String, files: List(#(String, String))) {
   let dir = base <> "/" <> case_
   let _ = simplifile.delete(dir)
@@ -56,7 +56,7 @@ fn texts(notes: List(Note)) -> List(String) {
   list.map(notes, fn(note) { note.text })
 }
 
-/// `parts` を全部含む行が 1 つある
+/// True if there is a single line containing all `parts`.
 fn expect(notes: List(Note), parts: List(String)) -> Nil {
   case
     list.any(notes, fn(note) {
@@ -76,7 +76,7 @@ fn found(text: String) -> List(#(Int, String, String)) {
   |> list.map(fn(row) { #(row.line, row.kind, row.text) })
 }
 
-// ── 走査:env の形(裁定 (a))・P2-1・P2-3 ─────────────────────────────────────────────
+// ── Scanning: env access forms and edge cases ───────────────────────────────
 
 pub fn env_destructuring_alias_and_bare_reads_are_found_test() {
   found(
@@ -99,7 +99,7 @@ pub fn env_words_that_are_not_reads_pass_test() {
   |> should.equal([#(5, "env", "process.env")])
 }
 
-/// G2 のゲート 2 の P2-3:式の頭が語でないときも頭から切り出す
+/// Leading expression tokens that are not identifiers are still extracted from the start.
 pub fn env_read_heads_are_whole_expressions_test() {
   found(
     "const a = foo().env.A;\nconst b = import.meta.env.X;\nconst c = list[0].env.C;\nconst d = this.state?.env.D;\n",
@@ -112,7 +112,7 @@ pub fn env_read_heads_are_whole_expressions_test() {
   ])
 }
 
-/// G2 のゲート 2 の P2-1:`globalThis?.caches`・`self?.caches`
+/// Optional chaining on globals: `globalThis?.caches` and `self?.caches`.
 pub fn optional_global_caches_are_found_test() {
   gear.workers_parts(
     "await globalThis?.caches.open(\"a\");\nconst d = self?.caches.default;\nconst m = obj?.caches.default;\n",
@@ -120,9 +120,9 @@ pub fn optional_global_caches_are_found_test() {
   |> should.equal([#(1, "caches.open("), #(2, "caches.default")])
 }
 
-// ── gear check:env の裁定 (a) ─────────────────────────────────────────────────────
+// ── gear check: env access rules ────────────────────────────────────────────
 
-/// Workers だけの gear:`<式>.env.<名>` と素の `env.<名>` は通り、丸ごと入れる形は「口まで 1 続きで呼ぶ」で止まる
+/// Workers-only gear: `<expr>.env.<name>` and bare `env.<name>` pass; storing the whole `env` object is rejected.
 pub fn workers_only_gear_passes_member_reads_and_stops_whole_env_test() {
   let dir =
     lone_gear("a_workers_only", "targets = [\"workers\"]\n", [
@@ -143,7 +143,7 @@ pub fn workers_only_gear_passes_member_reads_and_stops_whole_env_test() {
   list.length(notes) |> should.equal(2)
 }
 
-/// 契約だけの file:分割代入・別名・素の `env.<名>`・`<式>.env.<名>` が全部「x.secret・x.vars で読む」で止まる
+/// Contract-only file: destructuring, aliasing, bare `env.<name>`, and `<expr>.env.<name>` are all rejected.
 pub fn contract_only_file_stops_every_env_form_test() {
   let dir =
     lone_gear("a_contract_only", "", [
@@ -172,7 +172,7 @@ pub fn contract_only_file_stops_every_env_form_test() {
   list.length(notes) |> should.equal(4)
 }
 
-/// 指し先ごとの module:Workers の module では binding の読みが通り、共有の file では止まる
+/// Per-target modules: binding reads are allowed in a Workers module, rejected in a shared file.
 pub fn workers_module_passes_binding_reads_and_shared_file_stops_test() {
   let dir =
     lone_gear("a_two_modules", two_modules, [
@@ -194,7 +194,7 @@ pub fn workers_module_passes_binding_reads_and_shared_file_stops_test() {
   list.length(notes) |> should.equal(1)
 }
 
-// ── gear check:第 86 条(G1 のゲート 2 の P1-2)と module の範囲(P1-7)────────────────────────
+// ── gear check: cross-target imports and module reachability ────────────────
 
 pub fn lambda_module_importing_workers_module_stops_test() {
   let dir =
@@ -217,7 +217,7 @@ pub fn lambda_module_importing_workers_module_stops_test() {
   list.length(notes) |> should.equal(1)
 }
 
-/// 共有の file を経て届く形は、共有の file の import で止まる(module でない file から import した形も同じ)
+/// Reaching another target through a shared file is rejected at the shared file's import (including non-module files).
 pub fn shared_file_importing_a_target_module_stops_test() {
   let dir =
     lone_gear("b_shared_imports_workers", two_modules, [
@@ -234,7 +234,7 @@ pub fn shared_file_importing_a_target_module_stops_test() {
   list.length(notes) |> should.equal(1)
 }
 
-/// 指し先ごとの module が 1 つ(Workers だけ)の gear は、どの file も Workers の殻にしか入らないので辿らない
+/// A gear with a single target module (Workers only) does not trace cross-target imports because all files enter only the Workers shell.
 pub fn one_target_module_gear_is_not_traced_test() {
   let dir =
     lone_gear("b_one_module", "\n[yumemi.targets.workers]\nmodule = \"w\"\n", [
@@ -244,7 +244,7 @@ pub fn one_target_module_gear_is_not_traced_test() {
   gear.gear_check(dir) |> should.equal([])
 }
 
-/// 指し先ごとの module が共有の file を import して実装を渡す形は通る
+/// Per-target modules may import a shared file to pass implementations.
 pub fn target_modules_handing_implementations_to_a_shared_slot_pass_test() {
   let dir =
     lone_gear("b_slot", two_modules, [
@@ -268,8 +268,8 @@ pub fn target_modules_handing_implementations_to_a_shared_slot_pass_test() {
   gear.gear_check(dir) |> should.equal([])
 }
 
-/// G1 のゲート 2 の P1-7 の決め:`.gleam` の module はその `@external` の FFI まで範囲に入る。Gleam の import でほかの指し先の
-/// module に届けば第 86 条
+/// A `.gleam` module's scope includes its `@external` FFI files. Reaching another target's
+/// module via a Gleam import is rejected as a cross-target import.
 pub fn gleam_module_ffi_is_inside_the_module_test() {
   let yumemi =
     "\n[yumemi.targets.workers]\nmodule = \"egress_do\"\n\n[yumemi.targets.lambda]\nmodule = \"egress_direct\"\n"
@@ -296,7 +296,7 @@ pub fn gleam_module_ffi_is_inside_the_module_test() {
   list.length(notes) |> should.equal(1)
 }
 
-/// FFI を共有の file も import すれば、共有の file の import で止まる
+/// If a shared file also imports the FFI module, it is rejected at the shared file's import.
 pub fn ffi_shared_with_a_plain_file_stops_test() {
   let yumemi =
     "\n[yumemi.targets.workers]\nmodule = \"egress_do\"\n\n[yumemi.targets.lambda]\nmodule = \"egress_direct\"\n"
@@ -324,9 +324,9 @@ pub fn ffi_shared_with_a_plain_file_stops_test() {
   list.length(notes) |> should.equal(1)
 }
 
-// ── gear check:P2-2・P2-4 ──────────────────────────────────────────────────────────
+// ── gear check: dependency errors and unwritable temp dir ───────────────────
 
-/// G2 のゲート 2 の P2-2:gear が import する package の node:*・npm の import には、その package 用の文言
+/// `node:*` and npm imports from a package imported by the gear report package-specific guidance.
 pub fn helper_package_imports_have_their_own_wording_test() {
   let dir = base <> "/d_helper"
   let _ = simplifile.delete(dir)
@@ -356,7 +356,7 @@ pub fn helper_package_imports_have_their_own_wording_test() {
   list.length(notes) |> should.equal(2)
 }
 
-/// G2 のゲート 2 の P2-4:一時 dir に書けなければ stack を出さず exit 4 の行
+/// If the temp directory is unwritable, report exit code 4 without printing a stack trace.
 pub fn unwritable_tmpdir_is_an_exit_4_line_test() {
   let dir = lone_gear("e_tmpdir", "", [])
   let notes = with_unwritable_tmpdir(fn() { gear.gear_check(dir) })
@@ -367,14 +367,14 @@ pub fn unwritable_tmpdir_is_an_exit_4_line_test() {
   stop.worst(notes) |> should.equal(4)
 }
 
-// ── 生成:殻への配りと第 53・85 条 ──────────────────────────────────────────────────
+// ── Generation: shell wiring and target/gear checks ─────────────────────────
 
 const fixture = "gen/fixtures/lambda_target"
 
 const hooks_anchor = "  Hook(name: \"list_args\", module: \"hooks\"),\n"
 
-/// gear `heaven`:Workers の module(DO の adapter を持つ)・Lambda の module・共有の口と読み。`objects` は
-/// `[yumemi.targets.workers]` の `module` の行の後に足す字(gear の DO の宣言、0.18.0)
+/// Gear `heaven`: Workers module (with a DO adapter), Lambda module, shared contract and reads. `objects` is
+/// appended after the `module` line in `[yumemi.targets.workers]` (gear Durable Object declarations).
 fn heaven_files(objects: String) -> List(#(String, String)) {
   [
     #(
@@ -408,12 +408,12 @@ const heaven_row =
 const connectors =
   "\npub const connectors: List(server.Connector) = [\n  server.Connector(name: \"heaven\", ports: [\n    server.Fetch(name: \"read\", module: \"heaven:read\", js: \"heavenRead\", arity: 1),\n  ]),\n]\n"
 
-/// gear heaven の DO の宣言(0.18.0、gear の toml。sample の heaven と同じ字)
+/// Durable Object declarations for gear `heaven` (matching the sample `heaven` config).
 const heaven_objects =
   "durable_objects = [\n  { class = \"SampleHeavenEgressDo\", adapter = \"HeavenEgressDoAdapter\", methods = [\"get\"] },\n]\n"
 
-/// lambda_target の写しに gear `heaven` を lock で足し、`hooks` の行と `server.gleam` の足しを入れて生成した (file, notes)。
-/// `workers_only` は `targets` を消す(Workers と読む)
+/// Copies `lambda_target`, adds gear `heaven` via lock, inserts `hooks` and `server.gleam` additions, and returns `(files, notes)`.
+/// When `workers_only` is true, `targets` is removed so it defaults to Workers.
 fn generated(
   hooks: String,
   extra: String,
@@ -422,7 +422,7 @@ fn generated(
   generated_with(hooks, extra, "", workers_only)
 }
 
-/// `generated` に、gear heaven の `[yumemi.targets.workers]` の足し(`objects`)を足した形
+/// Like `generated`, with `objects` appended to gear `heaven`'s `[yumemi.targets.workers]`.
 fn generated_with(
   hooks: String,
   extra: String,
@@ -435,7 +435,7 @@ fn generated_with(
   })
   edit(dir, "manifest.toml", "packages = [\n", "packages = [\n" <> heaven_row)
   |> should.be_true
-  // `list_args` の行を書いた足しは、その行を置き換える(cron の仕事が引く Hook)
+  // An addition that specifies `list_args` replaces that line (a Hook called by cron jobs).
   let hooks = case string.contains(hooks, "\"list_args\"") {
     True -> hooks
     False -> hooks_anchor <> hooks
@@ -467,7 +467,7 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   text
 }
 
-/// gear の条(第 53〜57・85・86 条)の行だけ
+/// Returns only gear-related diagnostic lines.
 fn clause(notes: List(String)) -> List(String) {
   list.filter(notes, fn(line) {
     list.any(
@@ -485,8 +485,8 @@ fn clause(notes: List(String)) -> List(String) {
   })
 }
 
-/// Workers の殻に Workers の module と DO が出て、Lambda の殻には Lambda の module だけが出る。両方の殻が引く file(connector)は
-/// 指し先に依らない module を gear の build の道で引く
+/// The Workers shell includes the Workers module and DO; the Lambda shell includes only the Lambda module.
+/// Files imported by both shells (connectors) import the target-independent module via the gear build path.
 pub fn target_modules_go_to_their_own_shell_test() {
   let #(files, notes) = generated_with("", connectors, heaven_objects, False)
   clause(notes) |> should.equal([])
@@ -502,7 +502,7 @@ pub fn target_modules_go_to_their_own_shell_test() {
     "export const SampleHeavenEgressDo=durableObject(HeavenEgressDoAdapter,['get']);\n",
   )
   |> should.be_true
-  // DO の行が同じ file を import しているので、配りの import は足さない
+  // The DO declaration already imports the same file, so no extra wiring import is added.
   string.contains(workers, "import '../../heaven/egress_do.mjs';")
   |> should.be_false
   string.contains(workers, "egress_direct") |> should.be_false
@@ -510,7 +510,7 @@ pub fn target_modules_go_to_their_own_shell_test() {
   |> should.be_true
   string.contains(lambda, "egress_do") |> should.be_false
   string.contains(lambda, "HeavenEgressDoAdapter") |> should.be_false
-  // 両方の殻が引く file は指し先ごとの module を引かない
+  // Files imported by both shells do not import per-target modules.
   list.each(files, fn(file) {
     case
       string.starts_with(file.0, "src/gen/")
@@ -531,7 +531,7 @@ pub fn target_modules_go_to_their_own_shell_test() {
   |> should.be_true
 }
 
-/// DO を宣言しなくても、Workers の module は Workers の殻が import だけで配る
+/// Even without DO declarations, the Workers shell wires the Workers module via import alone.
 pub fn workers_module_is_imported_without_a_durable_object_test() {
   let #(files, notes) = generated("", "", False)
   clause(notes) |> should.equal([])
@@ -543,7 +543,7 @@ pub fn workers_module_is_imported_without_a_durable_object_test() {
   |> should.be_true
 }
 
-/// Hook の module は両方の殻が引く file から import する。gear の道で書ける
+/// Hook modules are imported from files shared by both shells and can be referenced by gear path.
 pub fn hook_module_is_imported_from_the_gear_build_test() {
   let #(files, notes) =
     generated(
@@ -557,8 +557,8 @@ pub fn hook_module_is_imported_from_the_gear_build_test() {
   |> should.be_true
 }
 
-/// 第 85 条:両方の殻が引く Hook に Workers の module。第 53 条:lock の gear でない(DO を Lambda の module に置く形は
-/// 0.18.0 で gear の toml の第 55 条 ── `yumemi_018_gear_objects_test`)
+/// Rejects referencing a Workers module from a Hook used by both shells, or an unlocked gear.
+/// (Placing a DO in a Lambda module is checked in `yumemi_018_gear_objects_test`.)
 pub fn references_to_target_modules_and_unknown_gears_stop_test() {
   let #(_, notes) =
     generated(
@@ -596,7 +596,7 @@ pub fn references_to_target_modules_and_unknown_gears_stop_test() {
   list.length(lines) |> should.equal(4)
 }
 
-/// app の指し先が Workers だけなら、両方の殻が引く Hook から Workers の module を指せる(Lambda の殻は出ない)
+/// When the app targets only Workers, a Hook can reference a Workers module (no Lambda shell is emitted).
 pub fn workers_only_app_may_point_at_the_workers_module_test() {
   let #(files, notes) =
     generated(

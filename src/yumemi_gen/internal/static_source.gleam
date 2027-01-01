@@ -1,4 +1,4 @@
-//// 面へ写す back 側の静的資料。面 package の Gleam 走査とは別の口で読む。
+//// Static backend files mirrored into the frontend surface. Loaded separately from the Gleam scan.
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -46,8 +46,8 @@ pub type Sources {
   )
 }
 
-/// `<app>/src/external_hosts.mjs` と `<repo-root>/docs/api-v1.md` を読む。
-/// .mjs は専用の狭い字句読みで宣言形を検査し、Markdown は字として保持する。
+/// Reads `<app>/src/external_hosts.mjs` and `<repo-root>/docs/api-v1.md`.
+/// The `.mjs` file is validated by a narrow lexical parser; the Markdown file is kept verbatim.
 pub fn load(app_dir: String) -> Result(Sources, Error) {
   let hosts_path = app_dir <> "/src/external_hosts.mjs"
   let api_v1_path = parent(app_dir) <> "/docs/api-v1.md"
@@ -63,9 +63,9 @@ pub fn load(app_dir: String) -> Result(Sources, Error) {
   ))
 }
 
-/// `load` の 2 つの file を、あるものだけ読む(0.13.1、穴 2)。無い file は `None` で、その写し
-/// (`gen/external.gleam`・`gen/doc/api_v1.gleam`)を面に出さない。あっても読めない・形の違う file は
-/// 今までどおり止める。両方ある app の生成物は `load` と同じ。
+/// Reads whichever of the two files in `load` are present. Missing files become `None`, so their
+/// generated mirrors (`gen/external.gleam`, `gen/doc/api_v1.gleam`) are omitted. Existing files
+/// that are unreadable or malformed still stop generation as usual.
 pub type Present {
   Present(app_name: String, hosts: Option(Hosts), api_v1: Option(ApiV1))
 }
@@ -111,7 +111,7 @@ fn read_optional(path: String) -> Result(Option(String), Error) {
   }
 }
 
-/// JS ファイルから EXTERNAL_HOSTS の6欄だけを読む。shape が違えば Error。
+/// Reads only the 6 fields of `EXTERNAL_HOSTS` from a JS file. Returns `Error` if the shape does not match.
 pub fn external_hosts(source_text: String) -> Result(List(Host), Nil) {
   case parse_external_hosts(source_text) {
     [] -> Error(Nil)

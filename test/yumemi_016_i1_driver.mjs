@@ -1,7 +1,7 @@
-// yumemi-016-i1 ── 両方の指し先が使う同じ偽の DB の driver。`yumemi/server/driver.mjs` の代わりに、Workers の束(esbuild の alias)と
-// Lambda の殻(node の registerHooks)の両方へ差す。文の字は送らず、鍵(`<service>/<query>`・`framework/*`・`verb/*`)と穴の値だけを
-// env `DATABASE_URL`(`yumemi_016_i1_check.mjs` の node の HTTP)へ POST する。表の中身と答えはその HTTP の側が持つ。
-// DB の外の失敗は driver.mjs と同じ `connector:'neon', status:503`、DB の誤り(`code` が 5 桁)はそのまま投げる。
+// Shared fake DB driver for both targets. Substituted for `yumemi/server/driver.mjs` via esbuild alias
+// in the Workers bundle and via Node `registerHooks` in the Lambda shell. Instead of SQL text, it POSTs
+// keys (`<service>/<query>`, `framework/*`, `verb/*`) and params to `DATABASE_URL` (the HTTP server in `yumemi_016_i1_check.mjs`).
+// Non-DB failures throw `connector: 'neon', status: 503` like `driver.mjs`; DB errors (5-char `code`) are rethrown as-is.
 const send = async (env, body) => {
   let reply;
   try {
@@ -13,7 +13,7 @@ const send = async (env, body) => {
   if (answer.error) throw Object.assign(new Error(answer.error.message), { code: answer.error.code });
   return answer.result;
 };
-// `SELECT 1` ほか鍵の無い文(health)は字の頭を鍵にする
+// Keyless statements such as `SELECT 1` (health check) use the leading text as the key.
 const keyOf = (text, key) => key ?? `text:${String(text).trim().slice(0, 40)}`;
 
 export function useSqlEndpoint() {}

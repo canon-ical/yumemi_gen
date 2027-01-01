@@ -1,9 +1,8 @@
-//// 認証宣言(`server.auth` および `AuthCall`/`AuthTask` port)の静的検査条文 ── Articles 92〜104。
-//// (`spec-01` 仮番 91〜103 を、0.20.0 `database.gleam` の Article 91 の後へ +1 シフトして採番。)
+//// Static check rules for authentication declarations (`server.auth` and `AuthCall`/`AuthTask` ports) — Articles 92–104.
+//// (Numbered immediately after Article 91 in `database.gleam`.)
 ////
-//// `app.server.auth == None` かつ `connectors` に `AuthCall`/`AuthTask` が無く、
-//// `src/server.gleam` 以外の module に誤置された `pub const auth` も無い場合、
-//// `notes` は空リスト `[]` を返し既存アプリに 1 行も影響しない。
+//// Returns an empty list `[]` when `app.server.auth == None`, no `AuthCall`/`AuthTask` connectors
+//// exist, and no module outside `src/server.gleam` misplaces `pub const auth`.
 
 import glance
 import gleam/int
@@ -84,7 +83,7 @@ pub fn notes(app: App, ctx: Context) -> List(Note) {
   }
 }
 
-// ── Article 92 (旧 91): methods / session_days / PasswordPolicy / names ─────
+// ── Article 92: methods / session_days / PasswordPolicy / names ──────────────
 
 fn article_92_notes(auth: model.Auth) -> List(Note) {
   let method_tags =
@@ -192,7 +191,7 @@ fn password_policy_notes(p: model.PasswordPolicy) -> List(Note) {
   })
 }
 
-// ── Article 93 (旧 92): same_email 必須 (Missing, exit 3) ───────────────────
+// ── Article 93: same_email required (Missing, exit 3) ────────────────────────
 
 fn article_93_notes(auth: model.Auth) -> List(Note) {
   case auth.same_email_missing {
@@ -207,7 +206,7 @@ fn article_93_notes(auth: model.Auth) -> List(Note) {
   }
 }
 
-// ── Article 94 (旧 93): host / cookie / 予約パス ────────────────────────────
+// ── Article 94: host / cookie / reserved paths ───────────────────────────────
 
 fn article_94_notes(app: App, auth: model.Auth, ctx: Context) -> List(Note) {
   let host_cookie_notes = case auth.host, auth.cookie {
@@ -317,7 +316,7 @@ fn idp_reserved_space(path: String) -> option.Option(String) {
   }
 }
 
-// ── Article 95 (旧 94): mail ────────────────────────────────────────────────
+// ── Article 95: mail ─────────────────────────────────────────────────────────
 
 fn article_95_notes(app: App, auth: model.Auth) -> List(Note) {
   let has_password =
@@ -360,7 +359,7 @@ fn article_95_notes(app: App, auth: model.Auth) -> List(Note) {
   }
 }
 
-// ── Article 96 (旧 95): human ───────────────────────────────────────────────
+// ── Article 96: human ────────────────────────────────────────────────────────
 
 fn article_96_notes(app: App, auth: model.Auth) -> List(Note) {
   case auth.human {
@@ -411,7 +410,7 @@ fn article_96_notes(app: App, auth: model.Auth) -> List(Note) {
   }
 }
 
-// ── Article 97 (旧 96): phone ───────────────────────────────────────────────
+// ── Article 97: phone ────────────────────────────────────────────────────────
 
 fn article_97_notes(app: App, auth: model.Auth) -> List(Note) {
   let phone_ports =
@@ -470,7 +469,7 @@ fn is_e164_prefix(p: String) -> Bool {
   }
 }
 
-// ── Article 98 (旧 97): clients / SessionMcp / IdentityClient ───────────────
+// ── Article 98: clients / SessionMcp / IdentityClient ────────────────────────
 
 fn article_98_notes(app: App, auth: model.Auth) -> List(Note) {
   let mcp_entries =
@@ -667,7 +666,7 @@ fn is_static_id(id: String) -> Bool {
   })
 }
 
-// ── Article 99 (旧 98): brand / logo SVG / no_subject / security_txt ────────
+// ── Article 99: brand / logo SVG / no_subject / security_txt ─────────────────
 
 fn article_99_notes(app: App, auth: model.Auth, ctx: Context) -> List(Note) {
   let brand = auth.brand
@@ -814,7 +813,7 @@ fn svg_has_active_content(content: String) -> Bool {
   || has_event_handler_attr(string.to_graphemes(lower), False)
 }
 
-/// 単語境界直後に `on[a-z]+=` が現れるかを検査する(`content=` 等は誤検知しない)。
+/// Checks whether `on[a-z]+=` appears immediately after a word boundary (avoids false positives like `content=`).
 fn has_event_handler_attr(chars: List(String), in_word: Bool) -> Bool {
   case chars {
     [] -> False
@@ -872,7 +871,7 @@ fn has_control_char(s: String) -> Bool {
   })
 }
 
-// ── Article 100 (旧 99): short_tokens ───────────────────────────────────────
+// ── Article 100: short_tokens ────────────────────────────────────────────────
 
 fn article_100_notes(app: App, auth: model.Auth) -> List(Note) {
   let has_exchange_port =
@@ -1003,7 +1002,7 @@ fn article_100_notes(app: App, auth: model.Auth) -> List(Note) {
   }
 }
 
-// ── Article 101 (旧 100): subject Entity / storage schema "auth" ────────────
+// ── Article 101: subject Entity / storage schema "auth" ──────────────────────
 
 fn article_101_notes(app: App, ctx: Context) -> List(Note) {
   let all_overridden =
@@ -1057,7 +1056,7 @@ fn article_101_notes(app: App, ctx: Context) -> List(Note) {
   list.flatten([subject_notes, schema_notes])
 }
 
-// ── Article 102 (旧 101): env / secret / binding 妥当性と役割衝突 ──────────
+// ── Article 102: env / secret / binding validity and role collisions ─────────
 
 fn article_102_notes(app: App, auth: model.Auth) -> List(Note) {
   let lambda = has_lambda(app)
@@ -1082,7 +1081,7 @@ fn article_102_notes(app: App, auth: model.Auth) -> List(Note) {
       }
     })
     |> list.unique
-  // 固定秘密鍵名を vars / binding に流用した場合を止める
+  // Reject fixed secret names reused as vars or bindings
   let fixed_collision_notes =
     rows
     |> list.filter_map(fn(row) {
@@ -1102,11 +1101,11 @@ fn article_102_notes(app: App, auth: model.Auth) -> List(Note) {
         False -> Error(Nil)
       }
     })
-  // 役割同士の衝突チェック(short_tokens.kek と KEK_IDP は AAD 分離のため許可)。
-  // 衝突は同じ名を別の種類(binding / vars / secret)で使うこと(spec-01 の例 mail.binding == mail.from、
-  // human.site_key == challenge.secret)。同じ種類の値を複数の欄で共用するのは衝突にしない
-  // (例: OAUTH_REDIRECT_URIS を Dcr と Cimd で、TENANT_DOMAIN / VIEWER_DOMAIN を
-  // Cimd.refuse_domains と short_tokens で共用する宣言は全条文を通る)
+  // Check for role collisions (`short_tokens.kek` may share `KEK_IDP` thanks to AAD separation).
+  // A collision occurs when the same name is used across different kinds (`binding` / `vars` /
+  // `secret`), e.g. `mail.binding == mail.from` or `human.site_key == challenge.secret`. Reusing
+  // the same kind across multiple fields is allowed (e.g. `OAUTH_REDIRECT_URIS` shared by `Dcr`
+  // and `Cimd`, or `TENANT_DOMAIN` / `VIEWER_DOMAIN` shared by `Cimd.refuse_domains` and `short_tokens`).
   let grouped_names = rows |> list.map(fn(row) { row.0 }) |> list.unique
   let collision_notes =
     grouped_names
@@ -1223,7 +1222,7 @@ fn auth_env_rows(
       None -> []
       Some(st) ->
         list.flatten([
-          // spec-01: KEK_IDP と同じ env 名を指定しても AAD で分離されるため共用可
+          // Sharing the `KEK_IDP` env name is allowed because values are separated by AAD
           case st.kek == "KEK_IDP" {
             True -> []
             False -> [#(st.kek, "secret", "short_tokens.kek")]
@@ -1251,7 +1250,7 @@ fn auth_env_rows(
   ])
 }
 
-// ── Article 103 (旧 102): AuthCall / AuthTask 呼び出し検査 ──────────────────
+// ── Article 103: AuthCall / AuthTask call checks ───────────────────────────
 
 fn article_103_notes(app: App, ctx: Context) -> List(Note) {
   let ports =
@@ -1409,7 +1408,7 @@ fn article_103_notes(app: App, ctx: Context) -> List(Note) {
   }
 }
 
-// ── Article 104 (旧 103): auth の置き場所と Session/SessionMcp 入口 ─────────
+// ── Article 104: auth placement and Session/SessionMcp entries ───────────────
 
 fn misplaced_auth_notes(ctx: Context) -> List(Note) {
   let back_misplaced =
@@ -1469,10 +1468,10 @@ fn article_104_notes(app: App, misplaced: List(Note)) -> List(Note) {
   list.append(misplaced, entry_notes)
 }
 
-// ── AST 走査ヘルパ ──────────────────────────────────────────────────────────
+// ── AST traversal helpers ────────────────────────────────────────────────────
 
 fn connector_calls_in_module(module: glance.Module) -> List(#(String, String)) {
-  // gen/connector/<cname> の import から (local_qualifier, cname) と unqualified fn -> cname を集める
+  // Collect (local_qualifier, cname) pairs and unqualified fn -> cname mappings from gen/connector/<cname> imports
   let #(qualified, unqualified) =
     list.fold(module.imports, #([], []), fn(acc, imp) {
       let def = imp.definition
@@ -1725,7 +1724,7 @@ fn expr_ctor_refs(expr: glance.Expression) -> List(String) {
   }
 }
 
-// ── 共通ヘルパ ──────────────────────────────────────────────────────────────
+// ── Shared helpers ───────────────────────────────────────────────────────────
 
 fn all_auth_call_kinds(app: App) -> List(model.AuthCallKind) {
   app.server.connectors

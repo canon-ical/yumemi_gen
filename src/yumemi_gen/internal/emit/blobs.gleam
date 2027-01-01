@@ -1,30 +1,37 @@
-//// 媒体の置き場と認可(0.16.0、yumemi-016-b11a)── `pub const blobs: server.Blobs` を宣言した app にだけ出す(宣言しない app の
-//// 生成物は 1 字も変わらない)。設計の正典は tech `_drafts/yumemi-lambda/design.v0.md` の「B11 媒体の一生」「契約の働き 9〜11」。
+//// Blob storage and authorization — emitted only for apps declaring `pub const blobs: server.Blobs`
+//// (output for apps without it is completely unchanged).
 ////
-//// - `db/framework/blob.sql` ── 上げた媒体の記録の表の DDL。生成器が ▲ として吐き、app の DB に当てるのは DDL の便(鷹野専管)
-//// - SQL の既定 `framework/blob_{attach,pending,record,sweep}` ── `sql.mjs` に足す(app に ★ があれば勝つ)。掃除の時間
-////   (`orphan_hours`)は runtime が境の時刻にして渡す
-//// - 外れた媒体(B11b):`reclaim: True` を宣言した app だけ、Entity の欄の型(`Blob`・`List`・`Option`・1 構成子の record・
-////   alias、入れ子も)から「key がどこかの行に在る」述語を組み(text の列は `=`、jsonb の列と text の列の record は型紙の
-////   `@>`、`text[]` は `ANY`)、
-////   `framework/blob_detach`(付いた行のうち参照の無い行の印を戻す)と `framework/blob_sweep` の「参照の無い」に使う。
-////   `reclaim: False`・`Blob` の欄の無い app は述語も `blob_detach` も出さない(B11a の掃除のまま ── ★ の表の参照を消さない)
-//// - `http_runtime.mjs` の `blobs`(置き場の env の名・記録・時間・認可の表)── runtime は `yumemi/server/blobs.mjs` と `http.mjs`
-//// - env の表(`targets.json`)── 置き場の名(Workers は R2 の binding、Lambda は bucket の名)・endpoint・region・鍵
+//// - `db/framework/blob.sql` — DDL for tracking uploaded blobs. Emitted by the generator and
+////   applied to the app database separately by the migration step.
+//// - Default SQL `framework/blob_{attach,pending,record,sweep}` — added to `sql.mjs` (overridable
+////   by app-provided SQL). The runtime converts `orphan_hours` into a cutoff timestamp parameter.
+//// - Orphan reclamation: only when `reclaim: True` is declared, builds a predicate checking whether
+////   a key is referenced by any Entity field (`Blob`, `List`, `Option`, single-constructor records,
+////   aliases, including nested forms: `=` for text columns, `@>` template matching for jsonb and
+////   JSON-encoded text record columns, `ANY` for `text[]`). Used by `framework/blob_detach` (clears
+////   the attached mark on unreferenced rows) and `framework/blob_sweep` ("not referenced"). When
+////   `reclaim: False` or no `Blob` field exists, neither predicates nor `blob_detach` are emitted
+////   so references in app-managed tables are never deleted.
+//// - `blobs` spec in `http_runtime.mjs` (store env name, recording, TTL, authorization table),
+////   consumed by `yumemi/server/blobs.mjs` and `http.mjs`.
+//// - Env rows in `targets.json` (R2 binding on Workers, bucket name on Lambda, endpoint, region, keys).
 ////
-//// 第 73 条 媒体の置き場(exit 4):`orphan_hours` が 1 未満、`access` の `kind` が `[a-z][a-z0-9_]*` でない・2 つ以上、
-//// `service` が無い・読みの Service でない・allow が System だけ・どの入口にも口を持たない・Args が無い、`fields` が空・
-//// 重なる・Service の `Out` の欄に無い(`Out` が欄を持つ 1 構成子の record でない)・型が `Blob`・`List(Blob)`・
-//// `Option(Blob)` でない。置き場の名の形と Lambda の名との重なりは第 62 条(env の名)が見る。
+//// Article 73 — Blob storage (exit 4): `orphan_hours` < 1, invalid or duplicate `access.kind`
+//// (`[a-z][a-z0-9_]*`), missing/non-read/System-only/unrouted/no-Args `service`, or empty/duplicate/
+//// missing/non-`Blob`|`List(Blob)`|`Option(Blob)` `fields` (where `Out` must be a single-constructor
+//// record with labeled fields). Store env naming and Lambda collisions are checked by Article 62.
 ////
-//// 第 83 条 媒体の変換と縁のキャッシュ(exit 4、B11c):`edge` を宣言したのに `blobs` が無い、`images` を書いたのに `media` の
-//// variant が無い、`images`・`cache` の `env` の名が `[A-Z][A-Z0-9_]*` でない、`cache` の `seconds` が 60〜2592000(30 日)の外。
-//// 条でない警告の行(exit 0):`targets` に `Lambda` を持つ app の `edge` は、Lambda で落とすもの(変換、関数の中の縁のキャッシュ)を
-//// 1 行で出す(決まったこと「落としてよいのは見た目と速さだけ、落としたものは health と警告の行に出す」)。
+//// Article 83 — Edge image transforms and caching (exit 4): `edge` declared without `blobs`,
+//// `images` without `media` variants, invalid `images`/`cache` env name (`[A-Z][A-Z0-9_]*`), or
+//// `cache.seconds` outside 60..2592000 (30 days).
+//// Non-fatal warning (exit 0): declaring `edge` with a `Lambda` target emits a one-line warning
+//// noting features omitted on Lambda (image transforms and in-function edge caching).
 ////
-//// 第 78 条 媒体の戻し(exit 4、B11b r2):`reclaim: True` で、Entity の欄の `Blob` の在る所を述語にできない ── 構成子が
-//// 2 つ以上・欄に名の無い・opaque・型引数のある型や組の中、自分を欄に持つ record の中、text の列に key の字でも JSON の
-//// object でもなく入る(alias の `List` は SQL の配列の字)、`storage` の `Split` の列の奥・`Text`、Durable Object の器の Entity。
+//// Article 78 — Blob reclamation (exit 4): with `reclaim: True`, an Entity `Blob` field whose
+//// storage shape cannot be expressed as a SQL predicate — multi-constructor, unlabeled, opaque,
+//// parameterized, or tuple types; self-recursive records; text columns storing neither a raw key
+//// nor a JSON object (e.g. an aliased `List` serialized as a SQL array); nested `Split` columns or
+//// `Text` storage; or Entities living in a Durable Object container.
 
 import glance
 import gleam/int
@@ -44,7 +51,7 @@ import yumemi_gen/internal/source.{type Unit}
 import yumemi_gen/internal/stop.{type Note, Note}
 import yumemi_gen/internal/storage
 
-/// 宣言した app か
+/// Whether blob storage is declared in this app.
 pub fn declared(app: App) -> Bool {
   option.is_some(app.server.blobs)
 }
@@ -63,12 +70,13 @@ pub fn queries(app: App, units: List(Unit)) -> List(#(String, String)) {
       let f = schema.framework
       let live = live_sql(app, units)
       [
-        // 付いた印(B11a r2)。書きの Service の transaction の中の 1 文:$1 の key の行を `FOR UPDATE` で引き、全部が在る・
-        // まだ付いていない・境の時刻 $3 より後に上げた、のときだけ `attached_at` を立てる。1 つでも外れれば RAISE(P0001
-        // `blob_not_found`)で transaction ごと取り消す。$1 は重ねない。
-        // `record_party` なら(B11a r3 ── ゲート 2 の 2 回目の P1-1、案 a)上げた party が書く party $4 と同じことを見て、
-        // 付いた key も通す(編集の画面が既にある画像をまとめて送り直す)。期限は付いていない key だけに当て、付いた時刻は
-        // 最初のまま。`record_party` でなければ持ち主を確かめられないので、付いた key は今のまま断る
+        // Mark blobs as attached inside a write Service transaction. Locks rows for $1 with `FOR UPDATE`
+        // and sets `attached_at` only if all keys exist, are unattached, and were uploaded after
+        // cutoff $3; otherwise raises P0001 (`blob_not_found`) to roll back the transaction. $1 must
+        // not contain duplicates. When `record_party` is enabled, verifies that the uploader matches
+        // writer $4 and also allows already-attached keys (for edit forms re-submitting existing
+        // images), applying the expiry check only to unattached keys while keeping the original
+        // `attached_at`. Without `record_party`, ownership cannot be verified so attached keys are rejected.
         #(
           "framework/blob_attach",
           "-- GENERATED from framework.blob_attach — do not edit\n"
@@ -92,8 +100,8 @@ pub fn queries(app: App, units: List(Unit)) -> List(#(String, String)) {
             <> f
             <> ".require_rows(CASE WHEN count(*)=cardinality($1::text[]) THEN 1 ELSE 0 END,'blob_not_found') FROM attached;\n",
         ),
-        // 終え・やめ(B11b の `x.blobs.complete`・`abort`)が引く「付いていない・境の時刻 $2 より後」の行(`record_party` なら
-        // 上げた party $3 と同じ)
+        // Selects unattached rows uploaded after cutoff $2 for `x.blobs.complete`/`abort`
+        // (matching uploader party $3 when `record_party` is enabled).
         #(
           "framework/blob_pending",
           "-- GENERATED from framework.blob_pending — do not edit\n"
@@ -113,8 +121,9 @@ pub fn queries(app: App, units: List(Unit)) -> List(#(String, String)) {
             <> f
             <> ".blob(key,party,created_at) VALUES($1,$2,$3::timestamptz);\n",
         ),
-        // 付かないまま境の時刻より前の行を、古い順に $2 行まで消して key を返す(付いていない条件を同じ文で見る)。
-        // Entity に `Blob` の欄があれば(B11b)、どこかの行に key の在る行は消さない
+        // Deletes up to $2 oldest unattached rows older than cutoff $1 and returns their keys
+        // (re-checks `attached_at IS NULL` in the DELETE). When Entities contain `Blob` fields,
+        // skips any key still referenced by an Entity row.
         #(
           "framework/blob_sweep",
           "-- GENERATED from framework.blob_sweep — do not edit\n"
@@ -135,9 +144,10 @@ pub fn queries(app: App, units: List(Unit)) -> List(#(String, String)) {
       ]
       |> list.append(case live {
         None -> []
-        // 外れた印を戻す(B11b):付いた行のうち、どの Entity の `Blob` の欄にも key の無い行を $2 行まで、`attached_at` を
-        // NULL・`created_at` を今 $1 にする(`orphan_hours` の後の起床で、まだ参照が無ければ `blob_sweep` が消す)。並んだ書きの
-        // 付いた印(`FOR UPDATE`)とは `SKIP LOCKED` で譲り合う
+        // Detach unreferenced blobs: clears `attached_at` and resets `created_at` to $1 on up to $2
+        // attached rows that are no longer referenced by any Entity `Blob` field (so `blob_sweep`
+        // deletes them after `orphan_hours` if still unreferenced). Uses `SKIP LOCKED` to avoid
+        // blocking concurrent `blob_attach` (`FOR UPDATE`) calls.
         Some(referenced) -> [
           #(
             "framework/blob_detach",
@@ -157,34 +167,33 @@ pub fn queries(app: App, units: List(Unit)) -> List(#(String, String)) {
   }
 }
 
-/// Entity の `Blob` の在る所 1 つ(B11b):表(schema 付き)・列・列の中の形
+/// Location of a single `Blob` field on an Entity: schema-qualified table, column, and encoding shape.
 pub type BlobColumn {
   BlobColumn(table: String, column: String, shape: ColumnShape)
 }
 
 pub type ColumnShape {
-  /// `Blob`・`Option(Blob)`・`Blob` の alias(text の列)、`storage` の `SplitColumns` で record の欄から割った列
+  /// `Blob`, `Option(Blob)`, or a `Blob` alias in a text column, or a field split out by `SplitColumns`.
   Single
-  /// jsonb の列の中の型紙(`List(Blob)` は `[key]`、record は `{"<欄>": …}`)。`@>` で key を探す(B11b r2)
+  /// Template inside a jsonb column (`List(Blob)` as `[key]`, record as `{"<field>": ...}`), queried with `@>`.
   Json(Template)
-  /// text の列に入った record(driver が object を JSON の字にする ── 同じ module の record の欄は text の列)。
-  /// `::jsonb` にして型紙の `@>` で探す
+  /// Record stored in a text column (serialized as JSON by the driver); cast to `::jsonb` and matched with `@>`.
   TextJson(Template)
-  /// `List(Blob)` を `storage` で SQL の配列(`text[]`)にした列
+  /// `List(Blob)` stored as a SQL `text[]` array column.
   SqlArray
 }
 
-/// jsonb の値の中で key の在る所(B11b r2)。`Key` は key の字、`Member` は object の欄、`Each` は配列の要素。`Option` は
-/// 値か null なので型紙に出ない
+/// Path template to a key inside a jsonb value. `Key` is the key string, `Member` is an object field,
+/// `Each` is an array element. `Option` is represented as either the value or null so it is omitted.
 pub type Template {
   Key
   Member(label: String, inner: Template)
   Each(inner: Template)
 }
 
-/// Entity の `Blob` の在る所(宣言の順)と、述語を組めない欄(第 78 条の字)。Entity の型を source から辿る ── record
-/// (1 構成子・欄が全部名付き、別 module も)・その `List`・`Option`・入れ子・alias の中の `Blob` を拾う。表に列を持たない
-/// `Derived` の Property は見ない
+/// Collects all Entity `Blob` column locations (in declaration order) and any unrepresentable fields
+/// (for Article 78 diagnostics). Traverses records (single-constructor, all-labeled, including other
+/// modules), `List`, `Option`, nesting, and aliases. Ignores `Derived` properties (no DB column).
 pub fn columns(
   app: App,
   units: List(Unit),
@@ -212,7 +221,7 @@ pub fn columns(
       }
       let derived = storage.derived(app, entity)
       list.filter_map(entity.props, fn(prop) {
-        // 関係(`Has`・`Held`・`Link`・`Multi`)の列は相手の key
+        // Relation columns (`Has`, `Held`, `Link`, `Multi`) hold the target Entity's key
         case
           prop.kind,
           list.contains(derived, prop.name),
@@ -239,7 +248,8 @@ pub fn columns(
   )
 }
 
-/// 型紙を列に置く:`storage` の `SplitColumns`・`Array` と、列の SQL の型(text は key の字そのもの、jsonb は型紙)を見る
+/// Places a template onto a column according to `storage` (`SplitColumns`, `Array`) and the SQL column type
+/// (`text` for raw key strings or JSON objects, `jsonb` for templates).
 fn placed(
   app: App,
   entity: model.Entity,
@@ -272,7 +282,7 @@ fn placed(
           Member(label: label, inner: Key) ->
             case list.key_find(split, label) {
               Ok(column) -> #([BlobColumn(table, column, Single)], [])
-              // 割らない欄は書かれない
+              // Non-split fields are not written as separate columns
               Error(_) -> #([], [])
             }
           Member(label: label, ..) -> #([], [
@@ -305,7 +315,7 @@ fn placed(
     Error(_), Ok(field), _ ->
       case verb.sql_type_field(app, field), found {
         "text", [Key] -> #([BlobColumn(table, field.column, Single)], [])
-        // 一番外が record(object)なら JSON の字。`List`(SQL の配列の字になる)・key の字と混ざる形は見られない
+        // Top-level records (objects) are stored as JSON text. Lists (SQL array literals) and shapes mixing raw keys cannot be queried here.
         "text", _ ->
           case
             list.all(found, fn(template) {
@@ -343,8 +353,9 @@ fn placed(
   }
 }
 
-/// 型の中の `Blob` の型紙(codec の `encode` と同じ JSON の形)。組めない形は Error(理由)。`home` は module を書かない型の
-/// 置き場の path、`trail` は辿っている record の `<path>.<名>`
+/// Builds JSON templates for `Blob` occurrences matching codec `encode` output, or `Error(reason)`
+/// if unrepresentable. `home` is the module path for unqualified types; `trail` tracks `<path>.<name>`
+/// of records currently being traversed.
 fn templates(
   units: List(Unit),
   home: String,
@@ -410,7 +421,7 @@ fn templates(
                 })
               case fields {
                 Error(reason) -> Error(reason)
-                // 欄が `key` か `value` の 1 つだけの record は codec が中の値に潰す
+                // Single-field records named `key` or `value` are unwrapped by the codec
                 Ok([#("key", found)]) | Ok([#("value", found)]) -> Ok(found)
                 Ok(fields) ->
                   Ok(
@@ -439,7 +450,7 @@ fn templates(
   }
 }
 
-/// `shape` が `Blob` を持たなければ空、持てば Error(reason)
+/// Succeeds if `shape` contains no `Blob`, otherwise returns `Error(reason)`.
 fn blobless(
   units: List(Unit),
   home: String,
@@ -452,7 +463,7 @@ fn blobless(
   }
 }
 
-/// 型のどこかに `Blob` が在るか(型引数・alias・custom type の欄を辿る)
+/// Whether `Blob` appears anywhere inside a type (follows type arguments, aliases, and custom type fields).
 fn mentions(
   units: List(Unit),
   home: String,
@@ -462,7 +473,7 @@ fn mentions(
   case shape {
     model.NamedShape(module: Some("yumemi/blob"), name: "Blob", ..) -> True
     model.TupleShape(items) -> list.any(items, mentions(units, home, seen, _))
-    // framework の型(`er.Key(E)`・`Sealed` ほか)の型引数は値を持たない
+    // Type arguments on framework types (`er.Key(E)`, `Sealed`, etc.) do not carry blob values
     model.NamedShape(module: Some("yumemi/" <> _), ..) -> False
     model.NamedShape(module: module, name: name, parameters: parameters) ->
       list.any(parameters, mentions(units, home, seen, _))
@@ -503,7 +514,7 @@ fn mentions(
   }
 }
 
-/// Gleam の JavaScript が record の欄の名を `$` で避ける名(codec の `encode` は JavaScript の欄の名で書く)
+/// Matches Gleam's JavaScript `$`-escaping of reserved record field names (used by codec `encode`).
 fn js_label(label: String) -> String {
   case label {
     "then" | "constructor" | "prototype" -> label <> "$"
@@ -518,8 +529,9 @@ fn result_map(result: Result(a, e), f: fn(a) -> b) -> Result(b, e) {
   }
 }
 
-/// 「`b.key` がどこかの Entity の行の `Blob` の欄に在る」の SQL。`reclaim: True` を宣言し、欄が在り、第 78 条に当たらない
-/// app だけ(それ以外は None ── 戻しを出さず、掃除は付かない媒体だけ)。`b` は `framework.blob` の別名
+/// Builds the SQL predicate checking whether `b.key` appears in any Entity `Blob` column.
+/// Returns `Some` only when `reclaim: True`, at least one column exists, and Article 78 passes
+/// (otherwise `None`: no detach SQL is emitted and sweep removes only unattached blobs). `b` aliases `framework.blob`.
 pub fn live_sql(app: App, units: List(Unit)) -> Option(String) {
   case app.server.blobs, columns(app, units) {
     Some(model.Blobs(reclaim: True, ..)), #([_, ..] as found, []) ->
@@ -543,7 +555,7 @@ pub fn live_sql(app: App, units: List(Unit)) -> Option(String) {
   }
 }
 
-/// 型紙の jsonb(key は `b.key`)
+/// Renders a jsonb template matching `b.key`.
 fn json_of(template: Template) -> String {
   case template {
     Key -> "to_jsonb(b.key)"
@@ -555,7 +567,7 @@ fn json_of(template: Template) -> String {
   }
 }
 
-/// header の hash は DDL の本文から(app の入力に依らない、framework の版で変わる)。
+/// Header hash is computed from the DDL body (independent of app inputs; changes with framework version).
 pub fn ddl() -> String {
   let body = ddl_body()
   "-- GENERATED from yumemi framework.blob [sha256:"
@@ -590,7 +602,7 @@ CREATE INDEX IF NOT EXISTS blob_unattached ON "
 "
 }
 
-/// `http_runtime.mjs` の `blobs` の定義(宣言の無い app は空の字)
+/// Renders the `blobs` definition for `http_runtime.mjs` (empty string when undeclared).
 pub fn spec_js(app: App, units: List(Unit)) -> String {
   case app.server.blobs {
     None -> ""
@@ -631,8 +643,8 @@ pub fn spec_js(app: App, units: List(Unit)) -> String {
   }
 }
 
-/// `blobs` の宣言の表の `edge`(B11c)。宣言の無い app は空の字(B11a・B11b の字のまま)。`variants` は `media` の variant を
-/// 名 → `{width, height, fit}` にした表(`?v=<name>` の照合と変換の引数)
+/// Renders the `edge` section inside the `blobs` spec (empty string when undeclared).
+/// `variants` maps media variant names to `{width, height, fit}` for `?v=<name>` lookup and transforms.
 fn edge_js(app: App) -> String {
   case app.server.edge {
     None -> ""
@@ -677,15 +689,14 @@ fn edge_js(app: App) -> String {
   }
 }
 
-/// env の表の行(出どころ, 名, "vars" か "secret")
+/// Rows for the env table as `(source, name, "vars" | "secret")`.
 pub fn env_rows(app: App) -> List(#(String, String, String)) {
   case app.server.blobs {
     None -> []
     Some(blobs) -> {
       let store = blobs.store
       [
-        // 出どころの字は第 69 条の重なりの文にも出る(「blobs の store の env・binding の名と重なる」)。Workers は R2 の binding、
-        // Lambda は S3 の bucket の名
+        // Source label is also used in Article 69 collision messages. Workers uses an R2 binding; Lambda uses an S3 bucket name.
         #("blobs store", store, "vars"),
         #(
           "blobs endpoint (Lambda, optional — the S3-compatible endpoint of R2 https://<account>.r2.cloudflarestorage.com or another; AWS S3 if absent)",
@@ -709,8 +720,7 @@ pub fn env_rows(app: App) -> List(#(String, String, String)) {
         ),
       ]
       |> list.append(case app.server.edge {
-        // 縁のキャッシュの purge(B11c、Lambda は CloudFront の distribution)。Workers の `<env>_ZONE`・`<env>_TOKEN` と
-        // Images の binding は Lambda の env に要らないので表に出さない
+        // Edge cache purge (CloudFront distribution on Lambda). Workers `<env>_ZONE`/`<env>_TOKEN` and Images bindings are omitted on Lambda.
         Some(model.Edge(cache: Some(cache), ..)) -> [
           #(
             "edge cache distribution (Lambda, optional — the ID of the CloudFront distribution; nothing is kept at the edge if absent)",
@@ -724,12 +734,12 @@ pub fn env_rows(app: App) -> List(#(String, String, String)) {
   }
 }
 
-/// 第 73・78・83 条と、Lambda で落とすものの警告の行(B11c)
+/// Articles 73, 78, and 83 diagnostics plus Lambda feature-omission warnings.
 pub fn notes(app: App, units: List(Unit)) -> List(Note) {
   list.append(store_notes(app, units), edge_notes(app))
 }
 
-/// 第 83 条(B11c)と、`targets` に `Lambda` を持つ app の警告の行
+/// Article 83 diagnostics and warnings for apps targeting `Lambda`.
 fn edge_notes(app: App) -> List(Note) {
   case app.server.edge {
     None -> []
@@ -834,7 +844,7 @@ fn env_name(text: String) -> Bool {
   }
 }
 
-/// 第 73・78 条
+/// Articles 73 and 78 diagnostics.
 fn store_notes(app: App, units: List(Unit)) -> List(Note) {
   case app.server.blobs {
     None -> []
@@ -850,7 +860,7 @@ fn store_notes(app: App, units: List(Unit)) -> List(Note) {
         list.flat_map(blobs.access, fn(access) {
           access_notes(app, units, access, kinds)
         })
-      // 第 78 条(B11b r2):戻す app で、付いた印は立つのに述語が見られない `Blob` の在る欄。黙って掃除が消す形を残さない
+      // Article 78: when `reclaim: True`, reject `Blob` fields that attach can track but the predicate cannot inspect (prevents silent deletion during sweep).
       let reclaim = case blobs.reclaim {
         True -> columns(app, units).1
         False -> []
@@ -920,8 +930,7 @@ fn access_notes(
               <> " is not a read Service",
             ]
           },
-          // 媒体の口は Service の record を入口の口の表から引く(B11a r2)ので、口を持たない Service・allow が System
-          // だけの Service はどの入口でも 404 になる(B11a r3 ── ゲート 2 の 2 回目の P2-1)
+          // Blob endpoints look up Services from the entry route table, so unrouted or System-only Services would always 404.
           case
             service.subjects != []
             && list.all(service.subjects, fn(subject) {
@@ -997,7 +1006,7 @@ fn access_notes(
   ])
 }
 
-/// Service の module の 1 構成子の record `type_name` の欄の名と型(欄の名の無い欄があれば None)
+/// Field names and types of single-constructor record `type_name` in the Service's module (`None` if any field is unlabeled).
 fn record_labels(
   units: List(Unit),
   service: String,
@@ -1034,9 +1043,10 @@ fn record_labels(
   }
 }
 
-/// 媒体の path の `<id>`(読みの Service の Args の 1 つ目の欄)の列の SQL の型(B11c r2 ── ゲート 2 の P0-1)。`edge` を
-/// 宣言した app の `access` に `id` として載せ、runtime は縁の key・tag・purge の id をこの型の正規の綴りに揃える
-/// (`seal.mjs` の `canonicalKey`)。uuid の値型・`Int`・`Range`・uuid の key を指す `Key` の外は `text`(字のまま)
+/// SQL type of the `<id>` parameter (first field of the read Service's `Args`).
+/// Included as `id` on `access` entries when `edge` is declared so the runtime canonicalizes
+/// edge keys, tags, and purge IDs (`canonicalKey` in `seal.mjs`). Defaults to `text` for anything
+/// other than uuid value types, `Int`, `Range`, or `Key` targeting a uuid key.
 fn id_kind(app: App, units: List(Unit), service: String) -> String {
   case record_labels(units, service, "Args") {
     Some([#(_, shape), ..]) -> shape_kind(app, shape)
@@ -1091,7 +1101,7 @@ fn out_fields(
   record_labels(units, service, "Out")
 }
 
-/// key を持つ欄の型:`Blob`・`List(Blob)`・`Option(Blob)`(B11a r2 ── ゲート 2 の P1-5)
+/// Supported blob field types: `Blob`, `List(Blob)`, and `Option(Blob)`.
 fn blob_field(shape: model.TypeShape) -> Bool {
   case shape {
     model.NamedShape(module: None, name: "List", parameters: [inner])

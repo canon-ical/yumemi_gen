@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-// 子の node で ES module を走らせ、標準出力を返す(gleeunit の test は同期なので、非同期の検査は子に閉じる)
+// Run an ES module in a child Node process and return its stdout (keeps async checks inside synchronous gleeunit tests).
 function node(code) {
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
     cwd: process.cwd(),
@@ -14,8 +14,8 @@ function node(code) {
 
 const server = (file) => JSON.stringify(path.resolve("build/dev/javascript/yumemi/yumemi/server", file));
 
-// 偽の DB。行は Map に持ち、outbox_claim は 1 回の同期の区間で条件を読んで sent_at を進める(行の鍵の直列化と同じ)。
-// 他の文は await を挟み、重なった sweep の順を混ぜる。transaction は全部か無しか(FAIL の文があれば何も書かない)。
+// Fake DB: rows live in a Map, and `outbox_claim` atomically checks and updates `sent_at` synchronously (matching row locking).
+// Other queries yield with `await` to interleave overlapping sweeps; transactions are atomic (any `FAIL` rolls back all writes).
 const fake = `
 import { registerHooks } from "node:module";
 registerHooks({
@@ -66,11 +66,11 @@ const makeEnv = () => {
 const check = (name, ok, got) => console.log((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(got)));
 `;
 
-// 0.11.6 ── fetch の口:outbox へ INSERT を commit した要求は status によらず sweep、書きの無い要求・rollback は sweep しない
+// fetch handler: sweep whenever an INSERT into `framework.outbox` commits regardless of status; skip reads and rollbacks.
 export function fetch_sweeps() {
   return node(`${fake}
 const { handlers } = await import(${server("worker.mjs")});
-// 手書きの SQL(sample の verb/notice_link と同じ形)と、生成の outbox_parent / outbox_child
+// Representative hand-written SQL alongside generated outbox_parent / outbox_child writes.
 const manual = "-- S-4b: 知らせを積む\\nWITH noticed AS (SELECT 1) INSERT INTO framework.outbox(id,kind,payload,parent_event_id,created_at)\\nVALUES($1,$2,'{}'::jsonb,NULL,now());";
 const run = async (dispatch) => {
   const db = makeDb();
@@ -118,7 +118,7 @@ check("failed outbox statement does not sweep", r.status === 400 && r.sweeps ===
 `);
 }
 
-// 0.11.6 ── sweep:重なった 2 本の sweep で各行は 1 回だけ送られる。claim の無い 0.11.5 の sweep は同じ偽の DB で 2 回送る
+// Concurrent sweeps: each row is sent once across overlapping sweeps; the old claimless loop double-sends on the same fake DB.
 export function concurrent_sweeps() {
   return node(`${fake}
 const { outbox } = await import(${server("outbox.mjs")});
@@ -136,11 +136,11 @@ check("claim is the generated statement", /UPDATE framework\\.outbox SET sent_at
 const before = env.sent.length;
 await queue.sweep(db, env);
 check("a later sweep sends nothing new", env.sent.length === before, env.sent);
-// 1 時間を過ぎた送り済みの行(送りが落ちた)は、次の sweep が 1 回だけ送り直す
+// Rows whose previous send is over an hour old (stale/dropped) are resent once by the next sweep.
 db.rows.get("a").sent_at = Date.now() - 2 * 3600 * 1000;
 await Promise.all([queue.sweep(db, env), queue.sweep(db, env)]);
 check("stale sent row is resent once", env.sent.filter((id) => id === "a").length === 2 && env.sent.length === before + 1, env.sent);
-// 0.11.5 の sweep(送ってから outbox_sent)を同じ偽の DB で重ねると 2 回送る ── この test が重なりを作れている証
+// Overlapping the pre-0.11.6 loop (send then mark outbox_sent) double-sends here, proving the test induces real overlap.
 const old = async (db, env) => {
   const rows = await runtime.run(db, "framework/outbox_sweep", [["muse_notify"]]);
   for (const row of rows) { await env.OUTBOX.send({ id: row.id }); await runtime.run(db, "framework/outbox_sent", [row.id]); }

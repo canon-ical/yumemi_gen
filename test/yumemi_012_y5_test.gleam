@@ -1,6 +1,6 @@
-//// yumemi-012-y5(0.12 段 B)── 門と業務付き CMS の機能:申告・同意・数える口と器・CSP・media の variant・失敗の文言。
-//// 第 32〜40 条は fixture `gen/fixtures/cms` の写しを 1 か所ずつ壊して生成し、停止コードを見る。runtime(node)は
-//// `yumemi/server/http.mjs` を偽の spec で起こし、送り手は `yumemi/front/pageview.mjs` を偽の window で起こす。
+//// Gate and CMS features: declarations, consents, pageview endpoint and Store, CSP, media variants, and failure messages.
+//// Rules 32-40 copy `gen/fixtures/cms`, break one spot each, and check exit codes.
+//// Runtime checks run `yumemi/server/http.mjs` with a fake spec; sender checks run `yumemi/front/pageview.mjs` with a fake window.
 
 import gleam/list
 import gleam/string
@@ -20,7 +20,7 @@ fn remove_app(dir: String) -> Nil
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "edit")
 fn edit(dir: String, path: String, from: String, to: String) -> Bool
 
-/// fixture の写しの `path` の `from` を `to` に替えて生成し、(停止コード, 診断の文の並び)。
+/// Copy the fixture, replace `from` with `to` in `path`, generate, and return (exit_code, diagnostic_lines).
 fn broken(edits: List(#(String, String, String))) -> #(Int, List(String)) {
   let dir = copy_app(fixture)
   list.each(edits, fn(item) {
@@ -52,7 +52,7 @@ pub fn cms_fixture_generates_without_notes_test() {
   |> should.be_true
 }
 
-// ── 第 32 条:申告の kind が browser.declarations に無い・browser の宣言が無い ─────────────
+// ── Rule 32: missing declaration kind or missing browser declarations ────────
 
 pub fn declared_kind_outside_browser_declarations_is_exit_four_test() {
   let #(code, lines) =
@@ -108,7 +108,7 @@ pub fn declared_without_browser_is_exit_four_test() {
         "const browser_off: server.BrowserCookie",
       ),
     ])
-  // 申告が門・要件・役にあるのに browser の宣言が無い(第 32 条 exit 4)、器 Store の印も焼けない(第 37 条 exit 3)
+  // Declarations referenced in gate/requirements/roles without browser declarations (rule 32 exit 4) or Store markers (rule 37 exit 3)
   code |> should.equal(4)
   names(lines, "has no `browser` declaration in src/server.gleam")
   |> should.be_true
@@ -119,7 +119,7 @@ pub fn declared_without_browser_is_exit_four_test() {
   |> should.be_true
 }
 
-// ── 第 33 条:Declaration の重なり・綴り・期間 ─────────────────────────────
+// ── Rule 33: Declaration duplicates, spelling, and duration ──────────────────
 
 pub fn declaration_duplicate_spelling_and_period_are_exit_four_test() {
   let #(code, lines) =
@@ -153,7 +153,7 @@ pub fn declaration_duplicate_spelling_and_period_are_exit_four_test() {
   |> should.be_true
 }
 
-// ── 第 34・35 条:数える口の Page と欄 ─────────────────────────────────────
+// ── Rules 34 & 35: Pageview endpoint Pages and fields ────────────────────────
 
 pub fn pageview_page_outside_routes_is_exit_four_test() {
   let #(code, lines) =
@@ -197,7 +197,7 @@ pub fn pageview_fields_overlap_and_spelling_are_exit_four_test() {
   |> should.be_true
 }
 
-/// 欄は閉じた語彙 ── 正規表現の文字列を受ける口は無く、`FromQuery` の `pattern` に文字列を書けば止まる。
+/// Fields are a closed vocabulary: raw regex strings are disallowed, so writing a string in `FromQuery.pattern` fails.
 pub fn pageview_field_with_regex_string_is_exit_four_test() {
   let #(code, lines) =
     broken([#(gate, "pattern: Slug(max: 16)", "pattern: \"[a-z]+\"")])
@@ -205,7 +205,7 @@ pub fn pageview_field_with_regex_string_is_exit_four_test() {
   names(lines, "the `pattern` of FromQuery is Slug(max:)") |> should.be_true
 }
 
-// ── 第 36 条:ToService の Service と Args ─────────────────────────────────
+// ── Rule 36: ToService target Service and Args ───────────────────────────────
 
 const store_sink =
   "sink: Store(
@@ -223,7 +223,7 @@ pub fn to_service_missing_or_args_mismatch_is_exit_four_test() {
   code |> should.equal(4)
   names(lines, "the Service of ToService(\"ghost\") is not there")
   |> should.be_true
-  // article_read の Args(slug) は fields から組めない
+  // `article_read`'s Args (`slug`) cannot be constructed from fields
   let #(code, lines) =
     broken([
       #(gate, store_sink, "sink: ToService(\"article_read\"),"),
@@ -237,7 +237,7 @@ pub fn to_service_missing_or_args_mismatch_is_exit_four_test() {
   |> should.be_true
 }
 
-/// `ToService` は名前付きの逃げ道 ── 通れば停止コード 0 の警告で面ごとに数える。
+/// `ToService` is a named escape hatch: valid uses pass with exit 0 and are counted per surface.
 pub fn to_service_is_counted_as_escape_with_warning_test() {
   let #(code, lines) =
     broken([
@@ -257,10 +257,10 @@ pub fn to_service_is_counted_as_escape_with_warning_test() {
   code |> should.equal(0)
   lines
   |> should.equal([
-    // 0.12 段 C:ToService の数は面ごとの逃げ道の 1 行に入った(期待を別の警告の行から替えた)
+    // `ToService` count is included in the per-surface escape-hatch summary line
     "[exit 0 warning] public: escape hatches — 0 escape kinds at 0 places (0 inside interactive Components), raw CSS in 0 files with 0 rules, 1 ToService counting sinks",
   ])
-  // 載らないことがある欄(source_key)を Option で受けなければ止まる
+  // Optional field (`source_key`) must be accepted as `Option`
   let #(code, lines) =
     broken([
       #(gate, store_sink, "sink: ToService(\"page_resolve\"),"),
@@ -279,7 +279,7 @@ pub fn to_service_is_counted_as_escape_with_warning_test() {
   |> should.be_true
 }
 
-// ── 第 37 条:Store の resolve と欄 ────────────────────────────────────────
+// ── Rule 37: Store resolve and fields ────────────────────────────────────────
 
 pub fn store_resolve_and_columns_are_checked_test() {
   let #(code, lines) =
@@ -301,7 +301,7 @@ pub fn store_resolve_and_columns_are_checked_test() {
   names(lines, "Store: exclude_when `section` is not a Bool") |> should.be_true
 }
 
-// ── 第 38 条:CSP の Page と host ──────────────────────────────────────────
+// ── Rule 38: CSP Pages and hosts ─────────────────────────────────────────────
 
 pub fn csp_page_and_host_spelling_are_exit_four_test() {
   let #(code, lines) =
@@ -331,7 +331,7 @@ pub fn csp_page_and_host_spelling_are_exit_four_test() {
   |> should.be_true
 }
 
-// ── 第 39 条:media の variant ─────────────────────────────────────────────
+// ── Rule 39: Media variants ──────────────────────────────────────────────────
 
 pub fn media_variant_names_and_background_are_exit_four_test() {
   let #(code, lines) = broken([#(server, "name: \"w800\"", "name: \"thumb\"")])
@@ -363,7 +363,7 @@ pub fn media_module_builds_url_per_segment_test() {
   |> should.be_true
 }
 
-// ── 第 40 条:同意の kind が consents に無い ───────────────────────────────
+// ── Rule 40: Consent kind missing from consents ──────────────────────────────
 
 pub fn consent_kind_outside_consents_is_exit_four_test() {
   let #(code, lines) =
@@ -384,7 +384,7 @@ pub fn consent_kind_outside_consents_is_exit_four_test() {
     broken([#(gate, "Consented(kind: \"use\"", "Consented(kind: \"tos\"")])
   code |> should.equal(4)
   names(lines, "public/gate: the consent \"tos\"") |> should.be_true
-  // 0.11 の要件の名は読めない
+  // Legacy 0.11 requirement names are rejected
   let #(code, lines) =
     broken([
       #("src/service/article_publish.gleam", "Consented(\"use\"), ", "Use, "),
@@ -397,7 +397,7 @@ pub fn consent_kind_outside_consents_is_exit_four_test() {
   |> should.be_true
 }
 
-// ── 生成物:門は印の meta だけ、送り手は client.mjs 1 つ、失敗の文言は 2 つ ─────────────
+// ── Generated output: marker-only gate, single sender, failure messages ────
 
 pub fn generated_gate_has_no_inline_script_and_two_texts_test() {
   let assert Ok(gate_mjs) =
@@ -406,7 +406,7 @@ pub fn generated_gate_has_no_inline_script_and_two_texts_test() {
   gate_mjs |> string.contains("adult declaration") |> should.be_false
   gate_mjs |> string.contains("muse not found") |> should.be_false
   gate_mjs |> string.contains("session read failed") |> should.be_false
-  // 0.12 段 C(Y6):読みの 5xx は 403 に畳まず 503 の unavailable(本文は 3 つ)
+  // 5xx on reads maps to 503 `unavailable` instead of folding into 403 (three message bodies)
   gate_mjs
   |> string.contains(
     "if (read.status === 404) return text(404, \"not found\");",
@@ -424,7 +424,7 @@ pub fn generated_gate_has_no_inline_script_and_two_texts_test() {
   shell |> string.contains("adult declaration") |> should.be_false
   let assert Ok(client) =
     simplifile.read(fixture <> "/public/priv/static/_yumemi/client.mjs")
-  // 送り手は 1 つ:pageview.mjs の start を 1 回、navigate.mjs には pageview の設定を渡さない
+  // Single sender: `pageview.mjs` `start` called once; `navigate.mjs` receives no pageview config
   count(client, "\"/api/_yumemi/pageviews\"") |> should.equal(1)
   client |> string.contains("pageview: {") |> should.be_false
 }
@@ -433,7 +433,7 @@ fn count(text: String, part: String) -> Int {
   list.length(string.split(text, part)) - 1
 }
 
-/// framework・runtime・生成器・README に `adult` の綴りが残らない(fixture と test の app の値は除く)。
+/// Ensure the app-specific string `adult` does not appear in framework, runtime, generator, or README (fixtures/tests excluded).
 pub fn adult_is_gone_from_framework_test() {
   adult_spellings() |> should.equal("")
 }

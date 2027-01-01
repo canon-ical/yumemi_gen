@@ -1,9 +1,9 @@
-// 0.12 段 C(Y3)── runtime(interactive.mjs)の Args の送り方を、表の型(wire)ごとに 1 行 1 件で見る。
+// Verify `interactive.mjs` Args encoding per wire type (one ok / NG line per check).
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { internals } from "../yumemi/yumemi/front/interactive.mjs";
 
-/// 送りの file の上げ方(偽の DOM と fetch で globals を替えるので子の node で走らせる)。
+/// File upload behavior on submit (run in a child Node process because fake DOM/fetch replace globals).
 export function runtime_submit() {
   const result = spawnSync(process.execPath, [path.resolve("test/yumemi_012_y3_submit_check.mjs")], { encoding: "utf8", timeout: 60000 });
   return `${result.stdout}${result.stderr ? `\nSTDERR ${result.stderr}` : ""}`.trim();
@@ -29,7 +29,7 @@ export function runtime_wire() {
   return out.join("\n");
 }
 
-/// r2(柏木 ゲート 2 の P1):out を control の中に入れない・error 側の GoTo・一覧の reloads を数えない・型の初期値。
+/// Runtime checks: keeping `out` out of controls, error-side GoTo, uncounted list reloads, and typed initial values.
 export function runtime_r2() {
   const result = spawnSync(process.execPath, [path.resolve("test/yumemi_012_y3_r2_check.mjs")], { encoding: "utf8", timeout: 60000 });
   return `${result.stdout}${result.stderr ? `\nSTDERR ${result.stderr}` : ""}`.trim();

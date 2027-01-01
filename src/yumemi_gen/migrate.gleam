@@ -1,8 +1,9 @@
-//// `yumemi` 0.x の宣言(`pub const entries = [Http(..)]` など)を 1.0 のビルダー宣言(`pub fn entries() { [entry.http(..)] }`)へ
-//// 決定的に書き換える。使い方は `gleam run -m yumemi_gen/migrate -- <target_dir>`。
+//// Deterministically rewrites `yumemi` 0.x declarations (such as `pub const entries = [Http(..)]`)
+//// into 1.0 builder declarations (`pub fn entries() { [entry.http(..)] }`).
+//// Usage: `gleam run -m yumemi_gen/migrate -- <target_dir>`.
 ////
-//// glance で読んで、旧い構成子の呼び出しの区間だけを文字列で置き換える(コメントと、書き換えない所の体裁はそのまま)。
-//// 置き換えた後に `gleam format` を掛けるので、出力は format を通る形になる。すでに 1.0 の宣言ならそのまま返す(冪等)。
+//// Parses with `glance` and replaces only the spans of legacy constructor calls, keeping comments
+//// and untouched formatting intact, then runs `gleam format`. Idempotent on already-migrated code.
 
 import argv
 import glance
@@ -60,7 +61,8 @@ fn int_text(n: Int) -> String {
   string.inspect(n)
 }
 
-/// `dir` の下の `.gleam` を 1.0 の宣言へ書き換えて保存し、`gleam format` を掛ける。書き換えたファイルの path を返す。
+/// Rewrites `.gleam` files under `dir` to 1.0 declarations, saves them, and runs `gleam format`.
+/// Returns the paths of modified files.
 pub fn migrate_dir(dir: String) -> Result(List(String), String) {
   let paths = gleam_files(dir)
   use files <- result.try(
@@ -94,7 +96,7 @@ pub fn migrate_dir(dir: String) -> Result(List(String), String) {
   }
 }
 
-/// 1 つのソースを書き換える(`gleam format` は掛けない)。ほかのファイルへの参照は解かない。
+/// Rewrites a single source string without running `gleam format` or resolving cross-file references.
 pub fn migrate_source(source: String) -> Result(String, String) {
   use done <- result.try(migrate_files([#("<source>", source)]))
   case glance.module(source), done {
@@ -104,14 +106,14 @@ pub fn migrate_source(source: String) -> Result(String, String) {
   }
 }
 
-// ── 規則 ───────────────────────────────────────────────────────────────────────
+// ── Rules ───────────────────────────────────────────────────────────────────────
 
 type Kind {
-  /// 値をそのまま手へ渡す。既定値と同じなら手を出さない
+  /// Pass the value directly; omit if equal to the default.
   Plain
-  /// 旧い値は `Some(x)` / `None`。`Some(x)` なら `x` を手へ渡し、`None` なら手を出さない
+  /// Legacy value is `Some(x)` / `None`; pass `x` on `Some(x)` and omit on `None`.
   Unwrap
-  /// 引数の無い手(旧い構成子の型そのものが印)
+  /// Zero-argument builder method (the legacy constructor itself acts as the flag).
   Flag
 }
 
@@ -306,7 +308,7 @@ fn rules() -> List(Rule) {
     rule("Seal", server, "seal", "seal", [
       #("previous", "with_previous_kek", Unwrap),
     ]),
-    // Auth(旧い宣言は `yumemi/server`、1.0 は `yumemi_auth/idp`)
+    // Auth (declared in `yumemi/server` in 0.x, moved to `yumemi_auth/idp` in 1.0)
     rule("Auth", server, "idp_new", "new", [
       #("phone", "with_phone", Unwrap),
       #("mail", "with_mail", Unwrap),
@@ -414,7 +416,7 @@ fn read_steps() -> List(#(String, String, Kind)) {
   ]
 }
 
-/// 旧い `yumemi/server` の Auth 用の閉じた選択(`server.Merge` など)。1.0 では `yumemi_auth/idp` にある。
+/// Closed choice types for Auth (moved from `yumemi/server` to `yumemi_auth/idp` in 1.0).
 const idp_names = [
   "OwnHost", "SharedHost", "CookieDomain", "HostOnly", "Password", "Google",
   "GitHub", "Separate", "Merge", "SignUpGate", "SignInGate", "ResetRequestGate",
@@ -424,7 +426,7 @@ const idp_names = [
   "LowerAlnum",
 ]
 
-/// `AuthCall` / `AuthTask` の method(1.0 は `yumemi_auth` の根にある)。
+/// `AuthCall` / `AuthTask` method names (at the root of `yumemi_auth` in 1.0).
 const auth_method_names = [
   "Verification", "PartyOf", "PartyInfo", "Names", "ClientNames", "CheckSiteKey",
   "Invite", "Reissue", "SendMail", "CheckStart", "CheckFinish", "ExchangeToken",
@@ -432,7 +434,7 @@ const auth_method_names = [
   "ProofRevoke",
 ]
 
-/// 文言の欄の改名(旧い特化の語 -> 汎用の語)。
+/// Renames text override fields from legacy names to generic names.
 fn text_field(name: String) -> String {
   case name {
     "viewer_sign_in_lead" -> "redirect_sign_in_lead"
@@ -444,9 +446,9 @@ fn text_field(name: String) -> String {
   }
 }
 
-// ── 文脈 ───────────────────────────────────────────────────────────────────────
+// ── Context ─────────────────────────────────────────────────────────────────────
 
-/// 書き換えで要る import と、修飾無しの import から外す名を運ぶ。
+/// Carries imports to add and unqualified names to drop during rewriting.
 type Out {
   Out(text: String, needs: List(String))
 }
@@ -455,8 +457,8 @@ type Ctx {
   Ctx(
     src: String,
     module: glance.Module,
-    /// 書き換えた const(関数になる)への参照。`#(None, name)` は同じ module か修飾無しの import、
-    /// `#(Some(alias), name)` は `alias.name`
+    /// References to constants converted into functions: `#(None, name)` for same-module or
+    /// unqualified imports, `#(Some(alias), name)` for `alias.name`.
     refs: List(#(Option(String), String)),
   )
 }
@@ -465,7 +467,7 @@ fn join_out(parts: List(Out)) -> List(String) {
   list.flat_map(parts, fn(o) { o.needs }) |> list.unique
 }
 
-/// import した module の別名(`import a/b as c` なら c、無ければ末尾)。
+/// Local alias for an import (`c` for `import a/b as c`, otherwise the last segment).
 fn alias_of(import_: glance.Import) -> String {
   case import_.alias {
     Some(glance.Named(name)) -> name
@@ -481,7 +483,7 @@ fn imports_of(ctx: Ctx) -> List(glance.Import) {
   list.map(ctx.module.imports, fn(d) { d.definition })
 }
 
-/// 別名が指す module の path。
+/// Module path referenced by `alias`.
 fn path_of_alias(ctx: Ctx, alias: String) -> Option(String) {
   case list.find(imports_of(ctx), fn(i) { alias_of(i) == alias }) {
     Ok(import_) -> Some(import_.module)
@@ -489,7 +491,7 @@ fn path_of_alias(ctx: Ctx, alias: String) -> Option(String) {
   }
 }
 
-/// 修飾無しの値 `name` を import している module の path。
+/// Module path providing the unqualified import `name`.
 fn path_of_unqualified(ctx: Ctx, name: String) -> Option(String) {
   case
     list.find(imports_of(ctx), fn(i) {
@@ -501,7 +503,7 @@ fn path_of_unqualified(ctx: Ctx, name: String) -> Option(String) {
   }
 }
 
-/// builder の呼び出しの前置き(`entry.`)と、足す import。
+/// Builder call prefix (e.g. `entry.`) and imports to add.
 fn module_prefix(ctx: Ctx, path: String) -> #(String, List(String)) {
   case path {
     "yumemi_auth/text" -> #("auth_text", [
@@ -522,11 +524,11 @@ fn module_prefix(ctx: Ctx, path: String) -> #(String, List(String)) {
   }
 }
 
-// ── 式の構造 ────────────────────────────────────────────────────────────────────
+// ── Expression structure ────────────────────────────────────────────────────────
 
 fn span_of(expression: glance.Expression) -> glance.Span {
   case expression {
-    // glance の文字列の終わりは非 ASCII の字で長めに出る(字節数)。本当の長さは start + 引用符 2 つ + 中身
+    // glance reports string end offsets in bytes for non-ASCII text; compute real length from start + quotes + content.
     glance.String(location: l, value: v) ->
       glance.Span(l.start, l.start + 2 + utf16_length(v))
     glance.Int(location: l, ..)
@@ -586,7 +588,7 @@ fn statement_exprs(
   })
 }
 
-/// 子の式(葉の字面は書き換えないので除く)。
+/// Direct child expressions (excludes unchanged leaf literals).
 fn children(expression: glance.Expression) -> List(glance.Expression) {
   case expression {
     glance.NegateInt(value: v, ..) | glance.NegateBool(value: v, ..) -> [v]
@@ -633,7 +635,7 @@ fn children(expression: glance.Expression) -> List(glance.Expression) {
   }
 }
 
-/// `expression` の区間のうち、子が書き換わった所だけ差し替える。
+/// Replaces only the sub-spans of `expression` whose children were rewritten.
 fn splice(
   ctx: Ctx,
   start: Int,
@@ -676,7 +678,7 @@ fn int_compare(a: Int, b: Int) -> order.Order {
   }
 }
 
-// ── 書き換え ───────────────────────────────────────────────────────────────────
+// ── Rewriting ───────────────────────────────────────────────────────────────────
 
 fn rewrite(ctx: Ctx, expression: glance.Expression) -> Result(Out, String) {
   case match_rule(ctx, expression) {
@@ -686,7 +688,7 @@ fn rewrite(ctx: Ctx, expression: glance.Expression) -> Result(Out, String) {
         Some(result) -> result
         None ->
           case expression {
-            // `module.name` の左は module の名なので、同名の const の参照として書き換えない
+            // The LHS of `module.name` is a module alias; do not rewrite it as a same-name const reference.
             glance.FieldAccess(container: glance.Variable(..), ..) ->
               Ok(Out(text_of(ctx, expression), []))
             _ -> {
@@ -707,7 +709,7 @@ fn base_name(function: glance.Expression) -> Option(#(Option(String), String)) {
   }
 }
 
-/// 旧い構成子の呼び出しか。`#(規則, 呼び出しの引数)`。
+/// Matches a legacy constructor call, returning `#(rule, call_arguments)`.
 fn match_rule(
   ctx: Ctx,
   expression: glance.Expression,
@@ -739,7 +741,7 @@ fn match_rule(
   }
 }
 
-/// 値の引数(旧い順で位置を引く)。`Ok(None)` は引数が無い。
+/// Looks up an argument by label or legacy positional order. `Ok(None)` means omitted.
 fn arg_expr(
   arguments: List(glance.Field(glance.Expression)),
   order: List(String),
@@ -791,7 +793,7 @@ fn index_loop(items: List(String), item: String, at: Int) -> Option(Int) {
   }
 }
 
-/// 値を書き換えた字面。ショートハンドの引数(`name:`)は変数名のまま。
+/// Rewritten source text for a value; shorthand arguments (`name:`) stay as the variable name.
 fn value_text(
   ctx: Ctx,
   found: Result(glance.Expression, String),
@@ -802,7 +804,7 @@ fn value_text(
   }
 }
 
-/// 空白と、`mod.` の前置きを落として比べる。
+/// Compares expressions after stripping whitespace and leading `mod.` qualifiers.
 fn same_value(value: String, default: String) -> Bool {
   normal(value) == normal(default)
 }
@@ -858,7 +860,7 @@ fn params_of(key: String) -> List(String) {
   }
 }
 
-/// `Some(x)` なら `Ok(Some(x))`、`None` なら `Ok(None)`。
+/// Unwraps `Some(x)` -> `Ok(Some(x))` and `None` -> `Ok(None)`.
 fn unwrap_option(
   expression: glance.Expression,
 ) -> Result(Option(glance.Expression), Nil) {
@@ -899,7 +901,7 @@ fn build_rule(
   use params_out <- result.try(
     list.try_map(params, fn(field) {
       case arg_expr(arguments, r.order, field) {
-        // 1.0 の `entry.http` は prefix が必須の引数。無い宣言(prefix 検証の fixture)は空の字面で写す
+        // `entry.http` requires `prefix` in 1.0; emit `""` for legacy declarations missing it.
         None if field == "prefix" -> Ok(#(field, Out("\"\"", [])))
         None ->
           Error(r.variant <> ": the argument `" <> field <> "` is missing")
@@ -1012,7 +1014,7 @@ fn build_rule(
   Ok(Out(text, needs))
 }
 
-/// 旧い構成子に無い欄の引数は、黙って落とさず止める(`reads` は過去の版の名残で、1.0 に写す先が無いので落とす)。
+/// Fails on unknown fields instead of silently dropping them (`reads` has no 1.0 target and is dropped).
 fn unknown_labels(
   r: Rule,
   arguments: List(glance.Field(glance.Expression)),
@@ -1031,7 +1033,7 @@ fn unknown_labels(
   })
 }
 
-/// 呼び出しの値(`AuthCall` の method だけ `auth.` を前置きする)。
+/// Formats a call argument value (prefixes `auth.` onto `AuthCall` methods only).
 fn call_value(
   ctx: Ctx,
   r: Rule,
@@ -1063,7 +1065,7 @@ fn rewrite_found(
   value_text(ctx, found)
 }
 
-/// 構成子を builder に直したとき、修飾無しの import から外す名(`Http` など)。
+/// Names to remove from unqualified imports once converted to builders (e.g. `Http`).
 fn moved_names(
   r: Rule,
   _arguments: List(glance.Field(glance.Expression)),
@@ -1071,7 +1073,7 @@ fn moved_names(
   ["drop:" <> r.variant]
 }
 
-// ── 特別な式 ────────────────────────────────────────────────────────────────────
+// ── Special expressions ─────────────────────────────────────────────────────────
 
 fn special(
   ctx: Ctx,
@@ -1412,7 +1414,7 @@ fn password_policy(
   ))
 }
 
-// ── 文言 ───────────────────────────────────────────────────────────────────────
+// ── Auth text overrides ─────────────────────────────────────────────────────────
 
 fn texts_update(
   ctx: Ctx,
@@ -1532,7 +1534,7 @@ fn reason_banner(
   )
 }
 
-// ── ファイル全体 ───────────────────────────────────────────────────────────────
+// ── Whole files ─────────────────────────────────────────────────────────────────
 
 type Edit {
   Edit(start: Int, end: Int, text: String)
@@ -1548,7 +1550,7 @@ type File {
   )
 }
 
-/// path から `src/` の下の module の名(`/x/admin/src/pages/page.gleam` -> `#("/x/admin/src", "pages/page")`)。
+/// Extracts `#(src_root, module_name)` from a path under `src/` (e.g. `#("/x/admin/src", "pages/page")`).
 fn module_name(path: String) -> #(String, String) {
   let trimmed = case string.ends_with(path, ".gleam") {
     True -> string.drop_end(path, 6)
@@ -1574,7 +1576,7 @@ fn last_split(text: String, marker: String) -> Option(#(String, String)) {
   }
 }
 
-/// 全ファイルを書き換える。返りの並びは入力と同じ。
+/// Rewrites all files, preserving input order.
 pub fn migrate_files(
   files: List(#(String, String)),
 ) -> Result(List(#(String, String)), String) {
@@ -1586,7 +1588,7 @@ pub fn migrate_files(
           let #(root, name) = module_name(path)
           #(path, source, Some(File(path, source, module, root, name)))
         }
-        // 構文の誤りを確かめる入力(fixture)はそのまま残す
+        // Leave files with syntax errors untouched (e.g. negative test fixtures).
         Error(_) -> #(path, source, None)
       }
     })
@@ -1603,7 +1605,7 @@ pub fn migrate_files(
   })
 }
 
-/// 関数になる const の集合(`root|module|name`)の不動点。const が別の関数になる const を引けば、それも関数になる。
+/// Fixed-point set of constants converted into functions (`root|module|name`), propagating through references.
 fn converge(
   parsed: List(File),
   current: List(String),
@@ -1667,7 +1669,7 @@ fn refs_of(
   list.unique(list.append(local, imported))
 }
 
-/// 1 ファイルを書き換える。返りは新しい本文と、このファイルで関数になった const の key。
+/// Rewrites one file, returning the new source and the keys of constants converted into functions.
 fn migrate_file(
   file: File,
   converted: List(String),
@@ -1703,7 +1705,7 @@ fn migrate_file(
       }
     }),
   )
-  // 関数の本体
+  // Function bodies
   use fn_edits <- result.try(
     list.try_map(file.module.functions, fn(definition) {
       let f = definition.definition
@@ -1757,11 +1759,11 @@ fn apply_edits(source: String, edits: List(Edit)) -> String {
 
 type Split {
   Split(
-    /// `pub fn name()` の本体の式
+    /// Body expression of `pub fn name()`
     body: String,
-    /// 戻り値の型(旧い注釈を写すか、置き換え)
+    /// Return type annotation (copied or replaced)
     annotation: Option(String),
-    /// 続けて書く関数(`auth_connectors`)
+    /// Additional function emitted alongside (`auth_connectors`)
     extra: String,
     needs: List(String),
   )
@@ -1805,7 +1807,7 @@ fn type_span(t: glance.Type) -> glance.Span {
   }
 }
 
-/// `connectors` の中の Auth の口(`AuthCall` / `AuthTask`)を `auth_connectors()` へ分ける。
+/// Splits `AuthCall` / `AuthTask` ports from `connectors` into `auth_connectors()`.
 fn split_connectors(
   ctx: Ctx,
   c: glance.Constant,
@@ -1978,7 +1980,7 @@ fn import_edits(ctx: Ctx, needs: List(String)) -> List(Edit) {
     |> list.unique
     |> list.sort(string.compare)
   let existing = imports_of(ctx)
-  // 旧い `yumemi/auth_text` の import は、新しい `yumemi_auth/text` に差し替える
+  // Replace legacy `yumemi/auth_text` import with `yumemi_auth/text`.
   let rewritten =
     list.filter_map(ctx.module.imports, fn(definition) {
       let i = definition.definition
@@ -2033,7 +2035,7 @@ fn import_edits(ctx: Ctx, needs: List(String)) -> List(Edit) {
   list.append(rewritten, insert)
 }
 
-/// どの module の import から外すか(builder に直した構成子の元の module だけ)。
+/// Whether `name` should be dropped from `module`'s import list (only the builder's original module).
 fn drops_here(module: String, name: String) -> Bool {
   case module {
     "yumemi/server" -> True
@@ -2070,9 +2072,9 @@ fn import_text(
   }
 }
 
-/// 足す import の位置。最後の import の次の行、無ければ最初の定義の前。
+/// Insertion point for added imports: line after the last import, or before the first definition.
 fn import_position(ctx: Ctx) -> Int {
-  // glance は定義を逆順に積むので、最後の import は先頭ではなく位置の最大で選ぶ
+  // glance stores definitions in reverse order, so pick the max end offset rather than the head.
   let ends = list.map(ctx.module.imports, fn(d) { d.definition.location.end })
   case list.sort(ends, int_compare) |> list.reverse {
     [last, ..] -> last + 1

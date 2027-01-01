@@ -1,5 +1,5 @@
-//// 入口束 ── `src/gen/face.gleam` と `src/gen/entry/http.gleam`。
-//// Service × Face の route は entry の prefix と Entity / Args の型から導く。
+//// Entry bundle — generates `src/gen/face.gleam` and `src/gen/entry/http.gleam`.
+//// Derives Service x Face routes from entry prefixes and Entity / Args types.
 
 import gleam/int
 import gleam/list
@@ -20,7 +20,7 @@ pub type Output {
   Output(files: List(File), notes: List(stop.Note))
 }
 
-/// 入口 1 つ × Service 1 つの口。`path` は `{name}` の変数を持つ(registry の `:name` の手前の綴り)。
+/// A route pairing one entry and one Service. `path` uses `{name}` placeholders (before conversion to `:name` in the registry).
 pub type Route {
   Route(
     face: String,
@@ -74,7 +74,7 @@ pub fn emit(app: App, hashes: hash.Hashes) -> Output {
   }
 }
 
-/// 全入口の口(service → face の順に並べる)。面の `api.gleam` と back の `registry.mjs` が同じ表を読む。
+/// All entry routes ordered by service then face. Shared by frontend `api.gleam` and backend `registry.mjs`.
 pub fn routes(app: App) -> List(Route) {
   collect(app).0
 }
@@ -175,8 +175,8 @@ fn http_text(
   }
 }
 
-/// `src/server.gleam` を宣言した app の back の入口 ── 検査 1〜10 を順に通す(framework の dispatch)。
-/// 各検査の実体は `http_runtime.mjs`。Route の表と同じ module に置く(1 本に揃える)。
+/// Backend entry dispatch for apps declaring `src/server.gleam` — runs checks 1–10 in order.
+/// Individual check implementations live in `http_runtime.mjs`; kept here alongside the route table.
 fn dispatch_text(entries_fn: Bool) -> String {
   let checks = [
     "route", "origin", "browser", "admit", "resolve", "subject", "decode",
@@ -308,8 +308,8 @@ fn entry_allows(entry: Entry, effect: Effect) -> Bool {
   }
 }
 
-/// `src/server.gleam` の上書きがあればそれを使い、無ければ導出する。上書きの口は媒体の合う入口だけが持ち、
-/// `Internal` は口を持たない。
+/// Uses explicit overrides from `src/server.gleam` when present, otherwise derives the route.
+/// Overridden routes are only exposed on entries with a matching medium; `Internal` exposes no routes.
 fn route_for(
   app: App,
   service: Service,
@@ -352,7 +352,7 @@ fn credential_matches(
   }
 }
 
-/// `:name` → `{name}`。
+/// Converts `:name` placeholders to `{name}`.
 fn braced_path(path: String) -> String {
   path
   |> string.split("/")
@@ -518,8 +518,8 @@ fn target_for(
   }
 }
 
-/// 名前の前置きで決まらない Service の対象は、allow の Entity(root の候補)から解く。改名しない
-/// (2b-7 の裁定 2)── `schedule_*` は allow の Entity か、それを held で指す候補を採る。
+/// Resolves the target Entity for Services whose name prefix does not identify one from the allow
+/// Entity (root candidate) without renaming — e.g. `schedule_*` picks the allow Entity or one held by it.
 fn allow_entity(app: App, service: Service) -> Option(Entity) {
   case service.allow_module {
     None -> None
@@ -564,7 +564,7 @@ fn last_path(module: String) -> String {
   module |> string.split("/") |> list.last |> result.unwrap(module)
 }
 
-/// 前置きが Entity に当たらない名(`pageview_record`)は、最後の語を動詞にする。
+/// For names whose prefix does not match an Entity (e.g. `pageview_record`), treats the last word as the verb.
 fn last_word_prefix(service: Service) -> String {
   let words = string.split(service.module, "_")
   words |> list.take(list.length(words) - 1) |> string.join("_")

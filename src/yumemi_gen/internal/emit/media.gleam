@@ -1,7 +1,8 @@
-//// media の variant(0.12、51 v6「media の variant」)── app の `src/server.gleam` の `pub const media: Media` から、
-//// 面ごとに `src/gen/media.gleam` を書く。Variant の閉じた enum と、blob の key を `/` で割って各節を百分率符号化し
-//// `?v=<name>` を付けた URL を返す `url`。配る側(配信・edge cache・purge)は app のまま(別の起案)。
-//// `media` の宣言が無い app は何も書かない。名の重なり・綴り・`theme_background` の検査は `reader/cms`(第 39 条)。
+//// Media variants — generates `src/gen/media.gleam` per frontend from `pub const media: Media`
+//// in `src/server.gleam`: a closed `Variant` enum and a `url` helper that percent-encodes each
+//// `/`-delimited blob key segment and appends `?v=<name>`. Delivery (serving, edge caching, purge)
+//// stays with the app. Emits nothing when `media` is undeclared. Name collisions, spelling, and
+//// `theme_background` checks live in `reader/cms` (Article 39).
 
 import gleam/int
 import gleam/list

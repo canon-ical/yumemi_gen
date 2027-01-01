@@ -1,6 +1,6 @@
-//// yumemi-016-f3(0.16.0 の便 F3)── 生成器の依存の cache の key に、yumemi 以外の path 依存の `gleam.toml` の字が入る
-//// (F1 のゲート 2 の P1-1)。字の同じ面が別の中身の kit を指すと別の cache、同じ中身なら置き場が違っても同じ cache。
-//// key の dir だけを `yumemi_016_f3_check.mjs` で比べ、1 行 1 件の ok / NG を数える(gleam を回さない)。
+//// Generator dependency cache key includes `gleam.toml` contents of non-yumemi path dependencies.
+//// Identical faces pointing to different kits get distinct cache keys; identical kits share a key across locations.
+//// Compares cache keys via `yumemi_016_f3_check.mjs` (one ok/NG per line, without invoking gleam).
 
 import gleam/list
 import gleam/string

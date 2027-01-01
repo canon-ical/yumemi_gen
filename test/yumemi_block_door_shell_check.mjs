@@ -1,8 +1,8 @@
-// block-door(0.14.1)── `Live` の無い面の生成した shell の断片の口を node で叩く。article の fixture の写しに面の門
-// (`/article` は sign-in を要る)を足して生成器を走らせ(compile 済みの `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)、
-// 面を `gleam build` し、生成の `shell.mjs` を偽の APP で叩く。頁は `Fixed` の Article・Summary(読みは ArticleRead)・
-// Notice(`In = Nil`)を置き、Layout は SiteHeader(`Fixed`)と Feed(`Widget`)を置く。1 行 1 件の ok / NG。
-// 写しは `build/block-door-fx`(git の外)。
+// Calls the generated shell's fragment endpoint for a face without `Live` under Node.
+// Copies `article`, adds a gate (`/article` requires sign-in), runs the prebuilt generator JS,
+// builds the face with `gleam build`, and calls `shell.mjs` against a fake APP. Page places `Fixed` Article,
+// Summary (`ArticleRead`), and Notice (`In = Nil`); Layout places SiteHeader (`Fixed`) and Feed (`Widget`).
+// Emits one ok / NG per line. Work dir: `build/block-door-fx`.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -20,7 +20,7 @@ function run(command, args, cwd, log) {
   return result.status;
 }
 
-// ── 写しと生成 ─────────────────────────────────────────────────────────────────
+// ── Copy and generate ────────────────────────────────────────────────────────
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const app = path.join(work, "article");
@@ -44,8 +44,8 @@ for (const face of ["public", "admin"]) {
   fs.mkdirSync(path.join(app, face, "node_modules/.bin"), { recursive: true });
   fs.symlinkSync(path.join(root, "node_modules/.bin/esbuild"), path.join(app, face, "node_modules/.bin/esbuild"));
   fs.symlinkSync(path.join(root, "node_modules/esbuild"), path.join(app, face, "node_modules/esbuild"));
-  // gleam.toml と manifest.toml の両方の yumemi を手元の path にする(片方だけだと gleam が版を解き直し、Hex の API に
-  // 問う ── 並んだ便と同じ時間だと rate limit で落ちる。k3f と同じ形)
+  // Point `yumemi` to the local path in both `gleam.toml` and `manifest.toml` so Gleam does not
+  // re-resolve versions against the Hex API and hit rate limits.
   for (const file of ["gleam.toml", "manifest.toml"]) {
     const toml = path.join(app, face, file);
     if (fs.existsSync(toml)) fs.writeFileSync(toml, localizeYumemi(fs.readFileSync(toml, "utf8"), root));
@@ -69,14 +69,14 @@ const built = path.join(app, "public/build/dev/javascript/public");
 const gateFile = path.join(built, "gen/gate.mjs");
 const gateText = fs.readFileSync(gateFile, "utf8");
 check("gate: the face without Live skips the counting mark for x-yumemi-block", gateText.includes("if (request.headers.has(blockHeader) || !tracksPageview(context)"));
-// 数える頁の印:門は pageview を宣言しないので、build の写しの表に `/article/:slug` を入れて見る
+// Pageview counting marker: the gate does not declare pageviews, so inject `/article/:slug` into the copied table.
 fs.writeFileSync(gateFile, gateText.replace("const pageviewRoutes = [];", 'const pageviewRoutes = ["/article/:slug"];'));
 const shellText = fs.readFileSync(path.join(built, "gen/shell.mjs"), "utf8");
 check("shell: no Live machinery (no tokens, no <yumemi-live>)", !shellText.includes("withLiveToken") && !shellText.includes("x-yumemi-live") && !shellText.includes("lives:"));
 
 const shell = (await import(pathToFileURL(path.join(built, "gen/shell.mjs")).href)).default;
 
-// ── 偽の APP ──────────────────────────────────────────────────────────────────
+// ── Fake APP ─────────────────────────────────────────────────────────────────
 const article = {
   article: { slug: "42", title: "本日の記事", body: "本文", version: 1, order: 0, category: "news", tags: { keys: ["fixture"] } },
   category: { name: "news" },
@@ -141,11 +141,11 @@ const denied = await get("/article/42", { "x-yumemi-block": "summary" });
 check("fragment: the root read 403 gives 403", denied.status === 403, String(denied.status));
 mode = { read: 200, signedIn: true };
 
-// 別の頁(/status)は自分の Block だけに答える
+// Another page (`/status`) answers only for its own Blocks.
 const status = await get("/status", { "x-yumemi-block": "summary" });
 check("fragment: another page does not answer for Blocks it does not place", status.status === 404, String(status.status));
 
-// client.mjs:逃げ道に yumemi.block を渡し、`<yumemi-block>` を定める。札・socket の runtime は無い
+// `client.mjs` passes `yumemi.block` to escapes and defines `<yumemi-block>` with no badge/socket runtime.
 const client = fs.readFileSync(path.join(app, "public/priv/static/_yumemi/client.mjs"), "utf8");
 check("client.mjs (bundled): defines yumemi-block and passes yumemi.block to escapes, without the Live runtime", client.includes('customElements.define("yumemi-block"') && client.includes("yumemi:{block") && !client.includes('customElements.define("yumemi-live"') && !client.includes("WebSocket"));
 

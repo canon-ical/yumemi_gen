@@ -1,5 +1,5 @@
-//// 0.19.0 Y2 ── `yumemi new <name>`。コマンドの口で作った app を一時の dir(`build/new-test`)で生成・build・test まで
-//// 流す 1 回の走り(`yumemi_new_test_ffi.mjs`、1 行 1 件の ok / NG)と、雛形の関数 `yumemi/new/template` を直に見る。
+//// End-to-end test for `yumemi new <name>`: creates an app via the CLI entry point in a temp directory (`build/new-test`),
+//// generates, builds, and tests it (single cached run via `yumemi_new_test_ffi.mjs`), and unit-tests `yumemi_gen/new/template`.
 
 import gleam/list
 import gleam/string
@@ -41,14 +41,13 @@ pub fn new_usage_test() {
   all_ok("usage: ", 2)
 }
 
-/// 生成器 exit 0(隣の面・隣の Gleam の project を拾わない)、root の `gleam build` rc 0(types.gleam の warning 無し)、
-/// 面の `gleam build` rc 0、面の `gleam test` rc 0、面の lock ができた後の 2 回目の生成 exit 0 と面の test rc 0。
-/// どの出力にも Gleam の warning が無い(0.19.0 Y4)。
+/// Generator exits 0 (ignoring sibling faces and Gleam projects), root and face builds and tests succeed,
+/// regenerating after the face lockfile is created succeeds, and no Gleam warnings appear for the app's own files.
 pub fn new_app_runs_test() {
   all_ok("run: ", 11)
 }
 
-// ── 雛形の関数 ───────────────────────────────────────────────────────────────────
+// ── Template helpers ─────────────────────────────────────────────────────────────
 
 pub fn files_are_the_14_test() {
   template.files("hello", ">= 0.19.0 and < 0.20.0")
@@ -69,7 +68,7 @@ pub fn files_put_the_name_in_test() {
   string.contains(toml, "\nyumemi = \">= 0.19.0 and < 0.20.0\"\n")
   |> should.be_true
   let assert Ok(wrangler) = list.key_find(files, "www/wrangler.jsonc")
-  // Worker の名に `_` は使えないので `-` に
+  // Worker names cannot contain `_`, so underscores become `-`.
   string.contains(wrangler, "\"name\": \"my-app\",") |> should.be_true
   string.contains(
     wrangler,
@@ -91,7 +90,7 @@ pub fn readme_has_the_next_steps_test() {
   |> should.be_true
 }
 
-/// 名の規則(package の名)。`yumemi`・`gleam`・`gleam_…` を断るのは `yumemi new` の側(`stop: name …` の行)。
+/// Package naming rules. Reserved names (`yumemi`, `gleam`, `gleam_*`) are rejected by `yumemi new` itself.
 pub fn names_test() {
   ["hello", "my_app", "a1", "yumemi", "gleam_x"]
   |> list.all(template.package_name)

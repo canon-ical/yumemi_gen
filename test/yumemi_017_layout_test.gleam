@@ -1,7 +1,7 @@
-//// 0.17.0 ── 生成器が Service と Entity を中身で見分け、ドメインを先に置く並び(`article.gleam` + `article/publish.gleam`)を
-//// 受ける(`yumemi/gen/layout`)。旧い並びは写しも戻しも空で、生成物は 0.16.0 と byte で同じ(既存の test の期待は 1 行も
-//// 替えていない)。新しい並びの生成物が旧い並びと import の道と hash の他で同じこと・build と JS の import が通ることは
-//// `yumemi_017_layout_check.mjs`。止めは第 87〜90 条(exit 4)。
+//// Tests content-based classification of Services and Entities and domain-first layouts
+//// (`article.gleam` + `article/publish.gleam`) in `yumemi/gen/layout`. Legacy layouts leave mappings empty and
+//// preserve byte-identical output. Parity with legacy layout, build, and JS import checks live in
+//// `yumemi_017_layout_check.mjs`. Layout errors exit 4.
 
 import glance
 import gleam/list
@@ -35,29 +35,29 @@ fn all_ok(lines: List(String), count: Int) {
 
 // ── yumemi_017_layout_check.mjs ─────────────────────────────────────────────
 
-/// article と article_domain の生成物が、本当の道を鍵へ戻して hash を伏せると byte で同じ
+/// `article` and `article_domain` outputs are byte-identical after mapping real paths back to keys and masking hashes.
 pub fn new_layout_generates_the_same_files_but_the_paths_test() {
   all_ok(lines_with("same: "), 5)
 }
 
-/// article_domain の生成物に旧い道(`import entity/`・`'../service/`)が残らず、本当の道を指す
+/// `article_domain` outputs contain no legacy paths (`import entity/`, `'../service/`) and point to real paths.
 pub fn new_layout_writes_the_real_paths_test() {
   all_ok(lines_with("paths: "), 5)
 }
 
-/// Service どうしの読み(`import article/read`)が旧い並びの `import service/article_read` と同じ readAliases になる
+/// Cross-Service reads (`import article/read`) yield the same `readAliases` as legacy `import service/article_read`.
 pub fn service_to_service_reads_follow_the_import_test() {
   all_ok(lines_with("reads: "), 2)
 }
 
-/// typed_read を新しい並びへ移した写しが生成・`gleam build`・node の import を通る
+/// Domain-first copy of `typed_read` passes generation, `gleam build`, and Node imports.
 pub fn new_layout_builds_and_imports_test() {
   all_ok(lines_with("typed: "), 8)
 }
 
-// ── classify:旧い並びは何も替えない ─────────────────────────────────────────
+// ── classify: legacy layouts are unchanged ───────────────────────────────────
 
-/// `gen/fixtures` の全部(旧い並び)で `moved` は空、units は入れたものと同じ
+/// For all legacy fixtures under `gen/fixtures`, `moved` is empty and units are returned unchanged.
 pub fn old_layout_fixtures_are_left_as_they_are_test() {
   let assert Ok(names) = simplifile.read_directory("gen/fixtures")
   let checked =
@@ -78,7 +78,7 @@ pub fn old_layout_fixtures_are_left_as_they_are_test() {
   { list.length(checked) > 30 } |> should.be_true
 }
 
-/// article_domain は 12 本を鍵へ写し、写した unit の道は鍵、import も鍵(Service の `article/read` は別名 `read` を保つ)
+/// `article_domain` maps 12 modules to keys; moved unit paths and imports use keys (preserving `read` alias on `article/read`).
 pub fn new_layout_is_moved_to_the_keys_test() {
   let assert Ok(#(units, placed)) = layout.load("gen/fixtures/article_domain")
   list.length(placed.moved) |> should.equal(12)
@@ -90,14 +90,14 @@ pub fn new_layout_is_moved_to_the_keys_test() {
   let paths = list.map(units, fn(unit) { unit.path })
   list.contains(paths, "service/article_publish") |> should.be_true
   list.contains(paths, "article/publish") |> should.be_false
-  // 直下の helper `widget` は helper のまま(collection の持ち主)
+  // Top-level helper `widget` stays a helper (collection owner).
   list.contains(paths, "widget") |> should.be_true
   let assert Ok(publish) =
     list.find(units, fn(unit) { unit.path == "service/article_publish" })
   list.map(publish.module.imports, fn(item) { item.definition.module })
   |> list.contains("entity/article")
   |> should.be_true
-  // Service の import は最後の節が鍵と違うので、別名で修飾の名を保つ
+  // Service import keeps an alias to preserve the qualified name when the last segment differs from the key.
   layout.key_import(
     glance.Import(
       location: glance.Span(0, 0),
@@ -129,7 +129,7 @@ pub fn new_layout_is_moved_to_the_keys_test() {
 
 // ── relocate ────────────────────────────────────────────────────────────────
 
-/// 出口の写しの表(design §4)。字の形を限って替え、似た名(`article_x`)と鍵でない字は替えない
+/// Output path relocation table: rewrites only matching path forms, leaving similar names (`article_x`) and non-keys alone.
 pub fn relocate_rewrites_only_the_paths_test() {
   let placed =
     layout.Layout(moved: [
@@ -157,7 +157,7 @@ pub fn relocate_rewrites_only_the_paths_test() {
     ),
   ])
   layout.leftovers(files, placed) |> should.equal([])
-  // 表の外の形で旧い道が残れば生成器の不足(exit 1)
+  // Residual legacy paths in an unhandled form fail as a generator error (exit 1).
   let assert [note] =
     layout.leftovers(
       [File("src/gen/y.mjs", "import x from '../../../entity/article.mjs';")],
@@ -165,12 +165,12 @@ pub fn relocate_rewrites_only_the_paths_test() {
     )
   note.class |> should.equal(stop.NotImplemented)
   string.contains(note.text, "src/gen/y.mjs") |> should.be_true
-  // 旧い並びだけ(moved が空)なら何もしない
+  // Legacy-only layouts (`moved` is empty) are a no-op.
   layout.relocate([File("src/gen/x.gleam", gleam)], layout.Layout([]))
   |> should.equal([File("src/gen/x.gleam", gleam)])
 }
 
-// ── 止め(第 87〜90 条) ───────────────────────────────────────────────────
+// ── Layout rejection rules ───────────────────────────────────────────────────
 
 const root = "build/017-layout-stops"
 
@@ -180,7 +180,7 @@ const service_mark =
 const entity_mark =
   "pub type Blog {\n  Blog(id: Int)\n}\n\npub fn key(it: Blog) -> Int {\n  it.id\n}\n"
 
-/// `files`(src からの道, 字)だけの app を組んで生成した返り(止まれば Error の 1 行)
+/// Generates an app containing only `files` `(path_from_src, source)` and returns any error line.
 fn stopped(
   name: String,
   files: List(#(String, String)),
@@ -209,7 +209,7 @@ fn says(result: Result(Nil, String), words: List(String)) {
   |> should.equal([])
 }
 
-/// 第 87 条:予約の道(types)に Entity の印、1 つの module に両方の印
+/// Entity marker on a reserved path (`types`), or both Service and Entity markers in one module.
 pub fn both_marks_or_a_reserved_path_stop_test() {
   stopped("87_reserved", [#("types.gleam", entity_mark)])
   |> says([
@@ -222,7 +222,7 @@ pub fn both_marks_or_a_reserved_path_stop_test() {
   |> says(["src/blog.gleam", "(article 87)", "a Service mark", "an Entity mark"])
 }
 
-/// 第 88 条:`entity/` の外で入れ子の道に Entity の印
+/// Entity marker at a nested path outside `entity/`.
 pub fn a_nested_entity_stops_test() {
   stopped("88", [#("store/blog.gleam", entity_mark)])
   |> says([
@@ -232,7 +232,7 @@ pub fn a_nested_entity_stops_test() {
   ])
 }
 
-/// 第 89 条:2 つの道が同じ Service の名・同じ Entity の名
+/// Two paths resolving to the same Service name or the same Entity name.
 pub fn two_paths_of_one_name_stop_test() {
   stopped("89_service", [
     #("article_publish.gleam", service_mark),
@@ -265,7 +265,7 @@ pub fn two_paths_of_one_name_stop_test() {
   ])
 }
 
-/// 第 90 条:ER の外の module(collection)が入れ子の道
+/// Non-ER module (collection) at a nested path.
 pub fn a_nested_collection_stops_test() {
   stopped("90", [
     #("article/picture.gleam", "pub const collection: String = \"pictures\"\n"),
@@ -278,7 +278,7 @@ pub fn a_nested_collection_stops_test() {
   ])
 }
 
-/// 止めは当たった全部を 1 つの Note に並べる
+/// All triggered layout violations are collected into a single Note.
 pub fn every_stop_is_listed_at_once_test() {
   let assert Error(text) =
     stopped("all", [
@@ -289,7 +289,7 @@ pub fn every_stop_is_listed_at_once_test() {
   list.length(string.split(text, "\n")) |> should.equal(3)
 }
 
-/// 型の名でなく String の `service`、自分の型でない引数の `key` は helper のまま(止めず、鍵へも写さない)
+/// A String `service` or a `key` taking another type remains a helper (neither rejected nor mapped).
 pub fn helpers_with_like_names_are_not_marks_test() {
   let helper =
     "pub const service: String = \"x\"\n\npub fn key(x: Int) -> Int {\n  x\n}\n\nfn path_key(it: Util) -> Int {\n  0\n}\n\npub type Util {\n  Util\n}\n"
@@ -301,14 +301,14 @@ pub fn helpers_with_like_names_are_not_marks_test() {
   placed.moved |> should.equal([])
   list.map(units, fn(unit) { #(unit.path, layout.kind(unit)) })
   |> should.equal([#("article/util", layout.Other)])
-  // 止めは layout から出ない(types.gleam が無いので reader の不足で止まる)
+  // Error does not come from layout (fails in reader because `types.gleam` is missing).
   let assert Error(note) = yumemi_gen.generate(dir)
   stop.code(note.class) |> should.equal(3)
 }
 
-// ── 印の取りこぼしの警告と、止めの文言の本当の道 ─────────────────────────────
+// ── Missed-marker warning and real paths in diagnostics ──────────────────────
 
-/// fixture を `build/017-layout-stops/<名>` へ写し、`edit` で src を替えて生成した返り
+/// Copies fixture to `build/017-layout-stops/<name>`, applies `edit` to src, and generates.
 fn generate_copy(
   fixture: String,
   name: String,
@@ -336,9 +336,9 @@ fn drop_effect(path: String) -> Nil {
   )
 }
 
-/// P1-2:`service/`・`entity/` の外で `pub const effect` を持つのに Service の印が無い module(注釈が型の別名・注釈が無い)は
-/// exit 0 の警告で本当の道を名指す。印のある Service・旧い並びの Service・effect の無い helper には出ず、旧い並びの app の
-/// 生成物は警告の他は替わらない
+/// Modules outside `service/` and `entity/` with `pub const effect` but missing a Service marker (type alias or unannotated)
+/// emit an exit-0 warning naming the real path. Marked Services, legacy Services, and helpers without `effect` do not warn;
+/// legacy app output is otherwise unchanged.
 pub fn an_effect_without_the_mark_is_named_test() {
   let assert Ok(#(base_files, base_notes)) =
     generate_copy("article", "unmarked", fn(_) { Nil })
@@ -373,8 +373,8 @@ pub fn an_effect_without_the_mark_is_named_test() {
     #(stop.Warning, [], Ok("src/bare")),
   ])
   stop.worst(notes) |> should.equal(0)
-  // 警告を除けば notes は元のまま。`_diagnostics.txt` の他の生成物は、src の hash(足した module の分だけ替わる)を伏せると
-  // byte で同じ
+  // Aside from the warning, notes are unchanged. Other outputs match byte-for-byte once the src hash
+  // (changed by the added module) is masked.
   list.filter(notes, fn(note) { !list.contains(warned, note) })
   |> should.equal(base_notes)
   let masked = fn(files: List(types.File)) {
@@ -386,15 +386,15 @@ pub fn an_effect_without_the_mark_is_named_test() {
     })
   }
   masked(files) |> should.equal(masked(base_files))
-  // 旧い並びの元の app には 1 行も出ない
+  // No warning is emitted for the original legacy app.
   list.filter(base_notes, fn(note) {
     string.contains(note.text, "no Service mark")
   })
   |> should.equal([])
 }
 
-/// P1-3:移した Service の止めは本当の道(`article/publish`)で出る。旧い並び(`moved == []`)は字が替わらない。
-/// 鍵の前後が道の字に続く所は替えない
+/// Errors for moved Services report the real path (`article/publish`); legacy layouts (`moved == []`) are unchanged.
+/// Do not rewrite keys that are embedded inside a longer path identifier.
 pub fn a_moved_module_is_named_by_its_real_path_test() {
   let assert Error(new) =
     generate_copy("article_domain", "relocated_new", fn(src) {

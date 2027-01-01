@@ -1,10 +1,11 @@
-//// App 側認証生成物(spec-02)── `app.server.auth != None` のときだけ以下を生成・補完する。
-//// `app.server.auth == None` のアプリでは一切発火せず、既存 `gen/fixtures` は 1 バイトも変わらない。
+//// App-side authentication artifacts — generated/filled in only when `app.server.auth != None`.
+//// Nothing is emitted when `app.server.auth == None`, leaving existing fixtures byte-for-byte unchanged.
 ////
-//// - `db/framework/credential_floor.sql` / `db/framework/session.sql` (冪等 DDL。既存 uuid `subject_id` を text へ拡張)
-//// - 既定 `framework/*` SQL(`credential_floor`, `session_issue`, `session_revoke`, `session_revoke_party`,
-////   `session_onboard`, `session_subject_staff`, `session_resolve_staff`, および `SessionMcp` 時の `grant_subjects`, `grant_resolve`)
-//// - 未宣言時の `ReadSession` / `SwitchSubject` attached route 自動補完(`with_defaults`)
+//// - `db/framework/credential_floor.sql` / `db/framework/session.sql` (idempotent DDL; widens uuid `subject_id` to text)
+//// - Default `framework/*` SQL (`credential_floor`, `session_issue`, `session_revoke`, `session_revoke_party`,
+////   `session_onboard`, `session_subject_staff`, `session_resolve_staff`, plus `grant_subjects` and
+////   `grant_resolve` when `SessionMcp` is enabled)
+//// - Automatic synthesis of default `ReadSession` / `SwitchSubject` attached routes when undeclared (`with_defaults`)
 
 import gleam/int
 import gleam/list
@@ -18,7 +19,7 @@ import yumemi_gen/internal/model.{type App, type Entity, type Prop}
 import yumemi_gen/internal/naming
 import yumemi_gen/internal/storage
 
-// ── 公開 API ───────────────────────────────────────────────────────────────
+// ── Public API ───────────────────────────────────────────────────────────────
 
 pub fn files(app: App) -> List(File) {
   case app.server.auth {
@@ -73,7 +74,7 @@ pub fn queries(app: App) -> List(#(String, String)) {
   }
 }
 
-/// `ReadSession` / `SwitchSubject` 未宣言時に既定の attached route と role を合成する。
+/// Synthesizes default attached routes and roles when `ReadSession` / `SwitchSubject` are undeclared.
 pub fn with_defaults(app: App) -> App {
   case app.server.auth {
     None -> app
@@ -322,7 +323,7 @@ CREATE INDEX IF NOT EXISTS auth_task_created_at
   )
 }
 
-// ── Subject メタデータ導出 ─────────────────────────────────────────────────
+// ── Subject metadata derivation ──────────────────────────────────────────────
 
 type SubjectMeta {
   SubjectMeta(
@@ -502,7 +503,7 @@ fn sql_literal(text: String) -> String {
   "'" <> string.replace(text, "'", "''") <> "'"
 }
 
-// ── 既定 SQL テンプレート ──────────────────────────────────────────────────
+// ── Default SQL templates ────────────────────────────────────────────────────
 
 fn credential_floor_sql() -> String {
   let f = schema.framework
@@ -1002,7 +1003,7 @@ FROM resolved r;
 "
 }
 
-// ── `framework.auth_task` SQL(spec-02) ─────────────────────────────────────
+// ── `framework.auth_task` SQL ────────────────────────────────────────────────
 
 fn auth_task_insert_sql() -> String {
   let f = schema.framework

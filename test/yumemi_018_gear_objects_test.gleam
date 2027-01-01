@@ -1,12 +1,12 @@
-//// 0.18.0 Y1 ── gear の DO を gear の `gleam.toml` の `[yumemi.targets.workers]` に `durable_objects = [{ class, adapter, methods }]`
-//// で宣言する(設計は契約 2026-12-02_10 の D0 §1)。
+//// Gear Durable Objects declared under `[yumemi.targets.workers]` in the gear's `gleam.toml`
+//// as `durable_objects = [{ class, adapter, methods }]`.
 ////
-//// (1) 宣言 → Workers の殻(`shell.mjs`)に import と export。Lambda の殻と他の生成物には出ない。Lambda だけの app には出ない
-//// (2) 第 55 条:項の形と adapter の在処(`yumemi gear check` と app の生成の両方)
-//// (3) 第 85 条:gear の間の名の重なり、`YumemiLive`・`AppSystem`・`systems` の入口の class との重なり
+//// (1) Declarations emit import and export in the Workers shell (`shell.mjs`), not in Lambda or other outputs.
+//// (2) Validation of entry shape and adapter location (both `yumemi gear check` and app generation).
+//// (3) Name collisions across gears and with shell classes (`YumemiLive`, `AppSystem`, `systems` entries).
 ////
-//// 宣言の無い app の生成物が 0.17.1 と byte で同じことは、便の results(`gen/fixtures` の全 app を基点と今の生成器で
-//// 生成し直した木の `diff -r`)。
+//// Apps without gear DO declarations remain byte-identical.
+//// 
 
 import gleam/list
 import gleam/option
@@ -29,7 +29,7 @@ fn remove_app(dir: String) -> Nil
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "edit")
 fn edit(dir: String, path: String, from: String, to: String) -> Bool
 
-// ── 置き場 ───────────────────────────────────────────────────────────────────
+// ── Helpers ──────────────────────────────────────────────────────────────────
 
 const base = "build/y018"
 
@@ -48,7 +48,7 @@ fn gear_toml(name: String, yumemi: String) -> String {
   <> yumemi
 }
 
-/// gear `g` 1 つ(`build/y018/<case>/g`、lock 無し)。返りは gear の dir。
+/// Creates a single gear `g` at `build/y018/<case>/g` (no lock). Returns the gear dir.
 fn lone_gear(case_: String, yumemi: String, files: List(#(String, String))) {
   let dir = base <> "/" <> case_
   let _ = simplifile.delete(dir)
@@ -57,7 +57,7 @@ fn lone_gear(case_: String, yumemi: String, files: List(#(String, String))) {
   dir <> "/g"
 }
 
-/// app 1 つと gear(`#(名, [yumemi.targets.workers] の中身, Workers の module の字)`)を path の依存で並べる。返りは app の dir。
+/// Creates an app and path-dependent gears `#(name, workers_table_body, workers_module_src)`. Returns the app dir.
 fn app_with_gears(
   case_: String,
   gears: List(#(String, String, String)),
@@ -88,7 +88,7 @@ fn texts(notes: List(Note)) -> List(String) {
   list.map(notes, fn(note) { note.text })
 }
 
-/// `parts` を全部含む行が 1 つある
+/// True if there is a single line containing all `parts`.
 fn expect(notes: List(Note), parts: List(String)) -> Nil {
   let found =
     list.any(notes, fn(note) {
@@ -107,7 +107,7 @@ fn clean(notes: List(Note)) -> Nil {
   texts(notes) |> should.equal([])
 }
 
-/// gear の条(第 53〜57・85・86 条)の行だけ
+/// Filters diagnostics to gear validation lines only.
 fn clause(notes: List(String)) -> List(String) {
   list.filter(notes, fn(line) {
     list.any(
@@ -130,11 +130,11 @@ const adapter_js = "export class EgressAdapter {\n  get() { return 1; }\n}\n"
 const one_object =
   "durable_objects = [\n  { class = \"EgressDo\", adapter = \"EgressAdapter\", methods = [\"get\"] },\n]\n"
 
-// ── (1) 殻への出し方 ──────────────────────────────────────────────────────────────
+// ── (1) Shell emission ───────────────────────────────────────────────────────
 
 const fixture = "gen/fixtures/lambda_target"
 
-/// gear `heaven`(sample の heaven と同じ形:Workers の module に DO の adapter、Lambda の module は直の取り込み)
+/// Gear `heaven` (Workers module with a DO adapter; Lambda module handles ingestion directly).
 fn heaven_files(objects: String) -> List(#(String, String)) {
   [
     #(
@@ -166,7 +166,7 @@ const heaven_row =
 const both_targets =
   "pub const targets: List(server.Target) = [\n  server.Workers,\n  server.Lambda(faces: []),\n]\n"
 
-/// lambda_target の写しに gear `heaven` を lock で足し、指し先の宣言を `targets` に替えて生成した (file, notes)
+/// Copies `lambda_target`, adds gear `heaven` via lock, replaces `targets`, and returns `(files, notes)`.
 fn generated(
   objects: String,
   targets: String,
@@ -195,8 +195,8 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   text
 }
 
-/// Workers の殻に gear の adapter の import と class の export が出る(字は 0.17 の app の `durable_objects` と同じ)。
-/// import は queue_runtime の import の後、export は YumemiLive の export の後。Lambda の殻と他の生成物には出ない
+/// Workers shell emits the gear adapter import and class export (matching app `durable_objects` format):
+/// import after `queue_runtime`, export after `YumemiLive`. Absent from Lambda shell and other outputs.
 pub fn gear_objects_go_to_the_workers_shell_only_test() {
   let #(files, notes) = generated(heaven_objects, both_targets)
   clause(notes) |> should.equal([])
@@ -215,7 +215,7 @@ pub fn gear_objects_go_to_the_workers_shell_only_test() {
     string.split_once(workers, "export { YumemiLive } from '")
   string.contains(after_live, "export const SampleHeavenEgressDo=")
   |> should.be_true
-  // adapter の import が Workers の module を引くので、指し先ごとの module の import は足さない
+  // Because the adapter import already pulls in the Workers module, no extra per-target module import is added.
   string.contains(workers, "import '../../heaven/egress_do.mjs';")
   |> should.be_false
   let lambda = text_of(files, "src/gen/shell.lambda.mjs")
@@ -234,7 +234,7 @@ pub fn gear_objects_go_to_the_workers_shell_only_test() {
   })
 }
 
-/// 指し先を書かない app(Workers と読む)も同じ export を出す
+/// Apps without explicit `targets` (defaulting to Workers) emit the same export.
 pub fn workers_app_exports_gear_objects_test() {
   let #(files, notes) = generated(heaven_objects, "")
   clause(notes) |> should.equal([])
@@ -245,7 +245,7 @@ pub fn workers_app_exports_gear_objects_test() {
   |> should.be_true
 }
 
-/// Lambda だけの app は gear の DO を出さない(殻は Lambda だけ)
+/// Lambda-only apps do not emit gear DOs (only the Lambda shell is generated).
 pub fn lambda_only_app_has_no_gear_objects_test() {
   let #(files, notes) =
     generated(
@@ -261,7 +261,7 @@ pub fn lambda_only_app_has_no_gear_objects_test() {
   })
 }
 
-/// 並びは gear の名の順、gear の中は宣言の順。同じ adapter を 2 つの class が使うと import は 1 行
+/// Ordered by gear name, then declaration order. Two classes sharing one adapter emit a single import line.
 pub fn gear_objects_follow_gear_name_then_declaration_order_test() {
   let dir =
     app_with_gears("order", [
@@ -285,9 +285,9 @@ pub fn gear_objects_follow_gear_name_then_declaration_order_test() {
   ])
 }
 
-// ── (2) 第 55 条 ────────────────────────────────────────────────────────────────
+// ── (2) Entry shape and adapter validation ───────────────────────────────────
 
-/// gear check で `[yumemi.targets.workers]` の中身 `table` と Workers の module の字 `js` を当てた行
+/// Runs `gear check` with `[yumemi.targets.workers]` body `table` and Workers module source `js`.
 fn checked(case_: String, table: String, js: String) -> List(Note) {
   lone_gear(case_, "\n[yumemi.targets.workers]\nmodule = \"w\"\n" <> table, [
     #("src/w.mjs", js),
@@ -297,7 +297,7 @@ fn checked(case_: String, table: String, js: String) -> List(Note) {
 
 pub fn article_55_passes_a_well_formed_declaration_test() {
   checked("a55_ok", one_object, adapter_js) |> clean
-  // 名指しの export の 3 つの形(class・const・{ … as … })
+  // Three named export forms: `class`, `const`, and `{ ... as ... }`.
   checked(
     "a55_ok_forms",
     "durable_objects = [\n  { class = \"A\", adapter = \"AA\", methods = [\"x\"] },\n  { class = \"B\", adapter = \"BB\", methods = [\"x\"] },\n  { class = \"C\", adapter = \"CC\", methods = [\"x\"] },\n]\n",
@@ -460,7 +460,7 @@ pub fn article_55_stops_repeated_names_in_one_gear_test() {
   ])
 }
 
-/// adapter は Workers の module が名指しで export する。`export *`・注釈の中の export・別の名の export は数えない
+/// Adapters must be named exports from the Workers module; `export *`, commented exports, and wrong names do not count.
 pub fn article_55_stops_an_adapter_the_module_does_not_export_test() {
   let missing = fn(case_, js) {
     checked(case_, one_object, js)
@@ -481,7 +481,7 @@ pub fn article_55_stops_an_adapter_the_module_does_not_export_test() {
   )
 }
 
-/// app の生成でも同じ第 55 条が出る(gear check と同じ行)
+/// App generation reports the exact same validation diagnostics as `gear check`.
 pub fn article_55_also_stops_the_app_generation_test() {
   let dir =
     app_with_gears("a55_app", [
@@ -496,13 +496,13 @@ pub fn article_55_also_stops_the_app_generation_test() {
     "g/gleam.toml: the methods of item 1 of [yumemi.targets.workers] durable_objects are empty",
     "(article 55)",
   ])
-  // 誤りのある gear の DO は殻へ出さない
+  // Invalid gear DOs are not emitted into the shell.
   gear.objects(notes_app(), dir) |> should.equal([])
 }
 
-// ── (3) 第 85 条 ────────────────────────────────────────────────────────────────
+// ── (3) Name collision checks ────────────────────────────────────────────────
 
-/// notes の fixture(指し先を書かない ── Workers と読む)の app
+/// `notes` fixture app (no `targets` — defaults to Workers).
 fn notes_app() -> model.App {
   let assert Ok(units) = source.load("gen/fixtures/notes")
   let assert Ok(app) = reader.read(units)
@@ -583,7 +583,7 @@ pub fn article_85_stops_names_of_the_shell_entrypoints_test() {
     "durable_objects: the class \"CrmRead\" collides with the entry class of crm_read in systems",
     "(article 85)",
   ])
-  // adapter の名も殻の名と重ねられない
+  // Adapter names also cannot collide with shell names.
   let adapter_dir =
     app_with_gears("a85_reserved_adapter", [
       #(
@@ -599,7 +599,7 @@ pub fn article_85_stops_names_of_the_shell_entrypoints_test() {
   ])
 }
 
-/// Lambda だけの app は殻が DO を出さないので、名の重なりも見ない
+/// Lambda-only apps emit no DOs, so name collisions are not checked.
 pub fn article_85_does_not_apply_to_a_lambda_only_app_test() {
   let dir =
     app_with_gears("a85_lambda_only", [

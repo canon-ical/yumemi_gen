@@ -1,19 +1,19 @@
 import { readdirSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { toList } from "../gleam.mjs";
+import { arrayOf, listOf } from "./internal/list_ffi.mjs";
 
-/** glance の位置は JS の文字列の添字(UTF-16)。`start`..`end` の部分。 */
+/** Slice `text` using JS UTF-16 code unit indices (`start`..`end`), matching glance spans. */
 export function slice(text, start, end) {
   return text.slice(start, end);
 }
 
-/** UTF-16 の長さ(glance の位置と同じ数え方)。 */
+/** Length in UTF-16 code units, matching glance span offsets. */
 export function utf16_length(text) {
   return text.length;
 }
 
-/** `dir` の下の `.gleam` を再帰で集める(`build`・`node_modules`・`.git` と、生成物の `src/gen` は除く)。 */
+/** Recursively collect `.gleam` files under `dir`, excluding `build`, `node_modules`, `.git`, and generated `src/gen`. */
 export function gleam_files(dir) {
   const found = [];
   const walk = (current) => {
@@ -42,12 +42,12 @@ export function gleam_files(dir) {
     }
   };
   walk(dir);
-  return toList(found);
+  return listOf(found);
 }
 
-/** `gleam format <files>`。成功なら true。 */
+/** Run `gleam format <files>`; returns true on success. */
 export function format_files(files) {
-  const list = files.toArray();
+  const list = arrayOf(files);
   if (list.length === 0) return true;
   const out = spawnSync("gleam", ["format", ...list], { encoding: "utf8" });
   if (out.status !== 0) {

@@ -1,9 +1,9 @@
-//// yumemi-019-y4(0.19.0 の便 Y4)── 生成器が exit 0 で通したのに wrangler の build で落ちる形を塞ぐ。
-//// wake の Service 名の頭の語を落とした残りと読みが同じ 2 つ(`note_wake` と `memo_wake` の `due`)は、短い仕事の名が
-//// どちらも `wakeDue` になり、`cron_runtime.mjs` に同じ関数が 2 つ出ていた(`The symbol "wakeDue" has already been
-//// declared`)。ぶつかる仕事だけ Service の名の全体 + 読みの名にする。ぶつからない app の名は変わらない
-//// (both_targets の `wakeDue`、`yumemi_016_b5_test` の `publishDue`、fixture の生成物は
-//// `gen/scripts/regen-fixture.mjs --check`)。
+//// Prevents duplicate `wakeDue` function declarations in `cron_runtime.mjs` that pass generation but fail wrangler build.
+//// When two wake Services share the same suffix after dropping the leading word and the same read (e.g. `note_wake`
+//// and `memo_wake` with `due`), both shortened to `wakeDue`. Only colliding jobs switch to the full Service name + read.
+//// Non-colliding apps keep their existing short names (e.g. `wakeDue` in `both_targets`, `publishDue` in
+//// `yumemi_016_b5_test`).
+//// 
 
 import gleam/list
 import gleam/string
@@ -37,7 +37,7 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   text
 }
 
-/// 何回出るか
+/// Counts non-overlapping occurrences.
 fn count(text: String, part: String) -> Int {
   list.length(string.split(text, part)) - 1
 }
@@ -55,9 +55,9 @@ fn write(dir: String, path: String, text: String) -> Nil {
   Nil
 }
 
-/// both_targets の写しで生成し、生成物を写しに書いたうえで `bundled` を esbuild で束ねる。`twin` が True なら、`note_wake` と
-/// 同じ形の Service `memo_wake`(★ の module と SQL)を足し、`wakes` に `memo_wake` の `due` を足す。
-/// (生成物, notes の行, 束ねの出力)
+/// Copies `both_targets`, generates, writes outputs, and bundles `bundled` with esbuild. When `twin` is true,
+/// adds a `memo_wake` Service mirroring `note_wake` and registers its `due` wake.
+/// Returns `(generated_files, notes, bundle_output)`.
 fn generated_and_bundled(
   twin: Bool,
 ) -> #(List(#(String, String)), List(String), String) {
@@ -95,13 +95,13 @@ fn generated_and_bundled(
   #(files, list.map(notes, stop.line), out)
 }
 
-/// 名のぶつかる 2 つの wake:仕事は `noteWakeDue` と `memoWakeDue`、両方の殻はその名で import して呼び、生成した cron の JS
-/// と殻は esbuild で束ねられる(同じ名の宣言が無い)。
+/// Two colliding wakes become `noteWakeDue` and `memoWakeDue`; both shells import and call those names,
+/// and the generated cron JS and shells bundle cleanly with esbuild (no duplicate declarations).
 pub fn colliding_wakes_get_distinct_job_names_test() {
   let #(files, notes, out) = generated_and_bundled(True)
   list.filter(notes, fn(line) { !string.starts_with(line, "[exit 0 ") })
   |> should.equal([])
-  // 束ねは名の照らしより先に見る(壊した生成器で、esbuild が同じ名の宣言を捕まえることを確かめられるように)
+  // Check bundling before name assertions so a broken generator is caught by esbuild's duplicate declaration error.
   string.split(out, "\n")
   |> should.equal(list.map(bundled, fn(path) { "ok " <> path }))
   let cron = text_of(files, "src/gen/cron_runtime.mjs")
@@ -137,8 +137,8 @@ pub fn colliding_wakes_get_distinct_job_names_test() {
   |> should.be_true
 }
 
-/// 名を替えるのはぶつかる仕事だけ:1 つだけの wake(both_targets のまま)は短い名 `wakeDue` のままで、cron の JS と両方の殻は
-/// commit した fixture と 1 字も変わらず、束ねられる。
+/// Only colliding jobs are renamed: a single wake (`both_targets`) keeps `wakeDue`, matching the committed fixture
+/// byte-for-byte and bundling cleanly.
 pub fn single_wake_keeps_the_fixture_test() {
   let #(files, _, out) = generated_and_bundled(False)
   bundled
@@ -155,8 +155,8 @@ pub fn single_wake_keeps_the_fixture_test() {
   |> should.equal(list.map(bundled, fn(path) { "ok " <> path }))
 }
 
-/// 長い名でもまだぶつかる仕事(`x_a_b` + `c` と `x_a` + `b_c` はどちらも `xABC`)は exit 4 で止まる。`Rekey` の `rekeyS` と
-/// `EachDue(x_rekey, s)` は `EachDue` の方が長い名になって解ける。
+/// Jobs that still collide even with full names (`x_a_b` + `c` vs `x_a` + `b_c` -> `xABC`) stop with exit 4.
+/// A `Rekey` job `rekeyS` and `EachDue(x_rekey, s)` disambiguate by lengthening `EachDue`.
 pub fn job_names_that_still_collide_stop_test() {
   back.job_names([
     model.EachDue(service: "x_a_b", query: "c"),

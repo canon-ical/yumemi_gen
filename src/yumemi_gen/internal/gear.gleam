@@ -1,34 +1,32 @@
-//// gear の条文(0.16.0、第 53〜57 条、yumemi-016-g1。第 85・86 条と殻への配りは yumemi-016-g3)。設計の正典は tech `_drafts/yumemi-lambda/design.v0.md` の
-//// 「新しい条文」「gear ── 印と出どころは kit に揃え…」「gear の JS の走査」。
+//// Gear validation rules (articles 53-57, 85, and 86) and shell wiring helpers.
 ////
-//// gear は `gleam.toml` の `[yumemi] gear = true` を書いた Gleam package で、app の lock(無ければ `gleam.toml` の
-//// path を辿った閉包)に載る物を gear と読む。lock の読みは `gen_ffi.mjs` の `locked_packages` の返りに乗せ、読めない
-//// package は gear か見分けられないので止める(Hex の package と yumemi の `gleam.toml` が `gleam deps download` の前で
-//// 無いのは止めない ── Hex の gear は取ってきた後に第 53 条が止める)。gear を使わない app は 1 行も出さない。
+//// A gear is a local or git Gleam package declaring `[yumemi] gear = true` in `gleam.toml`,
+//// discovered from the app's lockfile (or path dependency closure when no lockfile exists).
+//// Unreadable packages fail closed because the generator cannot tell whether they are gears
+//// (Hex packages and `yumemi` before `gleam deps download` are exempt; Hex gears are rejected
+//// once downloaded). Apps without gears emit no diagnostics.
 ////
-//// | 条 | 止めるもの | exit |
+//// | Article | Rejects | exit |
 //// |---|---|---|
-//// | 第 53 条 | gear の source が hex、app の lock の読めない package | 4 |
-//// | 第 54 条 | gear の module の `pub const service`・`collection`・`allow` | 4 |
-//// | 第 55 条 | gear の指し先(`targets`・指し先ごとの module)が app の宣言した指し先を覆わない、`targets` を書かない gear の Workers の部品、指し先の書き方、gear の DO(`[yumemi.targets.workers]` の `durable_objects`、0.18.0)の項の形と adapter の在処 | 4(module の file が無いのは 3) |
-//// | 第 56 条 | gear の JS(と Gleam の `@external`)の import が gear の中・`yumemi/server/target.mjs`・許しの表の外、指し先の外の部品、env の読み(Workers の部品を許す file では env を丸ごと変数に入れる形と `process.env`、契約だけの file では `<式>.env.<名>`・素の `env.<名>`・分割代入・別名・`process.env`)。gear が Gleam で import する gear でない local・git の package にも同じ走査を当てる | 4 |
-//// | 第 57 条 | `x.secret("…")`・`x.vars("…")` の引数が字の literal | 4 |
-//// | 第 85 条 | app の `"<gear>:<道>"` の道が読めない・file が無い(exit 3)、両方の殻が引く `Hook`・`Fetch`・`Pure` が app の指し先の 1 つだけの module を指す(`<gear>` が lock の gear でないのは第 53 条)、gear の DO の class・adapter の名が gear の間で重なる・`YumemiLive`・`AppSystem`・`systems` の入口の class と重なる(0.18.0) | 4 |
-//// | 第 86 条 | 指し先ごとの module の範囲(module の file と、`.gleam` の module ならその `@external` の FFI)の file を、範囲の違う file が import する(Lambda の module → Workers の module、指し先に依らない file → 指し先ごとの module) | 4 |
+//// | 53 | Hex-sourced gear or unreadable package in app lockfile | 4 |
+//// | 54 | `pub const service`, `collection`, or `allow` inside a gear module | 4 |
+//// | 55 | Gear targets/modules fail to cover app targets, Workers APIs without `targets`, malformed target tables, or invalid Durable Object declarations | 4 (3 if missing module file) |
+//// | 56 | Gear JS / `@external` imports outside the gear, `yumemi/server/target.mjs`, or allowlist; out-of-target APIs; disallowed env reads (also scans non-gear local/git deps imported by the gear) | 4 |
+//// | 57 | String literal arguments passed to `x.secret("...")` / `x.vars("...")` | 4 |
+//// | 85 | Invalid or missing `"<gear>:<path>"` reference (exit 3), shared hook/fetch/pure pointing at a single-target module, or colliding Durable Object class/adapter names | 4 |
+//// | 86 | Target-specific module file (or its `@external` FFI) imported by a file with a different target scope | 4 |
 ////
-//// 殻への配り(G3):app の `Hook`・`Fetch`・`Pure` の `module` に `"<gear>:<道>"` を書くと、生成物は gear の
-//// build(`'../../<gear>/<道>.mjs'`)を import する(`import_path`)。gear の指し先ごとの module は、app の宣言した指し先の殻
-//// だけが import する(`shell_modules` ── Workers の module は `shell.mjs`、Lambda の module は `shell.lambda.mjs`)。
-//// gear の DO(0.18.0)は gear の `gleam.toml` の `[yumemi.targets.workers]` に `durable_objects = [{ class, adapter, methods }]`
-//// で宣言し、Workers を宣言した app の `shell.mjs` だけが adapter を import して `durableObject` で包み、class の名で export
-//// する(`objects`)。app の `server.gleam` からは書かない。binding と wrangler の登録は app が手で書く。
+//// Shell wiring: `"<gear>:<path>"` in `Hook`/`Fetch`/`Pure` resolves to `'../../<gear>/<path>.mjs'`.
+//// Target-specific gear modules are imported only by the matching shell (`shell.mjs` for Workers,
+//// `shell.lambda.mjs` for Lambda). Durable Objects declared under `[yumemi.targets.workers]` as
+//// `durable_objects = [{ class, adapter, methods }]` are wrapped with `durableObject` and exported
+//// only from `shell.mjs` when Workers is enabled; bindings and wrangler config remain app-managed.
 ////
-//// 走査(`scan`・`workers_parts`)は字を読む検査で、別名に入れて呼ぶ形(`const b = env.X; b.get()`)は抜ける。app の ★ の
-//// 警告(C4b、条でない exit 0 の行)も同じ `workers_parts` を呼ぶ。
+//// Lexical scanning (`scan`, `workers_parts`) inspects source text directly and does not track
+//// aliasing (`const b = env.X; b.get()`). App override warnings reuse `workers_parts`.
 ////
-//// `yumemi gear check`(G2)は `gleam run -m yumemi_gen/gear -- --gear <gear の dir>` で、gear 1 つに app に依らない条
-//// (第 54・56・57 条、第 55 条の指し先の書き方)を当てる(`gear_check`)。gear の lock の package には app の生成と同じ
-//// 第 53 条を当てる。exit は生成器と同じ(0・3・4・5)。
+//// `yumemi gear check` (`gear_check`) runs target-independent checks (articles 54, 56, 57,
+//// target syntax in article 55, and article 53 on the gear's own lockfile).
 
 import argv
 
@@ -98,7 +96,7 @@ fn absolute(dir: String) -> String
 @external(javascript, "../gen_ffi.mjs", "halt")
 fn halt(code: Int) -> Nil
 
-// ── 入口(`yumemi gear check` が gear の dir で呼ぶ)─────────────────────────────────────
+// ── Entrypoint (invoked by `yumemi gear check` inside a gear directory) ─────
 
 pub fn main() {
   case argv.load().arguments {
@@ -127,28 +125,29 @@ pub fn main() {
   }
 }
 
-// ── 走査 ───────────────────────────────────────────────────────────────────
+// ── Scanning ────────────────────────────────────────────────────────────────
 
-/// 走査で拾った 1 つ。`kind` は "import"(`text` は指し先、読めなければ "?")・"workers"(Workers の部品)・
-/// "env"(`x.env.<名>`・`x.env[…]`・`process.env` の読み)・"name"(`secret("…")`・`vars("…")` の字の literal)。
+/// One lexical scan hit. `kind` is `"import"` (`text` is specifier or `"?"` if unreadable),
+/// `"workers"` (Workers runtime API), `"env"` (`x.env.<name>`, `x.env[...]`, `process.env`),
+/// or `"name"` (string literal argument to `secret(...)`/`vars(...)`).
 pub type Finding {
   Finding(line: Int, kind: String, text: String)
 }
 
-/// JS の字の走査(注釈と文字列の中身を外した字で読む)。
+/// Lexical scan of JS source (comments and string contents stripped before matching).
 pub fn scan(text: String) -> List(Finding) {
   scan_js(text)
   |> list.map(fn(row) { Finding(line: row.0, kind: row.1, text: row.2) })
 }
 
-/// Workers の部品だけ(`cloudflare:*` の import を含む)を `#(行, 字)` で。app の ★ の警告(条でない exit 0 の行)が呼ぶ。
+/// Returns only Workers API hits (including `cloudflare:*` imports) as `#(line, text)`. Reused for app override warnings.
 pub fn workers_parts(text: String) -> List(#(Int, String)) {
   scan_workers(text)
 }
 
-// ── 読み ───────────────────────────────────────────────────────────────────
+// ── Reading ─────────────────────────────────────────────────────────────────
 
-/// app の lock の 1 つの package と、gear の印。
+/// One package entry from the app lockfile along with its gear metadata.
 pub type Package {
   Package(
     name: String,
@@ -156,25 +155,25 @@ pub type Package {
     dir: String,
     /// `[yumemi] gear = true`
     gear: Bool,
-    /// `[yumemi] targets = [..]`(書いていなければ None)
+    /// `[yumemi] targets = [..]` (`None` when omitted)
     targets: option.Option(List(String)),
-    /// 指し先ごとの module(`[yumemi.targets.<指し先>] module = "…"`)
+    /// Per-target module path (`[yumemi.targets.<target>] module = "..."`)
     modules: List(#(String, String)),
     unreadable: String,
     toml_missing: Bool,
-    /// lock の requirements(gear 自身なら直接の依存の名)
+    /// Lockfile requirements (direct dependency names when inspecting the gear itself)
     requirements: List(String),
-    /// `[yumemi.targets.<指し先>]` の表の読めない理由(第 55 条)
+    /// Parse error message for `[yumemi.targets.<target>]` (article 55)
     targets_unreadable: String,
-    /// gear の DO(0.18.0、`[yumemi.targets.workers]` の `durable_objects`):`#(class, adapter, methods)`。項の形の誤りが
-    /// 1 つでもあれば []
+    /// Durable Objects declared under `[yumemi.targets.workers]` as `#(class, adapter, methods)`.
+    /// Empty if any entry fails validation.
     objects: List(#(String, String, List(String))),
-    /// `durable_objects` の項の形の誤り(第 55 条)
+    /// Validation errors for `durable_objects` entries (article 55)
     object_problems: List(String),
   )
 }
 
-/// app の依存の package(lock があれば lock、無ければ `gleam.toml` の path を辿った閉包)。
+/// Reads app dependency packages (from the lockfile if present, otherwise path closure from `gleam.toml`).
 pub fn packages(app_dir: String) -> #(Bool, List(Package)) {
   let #(present, entries) = gear_entries(app_dir)
   #(present, list.map(entries, package))
@@ -215,7 +214,7 @@ fn package(entry: Entry) -> Package {
   )
 }
 
-/// gear と認める package:印があり、source が local か git で、読めたもの。
+/// A package qualifies as a gear when marked with `gear = true`, sourced from `local` or `git`, and readable.
 pub fn gears(app_dir: String) -> List(Package) {
   packages(app_dir).1
   |> list.filter(accepted)
@@ -228,17 +227,15 @@ fn accepted(package: Package) -> Bool {
   && { package.source == "local" || package.source == "git" }
 }
 
-// ── app から gear の module を指す・殻へ配る(G3)─────────────────────────────────
+// ── Gear module references and shell wiring ─────────────────────────────────
 
-/// `"<gear>:<道>"` を `#(gear, 道)` に。`:` の無い module(app の `src/` からの道)は Error(`:` は Gleam の module の道に
-/// 出ない字なので取り違えない)。
+/// Splits `"<gear>:<path>"` into `#(gear, path)`. Returns `Error` when no `:` is present (plain app-relative path).
 pub fn reference(module: String) -> Result(#(String, String), Nil) {
   string.split_once(module, ":")
 }
 
-/// 生成物が import する道(app の `src/` からの、拡張子の無い道)。`"<gear>:<道>"` は gear の build の
-/// `../<gear>/<道>`(`src/gen/` の file から `'../../<gear>/<道>.mjs'`)、それ以外は module のまま(生成物は今と 1 字も
-/// 変わらない)。
+/// Resolves an extensionless import path relative to `src/`: `"<gear>:<path>"` maps to
+/// `../<gear>/<path>` (yielding `'../../<gear>/<path>.mjs'` from `src/gen/`); plain paths pass through unchanged.
 pub fn import_path(module: String) -> String {
   case reference(module) {
     Ok(#(gear, path)) -> "../" <> gear <> "/" <> path
@@ -246,16 +243,15 @@ pub fn import_path(module: String) -> String {
   }
 }
 
-/// gear と認めた package の dir(入口の前段の第 75 条が `"<gear>:<道>"` の file を読む)。
+/// Directory of a recognized gear package (used to check `"<gear>:<path>"` existence).
 pub fn gear_dir(app_dir: String, name: String) -> Result(String, Nil) {
   gears(app_dir)
   |> list.find(fn(package) { package.name == name })
   |> result.map(fn(package) { package.dir })
 }
 
-/// 殻が import する gear の指し先ごとの module:`#(指し先, "<gear>/<道>")`(gear の名の順)。app の宣言した指し先の殻に
-/// だけ配る ── Workers の module は `shell.mjs`、Lambda の module は `shell.lambda.mjs`。指し先ごとの module は module の
-/// 上の段で gear の中の共有の file へ実装を渡す(app はその module を指さない ── 第 85 条)。
+/// Target-specific gear modules to import in shells: `#(target, "<gear>/<path>")`, sorted by gear name.
+/// Workers modules go into `shell.mjs`, Lambda modules into `shell.lambda.mjs`.
 pub fn shell_modules(app: App, app_dir: String) -> List(#(String, String)) {
   let declared = app_targets(app)
   gears(app_dir)
@@ -270,9 +266,8 @@ pub fn shell_modules(app: App, app_dir: String) -> List(#(String, String)) {
   })
 }
 
-/// Workers の殻が export する gear の DO(0.18.0):app の lock の gear の `[yumemi.targets.workers]` の `durable_objects`。
-/// 並びは gear の名の順、gear の中は宣言の順。Workers を宣言しない app(Lambda だけ)と、DO を宣言した gear の無い app は []。
-/// 項の形の誤り(第 55 条)のある gear の DO は入れない(第 55 条が止める)。
+/// Gear Durable Objects exported by the Workers shell (ordered by gear name, then declaration order).
+/// Empty when Workers is not declared or no gear declares DOs; gears with invalid entries are skipped (article 55 reports them).
 pub fn objects(app: App, app_dir: String) -> List(model.GearObject) {
   case list.contains(app_targets(app), "workers") {
     False -> []
@@ -298,9 +293,8 @@ pub fn objects(app: App, app_dir: String) -> List(model.GearObject) {
   }
 }
 
-/// 第 85 条(0.18.0):gear の DO の名が殻の中で重なる。殻は adapter を import し class を export するので、class が gear の
-/// 間で重なる、adapter の名が別の module から来る、ある gear の class が別の gear の adapter と同じ、class・adapter が
-/// `YumemiLive`・`AppSystem`・`systems` の入口の class(名の PascalCase)と同じ、を止める。同じ gear の中の重なりは第 55 条。
+/// Article 85: checks Durable Object class/adapter name collisions across gears and against
+/// `YumemiLive`, `AppSystem`, and `systems` entrypoint classes (intra-gear collisions are checked by article 55).
 fn object_conflicts(app: App, app_dir: String) -> List(Note) {
   case objects(app, app_dir) {
     [] -> []
@@ -423,9 +417,9 @@ fn object_conflicts(app: App, app_dir: String) -> List(Note) {
   }
 }
 
-/// 第 53・85 条:app の `Hook`・`Fetch`・`Pure` の `module` に書いた `"<gear>:<道>"`。module は両方の殻が import する
-/// file(`http.mjs`・`runtime.mjs`・`codec.mjs`・`cron_runtime.mjs`・connector)から引くので、指し先ごとの module を指せるのは
-/// app の指し先がその 1 つのときだけ。gear の DO は app から指さず、gear の `gleam.toml` で宣言する(0.18.0、`object_notes`)。
+/// Articles 53 and 85: validates `"<gear>:<path>"` references in `Hook`, `Fetch`, and `Pure`.
+/// Because these modules are imported by shared runtime files, a target-specific module may only
+/// be referenced when the app targets that single target. Gear DOs are declared in the gear's `gleam.toml`.
 fn reference_notes(app: App, app_dir: String) -> List(Note) {
   let rows =
     list.flatten([
@@ -469,7 +463,7 @@ fn reference_notes(app: App, app_dir: String) -> List(Note) {
         let assert Ok(#(name, path)) = reference(module)
         let place = "server.gleam: the module \"" <> module <> "\" of " <> slot
         case list.find(all, fn(package) { package.name == name }) {
-          // gear の印はあるが認めない package(Hex・読めない)は package の側の第 53・55 条が止める
+          // Packages marked as gears but disallowed (Hex, unreadable) are rejected by articles 53/55 on the package side.
           Ok(package) if package.gear ->
             case accepted(package) {
               True -> module_reference_notes(place, package, path, declared)
@@ -554,15 +548,15 @@ fn module_reference_notes(
   }
 }
 
-// ── 条文 ───────────────────────────────────────────────────────────────────
+// ── Validation rules ────────────────────────────────────────────────────────
 
-/// app の宣言した指し先と、それを app が書いたか(書いていなければ ["workers"] と読む)。
+/// Declared targets of the app and whether they were explicitly written (defaults to `["workers"]`).
 type Cover {
   Cover(declared: List(String), written: Bool)
 }
 
-/// 第 53〜57・85・86 条。`app_dir` の lock の package を読み、gear に条文を当てる。app が `"<gear>:<道>"` で指す module にも
-/// 当てる(第 53・85 条)。gear を使わない app は []。
+/// Validates articles 53-57, 85, and 86 for all gears in `app_dir`'s lockfile and any `"<gear>:<path>"` references.
+/// Returns `[]` for apps that do not use gears.
 pub fn notes(app: App, app_dir: String) -> List(Note) {
   list.flatten([
     check_targets(
@@ -574,12 +568,12 @@ pub fn notes(app: App, app_dir: String) -> List(Note) {
   ])
 }
 
-/// 第 53〜57 条を、app の宣言した指し先("workers"・"lambda")に対して当てる。
+/// Validates articles 53-57 against the app's declared targets (`"workers"` / `"lambda"`).
 pub fn check(app_dir: String, declared: List(String)) -> List(Note) {
   check_targets(app_dir, Some(declared))
 }
 
-/// `check` の、app が指し先を書いていない形も持つ口(None は書いていない ── ["workers"] と読み、第 55 条の文言を分ける)。
+/// Variant of `check` distinguishing omitted targets (`None`, treated as `["workers"]` for article 55 messages).
 pub fn check_targets(
   app_dir: String,
   declared: option.Option(List(String)),
@@ -593,13 +587,12 @@ pub fn check_targets(
   )
 }
 
-/// `yumemi gear check` の段:gear 1 つ(`dir`)に app に依らない条を当てる(第 54・56・57 条と第 55 条の指し先の書き方 ──
-/// Workers の部品があるのに targets を書いていない、を含む)。gear の lock の package には app の生成と同じ第 53 条を当て、
-/// gear が Gleam で import する gear でない local・git の package に第 56 条の走査を当てる。
+/// `yumemi gear check` entrypoint: runs target-independent checks (articles 54, 56, 57, target
+/// syntax in article 55, article 53 on the gear's lockfile, and article 56 on imported non-gear local/git packages).
 pub fn gear_check(dir: String) -> List(Note) {
   case gear_self(dir) {
     Ok(entry) -> self_check(dir, package(entry))
-    // 一時 dir に書けない(G2 のゲート 2 の P2-4)。gear の誤りでないので条は付けず、exit 4 の行にする
+    // Could not write temporary directory (environment failure, not a gear error; report with exit 4 without an article number).
     Error(reason) -> [
       Note(
         class: stop.Conflict,
@@ -660,7 +653,7 @@ fn app_check(app_dir: String, cover: option.Option(Cover)) -> List(Note) {
   list.flat_map(all, package_notes(lock_file(present), all, _, cover))
 }
 
-/// lock の 1 つの package への第 53〜57 条。`cover` は app の指し先(gear の check では None ── 第 55 条の覆いを見ない)。
+/// Runs articles 53-57 on one lockfile package. `cover` is the app's targets (`None` skips coverage checks during `gear check`).
 fn package_notes(
   file: String,
   all: List(Package),
@@ -668,7 +661,7 @@ fn package_notes(
   cover: option.Option(Cover),
 ) -> List(Note) {
   {
-    // Hex の package と yumemi は `gleam.toml` が無くても(`gleam deps download` の前)gear でない側に分ける
+    // Hex packages and `yumemi` are classified as non-gears even without `gleam.toml` (before `gleam deps download`).
     let by_name =
       package.source == "hex"
       || {
@@ -725,7 +718,7 @@ fn unreadable_note(file: String, package: Package) -> Note {
   )
 }
 
-/// app が宣言した指し先("workers"・"lambda")。宣言が無ければ ["workers"]。
+/// App's declared targets (`"workers"` / `"lambda"`), defaulting to `["workers"]`.
 pub fn app_targets(app: App) -> List(String) {
   case app.server.targets {
     None -> ["workers"]
@@ -770,7 +763,7 @@ fn gear_notes(
         const_notes(package),
         object_notes(package, modules),
         script_notes(package, supported, ranges),
-        // 指し先が 1 つの gear はどの file もその指し先の殻にしか入らないので、辿らない
+        // Single-target gears only enter that target's shell, so skip cross-target import tracing.
         case supported {
           Some([_]) -> []
           _ -> graph_notes(package, graph, ranges, unresolved)
@@ -778,7 +771,7 @@ fn gear_notes(
         helper_notes(package, all, supported),
       ])
     }
-    // 指し先の表が読めないときは指し先が分からないので、走査は当てない(第 55 条を直してから)
+    // Skip scanning when target tables are malformed (fix article 55 first).
     reason -> [
       conflict(
         package.name <> "/gleam.toml: " <> reason,
@@ -791,10 +784,9 @@ fn gear_notes(
   }
 }
 
-/// 第 55 条(0.18.0):gear の DO の項の形(`object_problems`)と adapter の在処。adapter は `[yumemi.targets.workers]` の
-/// module(`files` の Workers の file)が名指しで export する(`export class`・`export const`・`export { … }`。`export *` は
-/// 辿らない)。字を読む検査で、迂回を止めるものではない(第 56 条と同じ限り)。module の file が無いときは module の側の
-/// 第 55 条が止めるので、在処は見ない。
+/// Article 55: validates Durable Object entry shape (`object_problems`) and verifies that each
+/// adapter is explicitly exported (`export class`, `export const`, `export { ... }`; `export *` is not followed)
+/// by the `[yumemi.targets.workers]` module. Skipped if the module file itself is missing.
 fn object_notes(
   package: Package,
   files: List(#(String, String)),
@@ -845,14 +837,14 @@ fn object_notes(
   list.append(shape, place)
 }
 
-/// 第 55 条の書き方の検査と、gear の指し先(None は「宣言した全指し先」)、指し先ごとの module の file(`src` からの道)。
+/// Validates article 55 syntax and extracts supported targets (`None` means all declared targets) and per-target module files.
 fn target_notes(
   package: Package,
 ) -> #(List(Note), option.Option(List(String)), List(#(String, String))) {
   let toml = package.name <> "/gleam.toml"
   let fix = "write \"workers\" and \"lambda\" once each"
   case package.targets, package.modules {
-    // 両方を書いた gear は、指し先ごとの module の側で読む(走査の直し方が「targets を書く」と食い違わないよう)
+    // When both forms are present, interpret via per-target modules so diagnostics stay consistent.
     Some(_), [_, ..] -> {
       let #(notes, supported, files) = module_notes(package, toml)
       #(
@@ -916,7 +908,7 @@ fn target_notes(
   }
 }
 
-/// 指し先ごとの module の検査と、gear の指し先・module の file。
+/// Validates per-target module entries and returns supported targets and module files.
 fn module_notes(
   package: Package,
   toml: String,
@@ -990,7 +982,7 @@ fn valid_module(module: String) -> Bool {
   })
 }
 
-/// 第 55 条:gear の指し先が app の宣言した指し先を覆うか。
+/// Article 55: checks whether the gear's targets cover all targets declared by the app.
 fn cover_notes(
   package: Package,
   supported: option.Option(List(String)),
@@ -1009,7 +1001,7 @@ fn cover_notes(
           let labels = fn(names) {
             string.join(list.map(names, label), " and ")
           }
-          // 直し方は gear の書き方(`[yumemi] targets` か指し先ごとの module)と、app が指し先を書いたかで分ける
+          // Tailor the fix message to the gear declaration form and whether the app wrote targets explicitly.
           let gear_fix = case package.modules {
             [] ->
               "add "
@@ -1062,7 +1054,7 @@ fn cover_notes(
   }
 }
 
-/// 第 54 条:gear の module の `pub const service`・`collection`・`allow`。
+/// Article 54: forbids `pub const service`, `collection`, and `allow` in gear modules.
 fn const_notes(package: Package) -> List(Note) {
   case source.load(package.dir) {
     Error(source.ParseFailed(path: path, detail: detail)) -> [
@@ -1120,13 +1112,13 @@ fn const_notes(package: Package) -> List(Note) {
   }
 }
 
-/// 第 55〜57 条の走査。`supported` は gear の指し先、`ranges` は指し先ごとの module の範囲(`module_ranges`)。
+/// Scanning pass for articles 55-57. `supported` lists gear targets; `ranges` holds per-target module scopes.
 fn script_notes(
   package: Package,
   supported: option.Option(List(String)),
   ranges: List(#(String, String)),
 ) -> List(Note) {
-  // file ごとに許す指し先の部品:指し先が 1 つの gear は全 file でその指し先の、指し先ごとの module の範囲はその指し先の
+  // Single-target gears allow that target's APIs across all files; per-target modules allow only their own target's APIs.
   let allowed = fn(file) {
     case supported {
       Some([only]) -> [only]
@@ -1138,20 +1130,20 @@ fn script_notes(
   })
 }
 
-// ── 指し先ごとの module の範囲と import の辿り(G3)───────────────────────────────
+// ── Per-target module scopes and import tracing ─────────────────────────────
 
-/// gear の中の file から file への import(`to` は gear の `src/` からの道)。`external` は Gleam の `@external` の指し先。
+/// In-gear import edge (`to` is relative to the gear's `src/`). `external` marks a Gleam `@external` reference.
 type Edge {
   Edge(line: Int, to: String, external: Bool)
 }
 
-/// gear の中を指すのに file に解けない相対の import `#(file, 行, 指し先)`(yumemi-016-b4、G3 のゲート 2 の P1-2)。
+/// Unresolved relative import targeting inside the gear: `#(file, line, specifier)`.
 type Unresolved {
   Unresolved(file: String, line: Int, specifier: String)
 }
 
-/// package の `src/` の file ごとの import(gear の中の相対の道と、同じ package の Gleam の module の import だけ)と、
-/// gear の中を指すのに file に解けない相対の import。JS の file は字の走査の import、`.gleam` は `@external` と `import`。
+/// Collects intra-gear import edges (relative JS imports, `@external`, and local Gleam imports)
+/// and unresolved intra-gear relative imports for each file under `src/`.
 fn package_graph(
   package: Package,
 ) -> #(List(#(String, List(Edge))), List(Unresolved)) {
@@ -1161,7 +1153,7 @@ fn package_graph(
     Error(_) -> []
   }
   let modules = list.map(units, fn(unit) { unit.path })
-  // 相対の import の 1 つを辺か、解けない import に。gear の外を指す道と相対でない指し先は第 56 条が見るので、どちらにもしない
+  // Classify a relative import as an edge or unresolved; non-relative and external paths are handled by article 56.
   let local = fn(file, line, specifier, external) {
     case local_file(package.name, file, specifier, scripts, modules) {
       Ok(to) -> Ok(Ok(Edge(line, to, external)))
@@ -1220,9 +1212,10 @@ fn package_graph(
   )
 }
 
-/// 相対の指し先を、`file` の dir から当てた gear の `src/` からの道に。`.mjs` の file が無く同じ名の Gleam の module があれば、
-/// その `.gleam`(build で `.mjs` になる)。解けないとき、gear の中を指す道(`?`・`#` の付いた道、拡張子の無い道、在らない
-/// file)は Error(True)、相対でない指し先と gear の外を指す道と gear の build の `gleam.mjs` は Error(False)。
+/// Resolves a relative import specifier against `file`'s directory to a path under `src/`.
+/// If `.mjs` is absent but a matching `.gleam` exists, maps to that `.gleam`.
+/// On failure, returns `Error(True)` for intra-gear paths (`?`/`#`, missing extension, missing file)
+/// and `Error(False)` for non-relative paths, external paths, or `gleam.mjs`.
 fn local_file(
   gear: String,
   file: String,
@@ -1240,7 +1233,7 @@ fn local_file(
         |> list.reverse
         |> list.drop(1)
       case resolve(list.append(folder, [gear]), string.split(specifier, "/")) {
-        // gear の build の頭の `gleam.mjs` は Gleam の prelude の写しで、指し先の部品を持たない
+        // `gleam.mjs` is the generated Gleam prelude copy and carries no target-specific APIs.
         Ok([package, "gleam.mjs"]) if package == gear -> Error(False)
         Ok([package, first, ..rest]) if package == gear -> {
           let path = string.join([first, ..rest], "/")
@@ -1262,9 +1255,9 @@ fn local_file(
   }
 }
 
-/// 指し先ごとの module の範囲 `#(指し先, file)`(G1 のゲート 2 の P1-7 の決め):module の file と、`.gleam` の module なら
-/// その `@external` が指す gear の中の JS(FFI)。module が Gleam で import する module と、JS の module が import する
-/// file は範囲に入れない(指し先に依らない file として契約だけを触る)。
+/// Per-target module scope pairs `#(target, file)`: the module file itself plus, for `.gleam`
+/// modules, any intra-gear JS referenced by `@external`. Transitive Gleam/JS imports stay outside
+/// the scope as target-independent files.
 fn module_ranges(
   modules: List(#(String, String)),
   graph: List(#(String, List(Edge))),
@@ -1288,7 +1281,7 @@ fn module_ranges(
   |> list.unique
 }
 
-/// file を範囲に持つ指し先(範囲の外は [])。
+/// Targets whose module scope includes `file` (`[]` when target-independent).
 fn owners(ranges: List(#(String, String)), file: String) -> List(String) {
   list.filter_map(ranges, fn(row) {
     case row.1 == file {
@@ -1298,11 +1291,9 @@ fn owners(ranges: List(#(String, String)), file: String) -> List(String) {
   })
 }
 
-/// 第 86 条:指し先ごとの module の範囲の file を、範囲の違う file が import している(G1 のゲート 2 の P1-2)。Lambda の
-/// module が Workers の module を、指し先に依らない file が指し先ごとの module を import すると、その file を引く殻に
-/// ほかの指し先の部品が入る。辿りは 1 段ずつ見る(Lambda の module → 共有の file → Workers の module は、共有の file の
-/// import で止まる)。gear の中を指すのに file に解けない相対の import(`./w.mjs?v=1`・`./w.mjs#a`・`./w`・在らない file)は
-/// 辿れず、node は `?` と `#` を落として読むので範囲を越えうる ── 見分けられないものは止める(fail closed、yumemi-016-b4)。
+/// Article 86: rejects imports across different target scopes (e.g. Lambda -> Workers or
+/// target-independent -> target-specific). Unresolved intra-gear relative imports (`?v=1`, `#a`,
+/// extensionless, missing file) fail closed because Node strips `?` and `#` when loading.
 fn graph_notes(
   package: Package,
   graph: List(#(String, List(Edge))),
@@ -1378,9 +1369,9 @@ fn graph_notes(
   list.append(unresolved_notes, crossing)
 }
 
-/// gear が Gleam で import する、gear でない local・git の package(依存を辿った閉包。Hex・gear・yumemi で辿るのを止める)に、
-/// 第 56 条の走査を当てる(G1 のゲート 2 の P1-3、鷹野の裁定、fail closed)。部品を許すのは指し先が 1 つの gear のその指し先
-/// だけ(指し先ごとの module を持つ gear の依存は、どの指し先で読まれるか分からない)。読めない package は第 53 条が止める。
+/// Runs article 56 scanning on non-gear local/git packages transitively imported by a gear
+/// (stopping traversal at Hex, gear, and yumemi packages). Only single-target gears allow that
+/// target's APIs; unreadable packages are rejected by article 53.
 fn helper_notes(
   gear: Package,
   all: List(Package),
@@ -1400,7 +1391,7 @@ fn helper_notes(
   })
 }
 
-/// `names` から requirements を辿って届く、gear でない local・git の package の名。
+/// Non-gear local/git package names reachable from `names` via `requirements`.
 fn reach(
   names: List(String),
   all: List(Package),
@@ -1429,7 +1420,7 @@ fn reach(
   }
 }
 
-/// package の `src/` の JS と Gleam の `@external` を走査し、見つけた物を `note` で条文にする。
+/// Scans JS files and Gleam `@external` attributes under `src/` and converts hits via `note`.
 fn scan_package(
   package: Package,
   note: fn(String, Finding) -> Result(Note, Nil),
@@ -1455,8 +1446,7 @@ fn scan_package(
   list.append(scripts, externals)
 }
 
-/// 走査で拾った 1 つを条文に。`via` は gear が import する package を見ているときの gear の名(第 56 条だけを当て、第 57 条は
-/// 当てない)。
+/// Converts one scan hit into a diagnostic note. When `via` is `Some(gear)`, only article 56 applies (not article 57).
 fn finding_note(
   package: Package,
   via: option.Option(String),
@@ -1548,7 +1538,7 @@ fn finding_note(
                 "a Lambda part, and this file is not the Lambda module",
                 "only a Lambda-only gear or the [yumemi.targets.lambda] module may use node:*; move it to that module",
               ))
-            // gear が import する package の文言(G2 のゲート 2 の P2-2)
+            // Diagnostic wording for a non-gear package imported by a gear.
             False, Some(gear) ->
               Ok(import_note(
                 place,
@@ -1578,10 +1568,9 @@ fn finding_note(
   }
 }
 
-/// env の読み(第 56 条)。G2 のゲート 2 の P1-1 の裁定 (a):Workers の部品を許す file(Workers だけの gear・workers の module)
-/// では `<式>.env.<名>`・素の `env.<名>` を止めない(DO の namespace・鍵の binding は `x.secret` で読めない)。env を丸ごと
-/// 変数に入れる形はそこでも止め、直し方は「口まで 1 続きで呼ぶ」。契約だけの file は全部の形と `process.env` を止め、
-/// 直し方は「x.secret・x.vars で読む」。`process.env` はどの file でも止める。
+/// Env access checks (article 56). Files allowed to use Workers APIs may access `env.<name>`
+/// (for DO namespaces or bindings not expressible via `x.secret`), but still reject capturing `env`
+/// as a whole variable. Target-independent files reject all direct `env` forms. `process.env` is always rejected.
 fn env_note(place: String, found: Finding, workers: Bool) -> Result(Note, Nil) {
   let fact = case found.kind {
     "env_whole" ->
@@ -1630,8 +1619,8 @@ fn import_note(
   )
 }
 
-/// import の出どころの分け。通すなら Ok、止めるなら理由("workers"・"node" は指し先の部品)。gear の `src/<file>` は
-/// build で `<gear>/<file>` に置かれるので、相対の道を build の root からの道に直して見る。
+/// Classifies an import specifier: `Ok` if allowed, or `Error(reason)` (`"workers"`/`"node"` for target APIs).
+/// Relative paths are resolved from `<gear>/<file>` against the build root.
 fn import_class(
   gear: String,
   file: String,
@@ -1680,7 +1669,7 @@ fn import_class(
   }
 }
 
-/// 逆順の道 `base` に `parts` を当てた、build の root からの道(root の外へ出たら Error)。
+/// Applies `parts` onto reversed directory segments `base` relative to the build root (`Error` if escaping root).
 fn resolve(
   base: List(String),
   parts: List(String),
@@ -1697,7 +1686,7 @@ fn resolve(
   }
 }
 
-/// 止めの文言:`<file>:<行>: <事実> (article N) — <理由>; <直し方>`。
+/// Formats a diagnostic: `<file>:<line>: <fact> (article N) — <reason>; <fix>`.
 fn conflict(fact: String, number: Int, why: String, fix: String) -> Note {
   Note(
     class: stop.Conflict,

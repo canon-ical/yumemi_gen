@@ -1,6 +1,6 @@
-//// yumemi-016-b6(0.16.0 の便 B6)── 回数の天井(`quotas`)と数えの表 `framework.counter`、Lambda の `limit`。生成器は fixture
-//// `gen/fixtures/quota`(notes に `quotas` と指し先 [Workers, Lambda] を足した app)の写しで回し、入口の数え(`http.mjs`)・
-//// 暦日の窓・Lambda の 1 分の窓・掃除は子の node の `yumemi_016_b6_check.mjs` が偽の spec と偽の DB で回す。
+//// Request quotas (`quotas`), the `framework.counter` table, and Lambda `limit` enforcement.
+//// Codegen tests copy `gen/fixtures/quota` (notes with `quotas` and `[Workers, Lambda]`). Entry counting (`http.mjs`),
+//// calendar-day windows, Lambda 1-minute windows, and cleanup run in `yumemi_016_b6_check.mjs` against fake spec and DB.
 
 import gleam/list
 import gleam/string
@@ -23,7 +23,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b6_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 診断の文, 書いた file の (道, 字))。
+/// Copies `from`, applies `edits`, and runs codegen, returning (exit_code, diagnostic_text, written_files).
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -57,7 +57,7 @@ fn clause_71(lines: List(String)) -> List(String) {
   list.filter(lines, fn(line) { string.contains(line, "(article 71)") })
 }
 
-/// 子の node の出力が 1 件以上の ok を持ち、NG を持たない。
+/// Verifies child node output contains at least one ok line and no NG lines.
 fn all_ok(which: String) {
   let text = check(which)
   #(which, string.contains(text, "ok ")) |> should.equal(#(which, True))
@@ -66,10 +66,10 @@ fn all_ok(which: String) {
   |> should.equal([])
 }
 
-// ── 生成 ──────────────────────────────────────────────────────────────────────
+// -- Codegen --------------------------------------------------------------------
 
-/// `quotas` を宣言した app:止まらず、`http_runtime.mjs` に天井の表、数えの表の DDL と SQL の既定、両方の殻に掃除、
-/// Lambda の殻に `limit` の数え(`count`)。
+/// An app declaring `quotas` succeeds and emits the quota table in `http_runtime.mjs`, counter DDL/SQL defaults,
+/// cleanup in both shells, and `limit` counting (`count`) in the Lambda shell.
 pub fn quota_is_generated_test() {
   let #(code, lines, files) = generated(fixture, [])
   #(code, lines) |> should.equal(#(0, []))
@@ -116,7 +116,7 @@ pub fn quota_is_generated_test() {
   |> should.be_true
 }
 
-/// commit した fixture の生成物は、生成し直した字と 1 字も違わない(quota と、`Lambda` を宣言した lambda_target・challenge)。
+/// Committed fixture outputs match regenerated output byte-for-byte (`quota`, `lambda_target`, `challenge`).
 pub fn regenerated_fixtures_match_test() {
   list.each(
     [
@@ -143,9 +143,9 @@ pub fn regenerated_fixtures_match_test() {
   )
 }
 
-/// 宣言しない app(notes):数えの表・SQL・掃除・天井の表のどれも無い。`http_runtime.mjs` は commit した生成物と同じ
-/// (notes の commit した `sql.mjs`・`shell.mjs` は基点の生成器の字とも違う古い字なので比べない ── 基点との 1 字の比べは
-/// 全 fixture の golden で見た、results の「生成物の差」)。
+/// Apps without `quotas` (`notes`) emit no counter table, SQL, cleanup, or quota table; `http_runtime.mjs` matches committed output
+/// (the committed `sql.mjs` and `shell.mjs` in `notes` are older snapshots, so they are not compared here;
+/// full-fixture diffs are verified against the baseline generator).
 pub fn undeclared_app_has_no_counter_test() {
   let #(_, _, files) = generated("gen/fixtures/notes", [])
   has(files, "db/framework/counter.sql") |> should.be_false
@@ -160,7 +160,7 @@ pub fn undeclared_app_has_no_counter_test() {
   http |> should.equal(committed)
 }
 
-/// `targets` を宣言しない(Workers だけの)app の `quotas` も数えの表を使う ── 表・SQL・Workers の殻の掃除は出て、Lambda の殻は無い。
+/// Workers-only apps (no `targets`) declaring `quotas` also use `framework.counter`: table, SQL, and Workers cleanup are emitted, no Lambda shell.
 pub fn workers_only_quota_counts_test() {
   let #(code, lines, files) =
     generated(fixture, [
@@ -177,12 +177,12 @@ pub fn workers_only_quota_counts_test() {
   let shell = text_of(files, "src/gen/shell.mjs")
   string.contains(shell, "import { purgeIdempotency, sweepCounters } from ")
   |> should.be_true
-  // 宣言しない app の殻は予定の時刻を持たない(C5)── 掃除は呼びの時刻で窓を切る
+  // Without explicit targets the shell has no scheduled timestamp, so cleanup cuts windows using invocation time.
   string.contains(shell, "  execution.waitUntil(sweepCounters({db,run}));\n")
   |> should.be_true
 }
 
-// ── 第 71 条 ────────────────────────────────────────────────────────────────
+// -- Article 71 ----------------------------------------------------------------
 
 const server = "src/server.gleam"
 
@@ -208,7 +208,7 @@ fn stops(text: String) -> #(Int, List(String)) {
 
 const head = "[exit 4 contradiction] server.gleam: quotas \""
 
-/// 名・services・上限の形。
+/// Validates quota name, services list, and limit shapes.
 pub fn quota_shape_test() {
   stops(search_with("Search", "[\"note_list\"]", "3", "Asia/Tokyo"))
   |> should.equal(
@@ -240,8 +240,8 @@ pub fn quota_shape_test() {
   )
 }
 
-/// `zone` は IANA の時刻帯の名だけ(ずれの字・略称・知らない名・大文字小文字の違う綴りは exit 4)。`UTC` と
-/// `Area/Location` の形は通る(ICU が別の名へ寄せる別名も)。
+/// `zone` must be a valid IANA timezone name (offsets, abbreviations, unknown names, and wrong casing exit 4).
+/// `UTC` and `Area/Location` names are accepted (including aliases normalized by ICU).
 pub fn quota_zone_test() {
   list.each(
     [
@@ -280,8 +280,8 @@ pub fn quota_zone_test() {
 const browser_cookie =
   "pub const browser: server.BrowserCookie =\n  server.BrowserCookie(\n    cookie: \"_qb\",\n    key_binding: \"QUOTA_BROWSER_KEY\",\n    max_age_days: 400,\n    declarations: [],\n  )\n"
 
-/// `browser` が 0 より大きい天井は browser の印の宣言を要する(ゲート 2 P1-2)。宣言が無い app で `browser: 2` は exit 4、
-/// 全部の天井が `browser: 0` なら宣言が無くても通る。
+/// Quotas with `browser > 0` require a browser declaration: `browser: 2` without one exits 4,
+/// while quotas where all limits have `browser: 0` pass without a browser declaration.
 pub fn quota_browser_needs_cookie_test() {
   let #(code, lines, _) = generated(fixture, [#(server, browser_cookie, "")])
   #(code, clause_71(lines))
@@ -299,7 +299,7 @@ pub fn quota_browser_needs_cookie_test() {
   #(code, clause_71(lines)) |> should.equal(#(0, []))
 }
 
-// ── 入口の数え(子の node)──────────────────────────────────────────────────
+// -- Entry counting (child node) -----------------------------------------------
 
 pub fn party_count_test() {
   all_ok("party")

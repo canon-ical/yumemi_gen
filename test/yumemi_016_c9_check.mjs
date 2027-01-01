@@ -1,22 +1,18 @@
-// yumemi-016-c9(0.16.0)── アプリの間の読みの入口(`systems`・`SystemCall`、B10)と `AppSystem` の署名付きの HTTP、consumer の業務の
-// 失敗を done に。`yumemi_016_c9_test_ffi.mjs` が子の node で走らせ、1 行 1 件の ok / NG を出す。
+// Tests cross-app read entrypoints (`systems` / `SystemCall`), signed HTTP for `AppSystem`, and marking consumer business failures done.
+// Invoked by `yumemi_016_c9_test_ffi.mjs` in a child Node process, printing one ok / NG line per check.
 //
-// 1. 署名(`system.mjs` の `sign`・`verify`):合う・鍵の違い・古い時刻・先の時刻・本文の差し替え・path の差し替え・署名の無い要求・
-//    鍵の無い・短い鍵・前の鍵
-// 2. Workers の殻:`gen/fixtures/lambda_target` の写しに入口と `SystemCall` を足して生成し、生成の `shell.mjs` の `CrmRead`
-//    (偽の `WorkerEntrypoint`)と `AppSystem` を偽の binding の形で呼ぶ
-// 3. Lambda の殻:生成の `shell.lambda.mjs` の `handler` に偽の Function URL の event を流す(署名の合う・合わない・古い時刻・
-//    本文の差し替え・`AppSystem` の口・知らない口・POST の外・入口の外の path)
-// 4. 呼ぶ側の connector(`systemCall`):Workers は偽の service binding、Lambda は `CRM_READ_URL` へ署名付きの POST を 3 の handler へ
-//    流す(本物の runtime の `ctx.call` を通す)
-// r2(ゲート 2 の P0-1・P1):鍵は入口ごと(`CRM_READ_SYSTEM_KEY`・`YUMEMI_APP_SYSTEM_KEY`)。B10 の呼び手の鍵で `app/session` を
-//    流しても 401(柏木の再現)。Workers の殻も HTTP の口を答え、Lambda の呼ぶ側から届く。呼ぶ側は https だけ・redirect を
-//    追わない・`{code}` の無い 4xx は投げ。知らない口は Workers の RPC と Lambda の HTTP の両方で投げ(503)。root の行が消えた
-//    受け・断りの verb の P0001 も done
-// 5. consumer の業務の失敗:本物の `outbox.mjs`・`runtime.mjs`・`worker.mjs`・`target/lambda.mjs` の `lambdaApp` で、Fail・P0001・
-//    `step.reject` の受けは done と log の 1 行で Queue に返さず、DB の失敗は retry。決まった seed の下で `reject` が auto_key の
-//    Entity を作る受けは、2 回目(Queue の配り直し・sweep)が来ないので主キーでぶつからない。cron の `eachDue` は業務の失敗の行を
-//    飛ばして残りを回す
+// 1. Signing (`sign` / `verify` in `system.mjs`): valid, wrong key, stale/future timestamp, tampered body/path, unsigned,
+//    missing/short key, and previous key rotation.
+// 2. Workers shell: generates from a copy of `gen/fixtures/lambda_target` with a system entry and `SystemCall`, then calls
+//    the generated `CrmRead` (mock `WorkerEntrypoint`) and `AppSystem`, plus signed HTTP routes.
+// 3. Lambda shell: sends fake Function URL events to generated `shell.lambda.mjs` (valid/invalid/stale signatures,
+//    tampered body, `AppSystem` methods, unknown methods, non-POST, and paths outside prefixes).
+// 4. Caller connector (`systemCall`): fake service binding on Workers, signed HTTPS POST to `CRM_READ_URL` on Lambda
+//    through the real runtime `ctx.call`. Verifies per-entry keys, HTTPS-only URLs, no redirect following, treating
+//    4xx without `{code}` as upstream failures, throwing on unknown methods, and handling missing roots / P0001 in reject verbs.
+// 5. Consumer business failures: with real `outbox.mjs`, `runtime.mjs`, `worker.mjs`, and `lambdaApp`, Fail / P0001 /
+//    `step.reject` mark rows done and log one line (no Queue retry), while DB errors and CAS conflicts retry.
+//    Cron `eachDue` skips business failures and continues remaining rows.
 import fs from "node:fs";
 import path from "node:path";
 import { registerHooks } from "node:module";
@@ -55,7 +51,7 @@ const APP_KEY = "a".repeat(32) + "-app-system-key";
 const OLD = "o".repeat(40);
 const PATH = "/api/_yumemi/system/crm_read/digest";
 
-// ── 1. 署名 ─────────────────────────────────────────────────────────────────────
+// ── 1. Signing ────────────────────────────────────────────────────────────────
 {
   const body = JSON.stringify([{ slug: "a" }]);
   const bytes = new TextEncoder().encode(body);
@@ -79,7 +75,7 @@ const PATH = "/api/_yumemi/system/crm_read/digest";
   check("署名:前の鍵(<NAME>_SYSTEM_KEY_PREVIOUS)で署名した要求も、差し替えの間は通る", (await system.verify({ keys: [KEY, OLD], host: "crm.example.com", path: PATH, headers: headers(old), bytes, now })).ok === true && (await system.verify({ keys: [KEY, null], host: "crm.example.com", path: PATH, headers: headers(old), bytes, now })).reason === "mismatch");
 }
 
-// ── 生成と木 ───────────────────────────────────────────────────────────────────
+// ── Generate and build tree ───────────────────────────────────────────────────
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const src = path.join(work, "src-app");
@@ -129,17 +125,19 @@ pub const connectors: List(server.Connector) = [
   ]),
 ]
 `);
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/gleam.mjs")).href);
+const { arrayOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/codec.mjs")).href);
 const gen = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href);
 const made = gen.generate(src);
-const files = made.isOk() ? made[0][0].toArray() : [];
+const files = Result$isOk(made) ? arrayOf(Result$Ok$0(made)[0]) : [];
 const text = (p) => files.find((f) => f.path === p)?.text ?? "";
-check("generate:入口と SystemCall を足した写しが shell.mjs・shell.lambda.mjs・connector/crm.gleam・runtime.mjs を書く", ["src/gen/shell.mjs", "src/gen/shell.lambda.mjs", "src/gen/connector/crm.gleam", "src/gen/runtime.mjs"].every((p) => text(p) !== ""), made.isOk() ? "" : JSON.stringify(made[0]).slice(0, 500));
+check("generate:入口と SystemCall を足した写しが shell.mjs・shell.lambda.mjs・connector/crm.gleam・runtime.mjs を書く", ["src/gen/shell.mjs", "src/gen/shell.lambda.mjs", "src/gen/connector/crm.gleam", "src/gen/runtime.mjs"].every((p) => text(p) !== ""), Result$isOk(made) ? "" : JSON.stringify(Result$Error$0(made)).slice(0, 500));
 check("generate:connector の口は ctx.call の system:news_read/digest", text("src/gen/connector/crm.gleam").includes('pub fn remote_digest(input: a) -> connector.Read(b) {\n  connector.read(fn(ctx) { call(ctx, "system:news_read/digest", input) })\n}'));
 check("generate:runtime の connector の表に systemCall('news_read','digest')", text("src/gen/runtime.mjs").includes(" 'system:news_read/digest':systemCall('news_read','digest'),\n") && text("src/gen/runtime.mjs").includes("const connectorNames={'system:news_read/digest':'crm'};"));
-const envRows = made.isOk() ? JSON.parse(text("src/gen/targets.json")).env : [];
+const envRows = Result$isOk(made) ? JSON.parse(text("src/gen/targets.json")).env : [];
 const envRow = (name, kind, by) => envRows.some((r) => r.name === name && r.kind === kind && r.by === by);
 const keyNote = "a different value per entry; the caller and the callee share only that entry's value";
-// r3(P2-4):AppSystem の鍵は全部の app で同じ名だが、値は app ごとに別
+// AppSystem key shares the same env name across apps, but each app uses a distinct value.
 const appKeyNote = "a different value per app (the IdP keeps a key for each calling app)";
 check("generate:targets.json の env に NEWS_READ_URL(vars、app)、鍵は入口ごと(CRM_READ_SYSTEM_KEY と _PREVIOUS・NEWS_READ_SYSTEM_KEY は app、YUMEMI_APP_SYSTEM_KEY は framework)で注が付き(YUMEMI_APP_ の 2 行は app ごとの注、r3)、YUMEMI_SYSTEM_KEY は無い", envRow("NEWS_READ_URL", "vars", "app") && envRow("CRM_READ_SYSTEM_KEY", "secret", "app") && envRow("CRM_READ_SYSTEM_KEY_PREVIOUS", "secret", "app") && envRow("NEWS_READ_SYSTEM_KEY", "secret", "app") && envRow("YUMEMI_APP_SYSTEM_KEY", "secret", "framework") && envRows.filter((r) => r.name.endsWith("SYSTEM_KEY") || r.name.endsWith("SYSTEM_KEY_PREVIOUS")).every((r) => r.note === (r.name.startsWith("YUMEMI_APP_") ? appKeyNote : keyNote)) && envRows.filter((r) => r.name.startsWith("YUMEMI_APP_SYSTEM_KEY")).length === 2 && !envRows.some((r) => r.name.startsWith("YUMEMI_SYSTEM_KEY")), envRows.map((r) => r.name));
 
@@ -148,16 +146,17 @@ const gendir = path.join(appdir, "gen");
 fs.mkdirSync(path.join(gendir, "entry"), { recursive: true });
 fs.symlinkSync(path.join(root, "build/dev/javascript/yumemi"), path.join(work, "yumemi"));
 for (const name of ["shell.mjs", "shell.lambda.mjs", "build.mjs"]) fs.writeFileSync(path.join(gendir, name), text(`src/gen/${name}`));
-// 偽の app の生成物。入口の口の部品(registry・codec・http_runtime の decode・runtime の invoke)を偽にし、殻と framework は本物
+// Stub generated app modules (registry, codec, http_runtime decode, runtime invoke) while using the real shell and framework.
 fs.writeFileSync(path.join(gendir, "entry/http.mjs"), "export async function dispatch(){return new Response('dispatched');}\n");
 fs.writeFileSync(path.join(gendir, "cron_runtime.mjs"), "export async function listArticle(){}\n");
 fs.writeFileSync(path.join(gendir, "queue_runtime.mjs"), "export async function sweep(){return 0;}\nexport async function consume(){}\n");
 fs.writeFileSync(path.join(gendir, "registry.mjs"), "const system=[{who:{tag:'system'},at:{tag:'any_phase'},owner:{tag:'no_owner'}}];\nexport const byName={article_digest:{name:'article_digest',module:{effect:{tag:'read'},service:{allow:system}}}};\n");
 fs.writeFileSync(path.join(gendir, "codec.mjs"), "export const tag=v=>v?.tag??null;\n");
-fs.writeFileSync(path.join(gendir, "http_runtime.mjs"), `export async function decode(s){
+fs.writeFileSync(path.join(gendir, "http_runtime.mjs"), `import { Result$Ok, Result$Error } from '../../yumemi/gleam.mjs';
+export async function decode(s){
  const raw=s.mcp.arguments;
- if(typeof raw.slug!=='string') return {isOk:()=>false,0:new Response(JSON.stringify({code:'invalid_argument',field:'slug'}),{status:400})};
- s.args={slug:raw.slug};return {isOk:()=>true,0:s};}
+ if(typeof raw.slug!=='string') return Result$Error(new Response(JSON.stringify({code:'invalid_argument',field:'slug'}),{status:400}));
+ s.args={slug:raw.slug};return Result$Ok(s);}
 export const apiEncode=(name,value)=>value;
 export const logicFailureStatus=(name,code)=>code==='gone'?410:422;
 `);
@@ -171,8 +170,8 @@ export async function invoke(state){const c=globalThis.c9;c.invoked.push(state);
  if(slug==='boom') throw Object.assign(new Error('db is down'),{code:'08006'});
  if(slug==='missing') throw Object.assign(new Error('not_found'),{status:404});
  if(slug==='closed') throw Object.assign(new Error('closed'),{code:'P0001'});
- if(slug==='gone') return new step.Fail({tag:'gone'});
- return new step.Done({title:'T-'+slug,version:3,body:'secret body'});}
+ if(slug==='gone') return step.Outcome$Fail({tag:'gone'});
+ return step.Outcome$Done({title:'T-'+slug,version:3,body:'secret body'});}
 export async function issueSession(db,party,expires,version){globalThis.c9.app.push(['session',party,expires,version]);return {id:'s-1',party};}
 export async function resolveSession(db,id){globalThis.c9.app.push(['session_read',id]);return id==='s-1'?{party:'p-1'}:null;}
 export async function revokeParty(db,party,floor){globalThis.c9.app.push(['revoke',party,floor]);return 1;}
@@ -180,7 +179,7 @@ export async function revokeParty(db,party,floor){globalThis.c9.app.push(['revok
 const fresh = () => (globalThis.c9 = { run: [], invoked: [], app: [] });
 fresh();
 
-// ── 2. Workers の殻 ──────────────────────────────────────────────────────────────
+// ── 2. Workers shell ──────────────────────────────────────────────────────────
 const shell = await import(pathToFileURL(path.join(gendir, "shell.mjs")).href);
 {
   const env = { DATABASE_URL: "postgres://fake" };
@@ -201,7 +200,7 @@ const shell = await import(pathToFileURL(path.join(gendir, "shell.mjs")).href);
   const issued = await app.session("p-1", "2026-12-01T00:00:00.000Z", 2);
   check("Workers:AppSystem の口は今のまま(session → issueSession、session_read → {party})", issued?.id === "s-1" && JSON.stringify(globalThis.c9.app[0]) === JSON.stringify(["session", "p-1", "2026-12-01T00:00:00.000Z", 2]) && JSON.stringify(await app.session_read("s-1")) === JSON.stringify({ party: "p-1" }));
   check("Workers:AppSystem は grant の口も持ち、MCP の無い app では投げる(前と同じ)", typeof app.grant_issue === "function" && await app.grant_revoke("x").then(() => false, (e) => e.message === "this app has no MCP entry"));
-  // Workers の殻の HTTP の口(r2、P1-6):Lambda の呼ぶ側から届く。鍵は env の秘密(入口ごと)
+  // Workers shell HTTP endpoint: reachable from Lambda callers using per-entry secrets.
   const keyed = { DATABASE_URL: "postgres://fake", CRM_READ_SYSTEM_KEY: KEY, YUMEMI_APP_SYSTEM_KEY: APP_KEY };
   const wpost = async (p, args, key) => {
     const body = JSON.stringify(args);
@@ -221,7 +220,7 @@ const shell = await import(pathToFileURL(path.join(gendir, "shell.mjs")).href);
   check("Workers HTTP:入口の外の path は今までどおり dispatch へ", (await other.text()) === "dispatched");
 }
 
-// ── 3. Lambda の殻 ──────────────────────────────────────────────────────────────
+// ── 3. Lambda shell ───────────────────────────────────────────────────────────
 const ORIGIN = "o".repeat(32);
 const secretValues = { YUMEMI_ORIGIN_SECRET: ORIGIN, CRM_READ_SYSTEM_KEY: KEY, YUMEMI_APP_SYSTEM_KEY: APP_KEY };
 Object.assign(process.env, { DATABASE_URL: "postgres://fake", AWS_ACCESS_KEY_ID: "ASIAEXAMPLE", AWS_SECRET_ACCESS_KEY: "aws-secret-example", AWS_SESSION_TOKEN: "token-example", AWS_REGION: "ap-northeast-1" });
@@ -272,7 +271,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   check("Lambda:AppSystem の口も署名が無ければ 401(session を発行しない)", appUnsigned.statusCode === 401 && globalThis.c9.app.length === 1, appUnsigned);
   const grant = await post("/api/_yumemi/system/app/grant_revoke", ["x"], { key: APP_KEY });
   check("Lambda:AppSystem の口が投げたら 503 {code: unavailable} と system.failed の 1 行(文言は出さない)", grant.statusCode === 503 && grant.body === JSON.stringify({ code: "unavailable" }) && lines("system.failed").length === 1 && !logs.some((line) => line.includes("has no MCP entry")), grant);
-  // P0-1(柏木の再現):B10 の呼び手の鍵(CRM_READ_SYSTEM_KEY)で app/session に署名して流す。r1 の 1 つの鍵では 200 で発行した
+  // Signing `app/session` with another entry's key (`CRM_READ_SYSTEM_KEY`) must be rejected with 401.
   fresh(); logs.length = 0;
   const victim = await post("/api/_yumemi/system/app/session", ["victim-party", "2099-01-01T00:00:00.000Z", 1], { key: KEY });
   check("Lambda(P0-1):入口の鍵で app/session を流すと 401(mismatch)、issueSession は呼ばれない", victim.statusCode === 401 && victim.body === "" && globalThis.c9.app.length === 0 && lines("system.refused")[0]?.reason === "mismatch" && lines("system.refused")[0]?.system === "app", { status: victim.statusCode, app: globalThis.c9.app });
@@ -289,7 +288,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   check("Lambda:入口の外の path は今までどおり dispatch へ", other.statusCode === 200 && other.body === "dispatched", other);
   const boom = await post(PATH, [{ slug: "boom" }]);
   check("Lambda:B10 の口の DB の失敗は 503 {code: unavailable}", boom.statusCode === 503, boom);
-  // 鍵の無い Lambda(秘密を置き忘れた):全部 401 key_missing。前の鍵だけがあっても断る(P1-4)
+  // Lambda missing current key: reject with 401 `key_missing` even if the previous key matches.
   delete secretValues.CRM_READ_SYSTEM_KEY;
   secretValues.CRM_READ_SYSTEM_KEY_PREVIOUS = KEY;
   const keyless = await lambdaHandler();
@@ -297,7 +296,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   const body = JSON.stringify([{ slug: "a" }]);
   const r = await keyless(event(PATH, body, await system.sign(KEY, "api.example.com", PATH, body)));
   check("Lambda:CRM_READ_SYSTEM_KEY の無い関数は、前の鍵だけが合っても 401(reason key_missing)", r.statusCode === 401 && lines("system.refused")[0]?.reason === "key_missing", r);
-  // 前の鍵が短い:1 行出して今の鍵だけで続ける(P1-4、live と同じ。前は全部の要求が key_short の 401)
+  // Short previous key: log one line and continue verifying against the current key only.
   secretValues.CRM_READ_SYSTEM_KEY = KEY;
   secretValues.CRM_READ_SYSTEM_KEY_PREVIOUS = "short";
   const shortPrevious = await lambdaHandler();
@@ -306,7 +305,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   const keyLines = lines("system.key_missing");
   check("Lambda:前の鍵が短ければ {yumemi: system.key_missing, binding, reason: short, system} を 1 行出し、今の鍵の要求は 200", r2.statusCode === 200 && keyLines.length === 1 && keyLines[0].binding === "CRM_READ_SYSTEM_KEY_PREVIOUS" && keyLines[0].reason === "short" && keyLines[0].system === "crm_read" && !logs.some((line) => line.includes(KEY)), { status: r2.statusCode, keyLines });
   delete secretValues.CRM_READ_SYSTEM_KEY_PREVIOUS;
-  // 署名の host(C10 r2):受けは origin の秘密が合ったときの x-forwarded-host で確かめる。Function URL の Host は見ない
+  // Signed host: verified against `x-forwarded-host` (when origin secret matches), ignoring the Function URL Host header.
   const lambdaHost = (await lambdaHandler());
   logs.length = 0;
   const forProd = await system.sign(KEY, "api.example.com", PATH, body);
@@ -316,7 +315,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   check("Lambda:署名の host は x-forwarded-host で確かめる(別の x-forwarded-host へ流すと 401 mismatch、Function URL の Host 宛ての署名も 401、宛てた host は 200)", staged.statusCode === 401 && viaUrlHost.statusCode === 401 && prodOk.statusCode === 200 && JSON.stringify(lines("system.refused").map((l) => l.reason)) === JSON.stringify(["mismatch", "mismatch"]), { staged: staged.statusCode, viaUrlHost: viaUrlHost.statusCode, prodOk: prodOk.statusCode });
 }
 
-// ── 4. 呼ぶ側の connector ─────────────────────────────────────────────────────────
+// ── 4. Caller connector ───────────────────────────────────────────────────────
 {
   const { runtime } = await load("server/runtime.mjs");
   const { target } = await load("server/target.mjs");
@@ -324,7 +323,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
     roots: {}, actors: {}, verbs: {}, manualVerbs: { names: new Set() }, folds: {}, enqueues: {}, boundaries: new Set(), relationDecoders: {},
     phaseModules: {}, drafts: {}, subjects: [], encoders: {}, carried: {}, SQL: {}, reads: {},
   };
-  // Lambda:x.env は字だけの写し(binding が無い)。CRM_READ_URL へ署名付きの POST を 3 の handler へ流す
+  // Lambda: `x.env` contains strings only (no bindings). Sends a signed POST to `CRM_READ_URL` targeting the handler from section 3.
   const sent = [];
   const toHandler = async (url, init) => {
     const u = new URL(url);
@@ -349,20 +348,20 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   vars.CRM_READ_URL = "https://api.example.com/api";
   const short = await ctx(lambdaTarget("short")).call("system:crm_read/digest", { slug: "a" }).then(() => null, (e) => e);
   check("呼ぶ側(Lambda):鍵が 32 字より短ければ送らずに 503", short?.status === 503 && sent.length === 3, sent.length);
-  // Workers:x.env の service binding(偽の binding は生成の CrmRead に、service binding の Fetcher が持つ fetch を足したもの ── C10)
+  // Workers: service binding in `x.env` (generated `CrmRead` augmented with `fetch`, matching a Fetcher binding).
   sent.length = 0;
   const binding = Object.assign(new shell.CrmRead({ waitUntil() {} }, { DATABASE_URL: "postgres://fake" }), { fetch() { throw new Error("fetch is not used"); } });
   const workersTarget = target({ after: null, async secret() { return null; }, vars: () => undefined, outbox: null, async limit() { return true; }, signal: null, app: null, assets: null }, { CRM_READ: binding });
   const viaBinding = await rt.makeContext({ record: { name: "caller" }, db: {}, root: null, at: "2026-11-12T00:00:00.000Z", seed: "s", env: { CRM_READ: binding }, target: workersTarget }).call("system:crm_read/digest", { slug: "w" });
   check("呼ぶ側(Workers):x.env の binding CRM_READ の RPC を呼び、HTTP は使わない", JSON.stringify(viaBinding) === JSON.stringify({ title: "T-w" }) && sent.length === 0, viaBinding);
 
-  // r2:https だけ(P1-2)
+  // HTTPS URLs only.
   sent.length = 0;
   vars.CRM_READ_URL = "http://api.example.com/api";
   const plain = await ctx(lambdaTarget()).call("system:crm_read/digest", { slug: "a" }).then(() => null, (e) => e);
   check("呼ぶ側(P1-2):CRM_READ_URL が https でなければ送らずに 503", plain?.status === 503 && sent.length === 0 && /not https/.test(plain?.cause?.message ?? ""), plain?.cause?.message);
   vars.CRM_READ_URL = "https://api.example.com/api";
-  // r2:yumemi の {code} の無い 4xx は基盤の失敗(P1-3)
+  // 4xx responses without a `{code}` JSON body are treated as upstream failures.
   const answer = (status, body, type = "text/html") => async () => new Response(body, { status, headers: { "content-type": type } });
   const via = (fetchImpl, method = "digest") => runtime({ ...base, c: { encode: (v) => v }, connectors: { [`system:crm_read/${method}`]: system.systemCall("crm_read", method, { fetchImpl }) }, connectorNames: { [`system:crm_read/${method}`]: "crm" } });
   const callVia = (fetchImpl, method = "digest", env) => via(fetchImpl, method).makeContext({ record: { name: "caller" }, db: {}, root: null, at: "2026-11-12T00:00:00.000Z", seed: "s", env: env ?? { DATABASE_URL: "postgres://fake" }, target: lambdaTarget(KEY, env) }).call(`system:crm_read/${method}`, { slug: "a" }).then((v) => ({ value: v }), (e) => ({ status: e.status, message: e.message }));
@@ -371,24 +370,24 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   const tooLarge = await callVia(answer(413, ""));
   const coded = await callVia(answer(422, JSON.stringify({ code: "closed" }), "application/json"));
   check("呼ぶ側(P1-3):{code} の無い 403(WAF)・429・413 は投げて 503 upstream_unavailable、{code} の付いた 4xx は {error, status} の値", [waf, tooMany, tooLarge].every((r) => r.status === 503 && r.message === "upstream_unavailable") && JSON.stringify(coded.value) === JSON.stringify({ error: "closed", status: 422 }), { waf, tooMany, tooLarge, coded });
-  // r3(P2-1):redirect は追わず(manual)、3xx は {code} が付いていても投げ
+  // Do not follow redirects (`manual`); any 3xx throws even if it carries `{code}`.
   const moved = await callVia(async () => new Response(null, { status: 302, headers: { location: "https://evil.example.com/" } }));
   const movedCoded = await callVia(answer(307, JSON.stringify({ code: "closed" }), "application/json"));
   check("呼ぶ側(P2-1 r3):3xx(302・{code} の付いた 307)は追わずに投げて 503 upstream_unavailable", [moved, movedCoded].every((r) => r.status === 503 && r.message === "upstream_unavailable"), { moved, movedCoded });
-  // r3(P2-2):401 も {code} の有無だけで分ける。業務の 401(yumemi の {code})は値、署名の断りの 401(本文が無い)は投げ
+  // 401 is split strictly by `{code}` presence: business 401 returns a value, bare signature rejection throws.
   const coded401 = await callVia(answer(401, JSON.stringify({ code: "unauthorized" }), "application/json"));
   const bare401 = await callVia(answer(401, ""));
   check("呼ぶ側(P2-2 r3):{code} の付いた 401 は {error, status: 401} の値(Workers の RPC と同じ)、本文の無い 401 は 503", JSON.stringify(coded401.value) === JSON.stringify({ error: "unauthorized", status: 401 }) && bare401.status === 503 && bare401.message === "upstream_unavailable", { coded401, bare401 });
-  // r2:知らない口は Lambda の HTTP(本文の無い 404)と Workers の RPC(binding に口が無い)の両方で投げ(P1-3)
+  // Unknown methods throw on both Lambda HTTP (empty 404) and Workers RPC (missing method).
   const unknownHttp = await callVia(toHandler, "nothing");
   const unknownRpc = await callVia(null, "nothing", { CRM_READ: binding });
   check("呼ぶ側(P1-3):知らない口は Lambda の HTTP でも Workers の RPC でも 503 upstream_unavailable(指し先で割れない)", unknownHttp.status === 503 && unknownRpc.status === 503, { unknownHttp, unknownRpc });
-  // r2:binding は object だけ(P2-3)。字の env(Lambda の写し・vars)は binding に取らず URL へ
+  // Only object bindings are used; string env values fall back to URL POST.
   sent.length = 0;
   const asString = await callVia(toHandler, "digest", { DATABASE_URL: "postgres://fake", CRM_READ: "not-a-binding" });
   check("呼ぶ側(P2-3):x.env の CRM_READ が字なら binding に取らず、CRM_READ_URL へ POST する", JSON.stringify(asString.value) === JSON.stringify({ title: "T-a" }) && sent.length === 1, asString);
   check("呼ぶ側(P0-1):SystemCall の system に app は組めない(AppSystem を呼ぶ口は作らない)", (() => { try { system.systemCall("app", "session"); return false; } catch { return true; } })());
-  // r2:Lambda の呼ぶ側から Workers の呼ばれる側へ(P1-6)。CRM_READ_URL の先が Workers の殻の fetch
+  // Lambda caller to Workers callee via the Workers shell HTTP endpoint.
   const workersEnv = { DATABASE_URL: "postgres://fake", CRM_READ_SYSTEM_KEY: KEY };
   const toWorkers = async (url, init) => shell.default.fetch(new Request(url, init), workersEnv, { waitUntil() {} });
   fresh();
@@ -398,7 +397,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   check("呼ぶ側(P1-6):Workers の殻の HTTP の業務の失敗も {error, status} の値(RPC と同じ形)", JSON.stringify(crossedGone) === JSON.stringify({ error: "gone", status: 410 }), crossedGone);
 }
 
-// ── 5. consumer の業務の失敗 ──────────────────────────────────────────────────────
+// ── 5. Consumer business failures ─────────────────────────────────────────────
 {
   const { runtime } = await load("server/runtime.mjs");
   const { outbox } = await load("server/outbox.mjs");
@@ -408,7 +407,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   const { eachDue } = await load("server/cron.mjs");
   const step = await load("step.mjs");
   const verb = await load("verb.mjs");
-  // 偽の DB:outbox の行(done の印)と、断りの verb が作る行(主キー)を持つ。outbox_get・outbox_sweep は done の行を返さない
+  // Fake DB holding outbox rows (with done flag) and rows created by reject verbs (primary key). outbox_get/sweep skip done rows.
   const db = {
     rows: new Map(), notes: new Set(), statements: [], txs: [],
     async query(sql, params, key) {
@@ -427,7 +426,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
         if (op.key === "flag_note/create") { if (notes.has(op.params[0])) throw Object.assign(new Error("duplicate key value violates unique constraint \"note_pkey\""), { code: "23505" }); notes.add(op.params[0]); }
         if (op.key === "framework/outbox_done") done.push(op.params[0]);
         if (op.key === "flag/raise") throw Object.assign(new Error("closed"), { code: "P0001" });
-        // verb の CAS の負け(framework.require_rows(count(*),'conflict'))── r3 の P0-1
+        // Verb optimistic-locking CAS conflict (`framework.require_rows(count(*), 'conflict')`).
         if (op.key === "flag/conflict") throw Object.assign(new Error("conflict"), { code: "P0001" });
         if (op.key === "flag/down") throw Object.assign(new Error("db is down"), { code: "08006" });
       }
@@ -437,17 +436,17 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
     },
   };
   globalThis.c9db = db;
-  class NoteCreated { constructor(...fields) { this.fields = fields; } }
-  class Root { constructor(...values) { this.values = values; } }
-  class Args { constructor(id, event) { this.id = id; this.event = event; } }
-  // 受けの logic は Args の id で振る舞いを選ぶ:reject(断りの verb が auto_key の Entity を作る)・fail・raise(P0001)・down(DB)・ok
+  const NoteCreated$NoteCreated = (...fields) => ({ fields });
+  const Root$Root = (...values) => ({ values });
+  const Args$Args = (id, event) => ({ id, event });
+  // Consumer logic selects behavior by Args id: reject (auto-key insert), fail, raise (P0001), down (DB), or ok.
   const logic = (_actor, _root, args) => {
     switch (args.id) {
       case "reject": return step.reject(verb.staged((ctx) => ctx.stage("flag_note_create", { reason: "refused" })), "refused");
-      // 断りの verb 自身の checks が RAISE(P0001)── r2 の P1-5
+      // Reject verb checks raising P0001.
       case "reject_raise": return step.reject(verb.staged((ctx) => { ctx.pending.push({ key: "flag/raise", sql: "", params: [] }); return Promise.resolve(null); }), "refused");
       case "fail": return step.fail("not_allowed");
-      // CAS の負け(本体の verb・断りの verb)── r3 の P0-1
+      // CAS conflict in body verb or reject verb.
       case "conflict": return step.apply(verb.staged((ctx) => { ctx.pending.push({ key: "flag/conflict", sql: "", params: [] }); return Promise.resolve(null); }), () => step.done(null));
       case "reject_conflict": return step.reject(verb.staged((ctx) => { ctx.pending.push({ key: "flag/conflict", sql: "", params: [] }); return Promise.resolve(null); }), "refused");
       case "raise": return step.apply(verb.staged((ctx) => { ctx.pending.push({ key: "flag/raise", sql: "", params: [] }); return Promise.resolve(null); }), () => step.done(null));
@@ -455,16 +454,16 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
       default: return step.done(null);
     }
   };
-  const record = { name: "flag", module: { Args, logic }, root: { Root } };
-  // root の行が消えた受け(loadRoot の not_found)── r2 の P1-5
-  const goneRecord = { name: "flag_gone", module: { Args, logic }, root: { Root } };
+  const record = { name: "flag", module: { Args$Args, logic }, root: { Root$Root } };
+  // Consumer whose root row has been deleted (`loadRoot` returns not_found).
+  const goneRecord = { name: "flag_gone", module: { Args$Args, logic }, root: { Root$Root } };
   const c = { parse: (_s, v) => v, text: (v) => v, encode: (v) => v, checked: (v) => v, time: { datetime: (v) => v } };
   const rt = runtime({
     actors: {}, manualVerbs: { names: new Set() }, connectors: {}, connectorNames: {}, folds: {}, enqueues: {}, boundaries: new Set(),
     relationDecoders: {}, phaseModules: {}, subjects: [], encoders: {}, carried: {}, SQL: {}, reads: {}, c,
     roots: { flag_gone: { sql: "flag_gone/root", params: [], values: [] } },
     verbs: { flag_note_create: { key: "flag_note/create", params: [["id"], ["f", "reason"]], created: ["note", "NoteCreated", ["id", "reason"], "note_id"] } },
-    drafts: { note: { NoteCreated } },
+    drafts: { note: { NoteCreated$NoteCreated } },
   });
   const { sweep, consume } = outbox({ kinds: ["flag", "flag_gone"], ids: { flag: { id: "flag_id" }, flag_gone: { id: "flag_id" } }, consumers: {}, registry: { byName: { flag: record, flag_gone: goneRecord } }, codec: { parse: (_s, v) => v }, runtime: rt });
   const row = (id, kind = "flag") => db.rows.set(`row-${id}`, { id: `row-${id}`, kind, payload: { id }, done: false });
@@ -472,7 +471,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   const keys = (name) => db.statements.filter(([key]) => key === name);
   const failed = () => lines("outbox.failed");
 
-  // Queue(Workers の殻):message ごとに ack か retry
+  // Queue (Workers shell): ack or retry per message.
   const worker = handlers({ dispatch: null, database: () => db, observe: null, sweep, consume });
   const queue = async (ids) => {
     const result = {};
@@ -488,7 +487,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   check("reject:断りの verb と row-reject の outbox_done が同じ transaction に入る", rejectTx?.some(([key, params]) => key === "framework/outbox_done" && params[0] === "row-reject") === true, rejectTx);
   const f = failed();
   check("Queue:業務の失敗は {yumemi: outbox.failed, kind, id, reason, code} の 1 行ずつ(fail・P0001 の reason、P0001 は符号も)", f.length === 3 && f.every((l) => Object.keys(l).join() === "yumemi,kind,id,reason,code") && f.find((l) => l.id === "row-raise")?.reason === "P0001" && f.find((l) => l.id === "row-raise")?.code === "closed" && f.find((l) => l.id === "row-fail")?.reason === "fail" && f.find((l) => l.id === "row-reject")?.reason === "fail", f);
-  // 2 回目:Queue の配り直しと毎時の sweep。done の行は来ないので、決まった seed の断りの行は主キーでぶつからない
+  // Redelivery and hourly sweep: done rows are skipped, so deterministic-seed rejects do not hit PK conflicts.
   const sentIds = [];
   const t = target({ after: null, async secret() { return null; }, vars: () => undefined, outbox: { async send(message) { sentIds.push(message.id); } }, async limit() { return true; }, signal: null, app: null, assets: null }, {});
   const swept = await sweep(db, t);
@@ -496,13 +495,13 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   const creates = keys("flag_note/create").length;
   const again = await queue(["reject"]);
   check("reject:同じ message をもう 1 度受けても(Queue の配り直し)断りの verb は走らず ack ── 主キーでぶつからない", again.reject === "ack" && keys("flag_note/create").length === creates && db.notes.size === 1, { again, creates: keys("flag_note/create").length });
-  // 歯の確かめ:行が done でなかったら(基点の形)、決まった seed の 2 回目は同じ主キーで 23505 → 503 → retry
+  // Regression check: if the row were not marked done, a deterministic-seed retry would hit 23505 -> 503 -> retry.
   db.rows.get("row-reject").done = false;
   const undone = await queue(["reject"]);
   check("reject の歯:行を done でない形に戻すと、決まった seed の 2 回目は同じ主キーでぶつかり retry(基点の DLQ の道)", undone.reject === "retry" && keys("flag_note/create").length === creates + 1, undone);
   db.rows.get("row-reject").done = true;
 
-  // r2(P1-5):root の行が消えた受けと、断りの verb 自身の P0001 は done と 1 行(前は 404・503 で retry → DLQ → sweep を繰り返した)
+  // Missing root row and P0001 inside a reject verb mark the row done and log one line.
   row("gone", "flag_gone");
   row("reject_raise");
   logs.length = 0;
@@ -510,7 +509,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   const r2Lines = failed();
   check("Queue(P1-5):root の行が消えた受け(not_found)と断りの verb の P0001 は ack して done、1 行ずつ(reason not_found・P0001)", JSON.stringify(settledR2) === JSON.stringify({ gone: "ack", reject_raise: "ack" }) && doneOf("gone") && doneOf("reject_raise") && r2Lines.find((l) => l.id === "row-gone")?.reason === "not_found" && r2Lines.find((l) => l.id === "row-reject_raise")?.reason === "P0001" && r2Lines.find((l) => l.id === "row-reject_raise")?.code === "closed", { settledR2, r2Lines });
 
-  // r3(P0-1):verb の CAS の負け(P0001 の conflict)は業務の失敗に数えず retry。行は done にせず、outbox.failed も出さない
+  // Verb CAS conflicts (`P0001` conflict) retry without marking done or logging `outbox.failed`.
   row("conflict");
   row("reject_conflict");
   logs.length = 0;
@@ -523,7 +522,7 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   db.rows.delete("row-conflict");
   db.rows.delete("row-reject_conflict");
 
-  // Lambda の殻の deliver(SQS):業務の失敗は retry に入れない
+  // Lambda shell `deliver` (SQS): business failures are excluded from `retry`.
   for (const id of ["fail", "raise", "down"]) db.rows.get(`row-${id}`).done = false;
   logs.length = 0;
   const app = lambdaApp({ dispatch: null, database: () => db, observe: null, sweep, consume, health: null, scheduled: null });
@@ -532,13 +531,13 @@ const post = async (rawPath, args, { key = KEY, now = Date.now(), signedBody, si
   check("SQS(Lambda):Fail・P0001 は retry に入れず done、DB の失敗だけ retry", JSON.stringify(delivered.retry) === JSON.stringify(["m-down"]) && doneOf("fail") && doneOf("raise") && !doneOf("down"), delivered);
   check("SQS(Lambda):業務の失敗の log は 1 件ごとに 1 行", failed().length === 2, failed());
 
-  // cron の eachDue:業務の失敗の行を飛ばして残りを回す。DB の失敗は投げ直す
+  // Cron `eachDue`: skips business-failure rows and continues; rethrows DB failures.
   const due = [{ id: "r1" }, { id: "r2" }, { id: "r3" }, { id: "r5" }, { id: "r4" }];
-  const outcomes = { r1: () => { throw Object.assign(new Error("closed"), { code: "P0001" }); }, r2: () => new step.Fail("not_allowed"), r3: () => { throw Object.assign(new Error("conflict"), { status: 409 }); }, r5: () => { throw Object.assign(new Error("not_found"), { status: 404 }); }, r4: () => new step.Done(null) };
+  const outcomes = { r1: () => { throw Object.assign(new Error("closed"), { code: "P0001" }); }, r2: () => step.Outcome$Fail("not_allowed"), r3: () => { throw Object.assign(new Error("conflict"), { status: 409 }); }, r5: () => { throw Object.assign(new Error("not_found"), { status: 404 }); }, r4: () => step.Outcome$Done(null) };
   const invoked = [];
   let swept2 = 0;
   const cronArgs = (rows, table) => ({
-    record: { name: "flag_due", module: { Args: class { constructor(id) { this.id = id; } } } }, query: "flag/due", idKey: "flag_id", db, env: {}, at: "2026-11-12T16:00:00.000Z",
+    record: { name: "flag_due", module: { Args$Args: (id) => ({ id }) } }, query: "flag/due", idKey: "flag_id", db, env: {}, at: "2026-11-12T16:00:00.000Z",
     run: async () => rows, invoke: async (state) => { invoked.push(state.args.id); return table[state.args.id](); }, sweep: async () => { swept2++; }, codec: { parse: (_s, v) => v },
   });
   logs.length = 0;

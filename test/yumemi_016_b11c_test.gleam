@@ -1,7 +1,7 @@
-//// yumemi-016-b11c(0.16.0 の便 B11c)── 媒体の variant の変換と縁のキャッシュ(`pub const edge: server.Edge`、契約の
-//// `transform`・`cache`)。生成器は fixture `gen/fixtures/blobs`(`media` の variant と `blobs`、指し先 [Workers, Lambda])の写しに
-//// `edge` を足して回す。commit した fixture は `edge` を宣言しない(B11a・B11b の生成物のまま)。変換・縁・purge・health・掃除の
-//// 振る舞いは子の node の `yumemi_016_b11c_check.mjs` が回す(偽の Images・Cache API・Cloudflare・CloudFront)。
+//// 0.16.0 media variant transformation and edge caching (`pub const edge: server.Edge`, contract `transform`/`cache`).
+//// Generator tests copy `gen/fixtures/blobs` (`media` variants, `blobs`, targets `[Workers, Lambda]`) and add `edge`.
+//// The committed fixture does not declare `edge`. Transform, edge caching, purge, health, and sweep run in
+//// `yumemi_016_b11c_check.mjs` (fake Images, Cache API, Cloudflare, and CloudFront).
 
 import gleam/list
 import gleam/string
@@ -34,7 +34,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b11c_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 診断の文, 書いた file の (道, 字))。
+/// Copy `from`, apply `edits`, and generate. Returns (exit_code, diagnostics, written (path, content) pairs).
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -60,7 +60,7 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   }
 }
 
-/// 入力の hash の載る行(生成の印の頭・版の印)を外した字
+/// Strip lines containing input hashes (generated header and version markers).
 fn unhashed(text: String) -> String {
   string.split(text, "\n")
   |> list.filter(fn(line) {
@@ -77,7 +77,7 @@ fn lines_with(lines: List(String), part: String) -> List(String) {
   list.filter(lines, fn(line) { string.contains(line, part) })
 }
 
-/// 子の node の出力が 1 件以上の ok を持ち、NG を持たない。
+/// Assert child Node output has at least one `ok` and no `NG` lines.
 fn all_ok(which: String) {
   let text = check(which)
   #(which, string.contains(text, "ok ")) |> should.equal(#(which, True))
@@ -86,10 +86,10 @@ fn all_ok(which: String) {
   |> should.equal([])
 }
 
-// ── 生成 ──────────────────────────────────────────────────────────────────────
+// ── Generation ───────────────────────────────────────────────────────────────
 
-/// `edge` を宣言した app:`blobs` の宣言の表に `edge`(binding の名・縁の env と秒・`media` の variant の表)、Lambda の env の表に
-/// CloudFront の distribution。Lambda で落とすものの警告の行を 1 行(exit 0)。
+/// App declaring `edge`: adds `edge` (binding, env/seconds, `media` variant table) to the `blobs` table and CloudFront
+/// distribution to Lambda env. Emits one warning line (exit 0) for features dropped on Lambda.
 pub fn edge_is_generated_test() {
   let #(code, lines, files) = generated(fixture, with_edge(edge))
   code |> should.equal(0)
@@ -102,7 +102,7 @@ pub fn edge_is_generated_test() {
   let targets = text_of(files, "src/gen/targets.json")
   string.contains(targets, "\"name\": \"MEDIA_CACHE_DISTRIBUTION\"")
   |> should.be_true
-  // Workers だけの名(zone・token・Images の binding)は Lambda の env の表に出さない
+  // Workers-only names (zone, token, Images binding) are omitted from Lambda's env table
   ["MEDIA_CACHE_ZONE", "MEDIA_CACHE_TOKEN", "\"IMAGES\""]
   |> list.filter(fn(name) { string.contains(targets, name) })
   |> should.equal([])
@@ -110,7 +110,7 @@ pub fn edge_is_generated_test() {
   |> should.equal([
     "[exit 0 warning] server.gleam: edge: Lambda drops media transforms (Images): only transformed variants (<key>/<name> in media storage) are served, otherwise the original; the edge cache in the function (Cache API): public media is kept in CloudFront by the response's s-maxage, and purge is CreateInvalidation (env MEDIA_CACHE_DISTRIBUTION; nothing is kept at the edge if absent) (also listed in dropped of health)",
   ])
-  // 殻と SQL は入力の hash の行の外は変わらない(health の dropped は runtime が宣言の表から出す)
+  // Shell and SQL are unchanged outside input-hash lines (dropped health entries are derived from the declaration table at runtime)
   let #(_, _, plain) = generated(fixture, [])
   ["src/gen/shell.mjs", "src/gen/shell.lambda.mjs", "src/gen/sql.mjs"]
   |> list.filter(fn(path) {
@@ -119,7 +119,7 @@ pub fn edge_is_generated_test() {
   |> should.equal([])
 }
 
-/// `gleam format` は `86400` を `86_400` に書く。縁の秒はどちらでも同じ数に読む(YGH2)。
+/// `gleam format` writes `86400` as `86_400`; edge seconds parse to the same number either way.
 pub fn edge_cache_seconds_with_underscores_test() {
   let #(code, _, files) =
     generated(
@@ -134,8 +134,8 @@ pub fn edge_cache_seconds_with_underscores_test() {
   |> should.be_true
 }
 
-/// `edge` を宣言した app の `access` は `<id>`(読みの Service の Args の 1 つ目の欄)の列の型を `id` に持つ(B11c r2 ── ゲート 2 の
-/// P0-1、runtime が縁の key・tag・purge の id を正規の綴りに揃える)。Pattern の slug は `text`、Uuid の値型にすると `uuid`。
+/// An `edge`-enabled app records the column type of `<id>` (first Args field of the read Service) as `id` in `access`
+/// so the runtime canonicalizes edge keys, tags, and purge ids (`text` for Pattern slug, `uuid` for Uuid value types).
 pub fn access_carries_id_kind_test() {
   let #(code, _, files) = generated(fixture, with_edge(edge))
   code |> should.equal(0)
@@ -168,7 +168,7 @@ pub fn access_carries_id_kind_test() {
   |> should.be_true
 }
 
-/// Workers だけの app は警告の行を出さない。`cache` の無い `edge` は env の表に何も足さない。
+/// Workers-only apps emit no warning line. `edge` without `cache` adds nothing to the env table.
 pub fn workers_only_edge_has_no_warning_test() {
   let #(code, lines, files) =
     generated(fixture, [
@@ -190,7 +190,7 @@ pub const edge: server.Edge = server.Edge(images: Some(\"IMAGES\"), cache: None)
   |> should.be_true
 }
 
-/// 第 83 条:`blobs` の無い `edge`、`media` の無い `images`、env の名の形、`seconds` の範囲。
+/// Rule 83: `edge` without `blobs`, `images` without `media`, invalid env names, and out-of-range `seconds`.
 pub fn clause_86_test() {
   let note = fn(declaration, extra) {
     let #(code, lines, _) =
@@ -232,7 +232,7 @@ pub const edge: server.Edge = server.Edge(images: " <> images <> ", cache: " <> 
         <> "cache seconds is outside 60–2592000 (30 days) (article 83)",
     ]),
   )
-  // `media` の無い app の `images`、`blobs` の無い app の `edge`(`blobs` の宣言を名を替えて外す)
+  // `images` without `media`, and `edge` without `blobs` (rename the `blobs` declaration away)
   note(decl("Some(\"IMAGES\")", "None"), [
     #(
       "src/server.gleam",
@@ -253,12 +253,12 @@ pub const edge: server.Edge = server.Edge(images: " <> images <> ", cache: " <> 
   ]).1
   |> list.any(fn(line) { string.contains(line, "blobs is not declared") })
   |> should.be_true
-  // 境の値は通る
+  // Boundary values pass
   note(decl("None", "Some(server.EdgeCache(env: \"EDGE_1\", seconds: 60))"), [])
   |> should.equal(#(0, []))
 }
 
-/// 宣言しない app(commit した blobs の fixture):`edge` の字が生成物に無く、commit した字と同じ。
+/// Committed `blobs` fixture (no `edge`): no `edge` references in generated output; matches committed files.
 pub fn undeclared_app_has_no_edge_test() {
   let #(_, lines, files) = generated(fixture, [])
   string.contains(text_of(files, "src/gen/http_runtime.mjs"), "edge")
@@ -279,7 +279,7 @@ pub fn undeclared_app_has_no_edge_test() {
   )
 }
 
-// ── 子の node ────────────────────────────────────────────────────────────────
+// ── Child Node ───────────────────────────────────────────────────────────────
 
 pub fn variant_test() {
   all_ok("variant")

@@ -1,12 +1,12 @@
-// 0.16.0 B2b ── 手書きの SQL の verb の口の `lock`・`checks`、写しの表の `Key(<Entity>)` と `List(…)`(jsonb の穴)、
-// 他の Service から import して呼ぶ口、生成の口の header の hash。`yumemi_016_b2b_test_ffi.mjs` が
-// `node test/yumemi_016_b2b_check.mjs` で走らせ、1 行 1 件の ok / NG を出す。
+// Hand-written SQL verb `lock` and `checks`, decoder table entries for `Key(<Entity>)` and `List(...)` (jsonb params),
+// helpers imported across Services, and header hash updates. Run by `yumemi_016_b2b_test_ffi.mjs`
+// via `node test/yumemi_016_b2b_check.mjs`, printing one ok/NG per line.
 //
-// 1. `gen/fixtures/manual_lock` を生成・build・束ねて偽の要求を通す:lock の文は Logic の最後に呼んでも transaction の
-//    先頭、確かめの文は口の文の直後で `framework.require_rows` に包まれ、穴は口の値の先頭から SQL の `$n` の数だけ
-// 2. 確かめが落ちた(P0001)要求は業務の失敗 `<符号>`(422)で、冪等の記録は残らない。40P01 の transaction はやり直す
-// 3. header の hash は `server.verbs` の行を替えると変わり、替えなければ変わらない
-// 4. 宣言しない app(notes・article・cms)と B2a の fixture の生成物は commit した fixture / B2a の形と変わらない
+// 1. Generates, builds, and bundles `gen/fixtures/manual_lock` and sends fake requests: lock statements run at the start of the
+//    transaction even if called last; check statements run immediately after the helper wrapped in `framework.require_rows` with `$n` args.
+// 2. A failing check (P0001) returns a domain error `<code>` (422) without saving an idempotency record. 40P01 retries the transaction.
+// 3. The generated header hash changes when a `server.verbs` line changes and stays stable otherwise.
+// 4. Apps without lock/checks (notes, article, cms, and the manual_verb fixture) keep their existing generated shape.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -50,7 +50,7 @@ const prepare = (fixture, dir, name) => {
   fs.writeFileSync(path.join(dir, "manifest.toml"), absolute(fs.readFileSync(path.join(face, "manifest.toml"), "utf8")));
 };
 
-// ── 1. 生成 ─────────────────────────────────────────────────────────────────────
+// -- 1. Generate ----------------------------------------------------------------
 prepare("manual_lock", app, "manual_lock");
 const generated = run(process.execPath, [runner, app, app], root, "gen.txt");
 check("generate: the app with lock, checks, Key and List mouths generates (exit 0)", generated.status === 0, generated.text.slice(-400));
@@ -78,7 +78,7 @@ for (let attempt = 0; attempt < 5 && built.status !== 0 && /rate limit|Hex API/i
 }
 check("build: note_create calls the mouth declared on note_edit by import, and the package compiles", built.status === 0, built.text.slice(-600));
 
-// ── 3. header の hash ──────────────────────────────────────────────────────────
+// -- 3. Header hash -------------------------------------------------------------
 {
   const again = path.join(work, "again");
   const changed = path.join(work, "changed");
@@ -118,9 +118,9 @@ const db = {
   },
   async transaction(operations) {
     writes.push([...operations]);
-    // 偽の DB の deadlock:`deadlockOnce` なら 1 回目だけ PostgreSQL の 40P01(deadlock_detected)で落ちる
+    // Fake DB deadlock: when `deadlockOnce` is set, the first attempt fails with PostgreSQL 40P01 (deadlock_detected).
     if (deadlockOnce) { deadlockOnce = false; throw Object.assign(new Error("deadlock detected"), { code: "40P01" }); }
-    // 偽の DB の確かめ:`failCheck` の文が在れば、PostgreSQL の RAISE(P0001、文言は符号)で transaction ごと落ちる
+    // Fake DB check: when `failCheck` matches, fail the transaction with PostgreSQL RAISE (P0001, message is the error code).
     const failing = operations.find((op) => op.key === failCheck);
     if (failing) throw Object.assign(new Error(failing.sql.match(/,'([a-z_0-9]+)'\)\nFROM \(/)?.[1] ?? "?"), { code: "P0001" });
     for (const op of operations) if (op.key === "framework/idempotency_record") idem.set(op.params[0] + "\u0000" + op.params[1], { request_hash: op.params[2], result: op.params[3] });
@@ -141,7 +141,7 @@ const original = console.error;
 console.error = (...args) => errors.push(args.join(" "));
 let wrapped = null;
 try {
-  // ── 1. 要求 ─────────────────────────────────────────────────────────────────
+  // -- 1. Requests ---------------------------------------------------------------
   const reply = await send("PUT", `/api/notes/${noteId}`, { title: "new", body: "b2" }, { "idempotency-key": "b2b-1" });
   check("request: PUT /api/notes/:id answers 2xx", reply.status < 300 && parse(reply.body)?.id === noteId, reply);
   const ops = writes.flat();
@@ -165,7 +165,7 @@ try {
     wrapped.startsWith("SELECT framework.require_rows(CASE WHEN count(*)>0 AND bool_and(to_jsonb(checked.ok) IS NOT NULL AND to_jsonb(checked.ok)<>'false'::jsonb) THEN 1 ELSE 0 END,'tag_missing')\nFROM (\n-- ★ 入れた札が読めるかの確かめ")
     && wrapped.endsWith("t.tags=$2::jsonb\n) AS checked(ok)"), wrapped);
 
-  // ── 2. 確かめの失敗 ──────────────────────────────────────────────────────────
+  // -- 2. Failing check ----------------------------------------------------------
   writes.length = 0;
   failCheck = "note_edit/tag_missing";
   const failed = await send("PUT", `/api/notes/${noteId}`, { title: "x", body: "y" }, { "idempotency-key": "b2b-2" });
@@ -180,14 +180,14 @@ try {
   failCheck = null;
   check("failure: the lock's check fails the same way (422 note_gone)", gone.status === 422 && parse(gone.body)?.code === "note_gone", gone);
 
-  // ── deadlock のやり直し ────────────────────────────────────────────────────────
+  // -- Deadlock retry ------------------------------------------------------------
   writes.length = 0;
   deadlockOnce = true;
   const deadlocked = await send("PUT", `/api/notes/${noteId}`, { title: "x", body: "y" }, { "idempotency-key": "b2b-3" });
   check("retry: a transaction that fails with 40P01 (deadlock_detected) runs again like 40001, and the request answers 2xx",
     deadlocked.status < 300 && writes.length === 2 && JSON.stringify(writes[0].map((op) => op.key)) === JSON.stringify(writes[1].map((op) => op.key)), { deadlocked, writes: writes.map((w) => w.map((op) => op.key)) });
 
-  // ── 他の Service から import した口 ──────────────────────────────────────────
+  // -- Helper imported from another Service --------------------------------------
   writes.length = 0;
   const created = await send("POST", "/api/notes", { title: "t", body: "b" });
   const createOps = writes.flat();
@@ -197,7 +197,7 @@ try {
     created.status < 300 && insert && tag && createOps.indexOf(insert) < createOps.indexOf(tag) && tag.params[0] === insert.params[0] && uuid.test(String(tag.params[0]))
     && tag.params[1] === '["new"]' && createOps[createOps.indexOf(tag) + 1]?.key === "note_edit/tag_missing", createOps.map((op) => [op.key, op.params]));
 
-  // ── 2 つの lock(Service の宣言は 1 つまで、runtime は呼びの順に先頭へ並べる)──────────
+  // -- Two locks (Service allows at most one each; runtime hoists in call order) --
   const ctx = makeContext({ record: { name: "note_edit" }, db: {}, root: {}, at: "2026-11-12T00:00:00Z", seed: "s", env });
   await ctx.stage("note_edit/tag", [noteId, ["a"], { 0: undefined }]);
   await ctx.stage("note_edit/hold", noteId);
@@ -211,7 +211,7 @@ try {
 check("request: nothing logged as unavailable", !errors.some((line) => line.includes("unavailable")), errors);
 fs.writeFileSync(path.join(work, "check.sql"), wrapped ?? "");
 
-// ── 4. 宣言しない app と B2a の fixture ──────────────────────────────────────────
+// -- 4. Apps without lock/checks and manual_verb fixture -----------------------
 {
   const skip = (relative) => /(^|\/)(build|node_modules)(\/|$)/.test(relative) || relative.endsWith("gleam.toml") || relative.startsWith("src/gen/reads/");
   const files = (dir, base = dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((item) => {
@@ -237,14 +237,14 @@ fs.writeFileSync(path.join(work, "check.sql"), wrapped ?? "");
     const result = run(process.execPath, [runner, copy, copy], root, `gen-${name}.txt`);
     const before = files(fixture).sort();
     const after = files(copy).sort();
-    // notes の fixture は 0.13.0 の生成物のまま commit してあり、0.15.0 の audit(`audit_entry`)の 2 file が基点の生成器でも違う
+    // The committed notes fixture predates the audit (`audit_entry`) files, so those 2 files also differ from the baseline generator.
     const stale = name === "notes" ? ["db/framework/audit_entry.sql", "src/gen/sql.mjs"] : [];
     const differ = after.filter((file) => !stale.includes(file) && (!before.includes(file) || !fs.readFileSync(path.join(fixture, file)).equals(fs.readFileSync(path.join(copy, file)))));
     const missing = before.filter((file) => !after.includes(file));
     check(`unchanged: ${name} (no server.verbs) generates byte-identical to the committed fixture (${after.length} files)`,
       result.status === 0 && differ.length === 0 && missing.length === 0 && after.length > 20, JSON.stringify({ status: result.status, differ, missing }));
   }
-  // B2a の fixture(lock・checks の無い口)の表の行は B2a の形のまま(`lock`・`checks` の欄を足さない)
+  // The manual_verb fixture (no lock/checks) keeps its existing table shape without adding `lock` or `checks` fields.
   const b2a = path.join(work, "manual_verb");
   fs.cpSync(path.join(root, "gen/fixtures/manual_verb"), b2a, { recursive: true });
   const result = run(process.execPath, [runner, b2a, b2a], root, "gen-manual_verb.txt");

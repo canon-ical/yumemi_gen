@@ -1,6 +1,6 @@
-// 0.16.0 K1a ── lock の読みの fail closed(柏木 Y0 ゲート 2 の P1-3 の 6 つの形と P1-4)、生成器の kit の段
-// (`gleam run -m yumemi_gen -- --kit <dir>` の exit 0・3・4 と `src/<kit>/gen/escapes.gleam`)、束ねの metafile(第 52 条)、
-// kit の逃げ道を面の client.mjs に束ねること(`<kit>.<name>`)を見る。1 行 1 件の ok / NG。写しは `build/k1a-fx`(git の外)。
+// Checks fail-closed lockfile parsing (edge cases for missing/malformed entries and invalid escapes),
+// the generator kit mode (`gleam run -m yumemi_gen -- --kit <dir>`, exit codes 0/3/4 and `src/<kit>/gen/escapes.gleam`),
+// bundler metafile checks, and bundling kit escapes (`<kit>.<name>`) into the face's `client.mjs`. Work dir: `build/k1a-fx`.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -31,7 +31,7 @@ fs.mkdirSync(work, { recursive: true });
 
 const hex = (name, extra = "") => `  { name = "${name}", version = "1.0.0", build_tools = ["gleam"], requirements = [], otp_app = "${name}", source = "hex", outer_checksum = "AA"${extra} },`;
 
-/** lock を書いて `locked_packages` で読む。`packages` は build/packages に置く `gleam.toml`(名 → 字)。 */
+/** Writes a lockfile and reads it via `locked_packages`. `packages` maps package name to `gleam.toml` contents under `build/packages`. */
 function lockOf(name, rows, packages = {}) {
   const dir = path.join(work, "lock", name);
   write(path.join(dir, "manifest.toml"), rows);
@@ -40,27 +40,27 @@ function lockOf(name, rows, packages = {}) {
 }
 const unreadableOf = (locked, name) => locked.find((entry) => entry.name === name)?.unreadable;
 
-// ── P1-3 の 6 つの形:どれも黙って hex や `yumemi: {}` に落とさない ─────────────────────
+// ── Six lockfile edge cases: never silently downgrade to hex or `yumemi: {}` ─
 {
-  // 1. source が欠ける・未知の字
+  // 1. Missing or unknown `source`.
   const missing = lockOf("source", ["packages = [", '  { name = "a", version = "1.0.0", build_tools = ["gleam"], requirements = [] },', '  { name = "b", version = "1.0.0", build_tools = ["gleam"], requirements = [], source = "mystery" },', "]"].join("\n"));
   check("P1-3 (1) source missing or unknown: unreadable with the reason, not hex", /no source/.test(unreadableOf(missing, "a") ?? "") && /unknown source/.test(unreadableOf(missing, "b") ?? "") && missing.every((entry) => entry.source !== "hex"), JSON.stringify(missing));
-  // 2. 行の中の入れ子の `{}`:後ろの source = "git"・repo・commit を落とさない
+  // 2. Nested `{}` on the same line: do not drop trailing `source = "git"`, `repo`, or `commit`.
   const nested = lockOf("nested", ["packages = [", '  { name = "g", version = "1.0.0", build_tools = ["gleam"], requirements = [], meta = { x = 1 }, source = "git", repo = "file:///r", commit = "c0ffee" },', "]"].join("\n"), { g: 'name = "g"\n[yumemi]\nkit = true\n' });
   check("P1-3 (2) nested inline table: source git, repo and commit survive", nested.length === 1 && nested[0].source === "git" && nested[0].repo === "file:///r" && nested[0].commit === "c0ffee" && nested[0].yumemi.kit === true && nested[0].unreadable === undefined, JSON.stringify(nested));
-  // 3. 複数行の `targets`
+  // 3. Multi-line `targets`.
   const targets = lockOf("targets", ["packages = [", hex("t"), "]"].join("\n"), { t: 'name = "t"\n\n[yumemi]\ngear = true\ntargets = [\n  "workers", # 主\n  "lambda",\n]\n' });
   check("P1-3 (3) multi-line targets: read as the whole list", JSON.stringify(targets[0]?.yumemi) === JSON.stringify({ gear: true, targets: ["workers", "lambda"] }) && targets[0].unreadable === undefined, JSON.stringify(targets));
-  // 4. 型の違う kit・gear の値
+  // 4. Wrong value types for `kit` / `gear`.
   const typed = lockOf("typed", ["packages = [", hex("k"), hex("q"), "]"].join("\n"), { k: 'name = "k"\n[yumemi]\nkit = "yes"\n', q: 'name = "q"\n[yumemi]\ngear = 1\n' });
   check("P1-3 (4) kit = \"yes\" / gear = 1: unreadable with the reason, not dropped", /kit in \[yumemi\] is not true \/ false/.test(unreadableOf(typed, "k") ?? "") && /gear in \[yumemi\] is not true \/ false/.test(unreadableOf(typed, "q") ?? ""), JSON.stringify(typed));
-  // 5. build/packages/<name>/gleam.toml が無い(hex・git)
+  // 5. Missing `build/packages/<name>/gleam.toml` (hex / git).
   const absent = lockOf("absent", ["packages = [", hex("h"), '  { name = "gk", version = "1.0.0", build_tools = ["gleam"], requirements = [], source = "git", repo = "file:///r", commit = "c0ffee" },', "]"].join("\n"));
   check("P1-3 (5) no build/packages/<name>/gleam.toml: unreadable (missingToml), not an empty [yumemi] table", absent.every((entry) => /gleam\.toml is missing/.test(entry.unreadable ?? "") && entry.missingToml === true), JSON.stringify(absent));
-  // 6. 1 行に並んだ packages
+  // 6. Multiple packages on a single line.
   const oneLine = lockOf("oneline", 'packages = [{ name = "x", version = "1.0.0", build_tools = ["gleam"], requirements = [], otp_app = "x", source = "hex", outer_checksum = "AA" }, { name = "y", version = "2.0.0", build_tools = ["gleam"], requirements = ["x"], otp_app = "y", source = "hex", outer_checksum = "BB" }]\n', { x: 'name = "x"\n', y: 'name = "y"\n' });
   check("P1-3 (6) packages on one line: every package is read", oneLine.map((entry) => entry.name).join(",") === "x,y" && oneLine.every((entry) => entry.unreadable === undefined), JSON.stringify(oneLine));
-  // P1-4 壊れた `\u`:例外で落ちず、読めない lock として返す
+  // Malformed `\u` escape: do not throw; return as an unreadable lockfile.
   let thrown = null;
   let broken = [];
   try {
@@ -69,14 +69,14 @@ const unreadableOf = (locked, name) => locked.find((entry) => entry.name === nam
     thrown = error;
   }
   check("P1-4 broken \\u escape: no exception; the lock comes back unreadable with the reason", thrown === null && broken.length === 1 && /a broken \\u escape/.test(broken[0].unreadable ?? ""), `${thrown} ${JSON.stringify(broken)}`);
-  // lock の file が在るのに読めない形は、空の lock(K1 が何も見ない)にしない(柏木 k1a ゲート 2)
+  // An existing but unreadable lockfile must not be treated as an empty lockfile (which would skip kit checks).
   const tables = lockOf("aot", ['[[packages]]', 'name = "houdini"', 'version = "1.0.0"', 'build_tools = ["gleam"]', "requirements = []", 'source = "hex"', 'outer_checksum = "AA"', ""].join("\n"));
   check("lock file: [[packages]] instead of packages = [ … ] comes back as one unreadable lock, not an empty one", tables.length === 1 && tables[0].name === "" && /no packages = \[ … \]/.test(tables[0].unreadable ?? ""), JSON.stringify(tables));
   const asDir = path.join(work, "lock", "asdir");
   fs.mkdirSync(path.join(asDir, "manifest.toml"), { recursive: true });
   const dirLock = ffi.locked_packages(asDir);
   check("lock file: a manifest.toml that cannot be opened comes back as one unreadable lock, not an empty one", dirLock.length === 1 && dirLock[0].name === "" && /cannot read manifest\.toml/.test(dirLock[0].unreadable ?? ""), JSON.stringify(dirLock));
-  // lock の無い面:quote 付き・空白入りの見出しの path 依存を、許しの表の名の hex に落とさない(Gleam はどちらも path 依存と読む)
+  // Lockless face: quoted or spaced path dependency headers must not downgrade to allowed hex packages.
   const bare = path.join(work, "lock", "bare");
   write(path.join(bare, "face/gleam.toml"), ['name = "face"', 'version = "1.0.0"', "", '[dependencies."gleam_json"]', 'path = "../json"', "", "[ dependencies . gleam_time ]", 'path = "../time"', ""].join("\n"));
   write(path.join(bare, "json/gleam.toml"), 'name = "gleam_json"\nversion = "9.0.0"\n');
@@ -85,7 +85,7 @@ const unreadableOf = (locked, name) => locked.find((entry) => entry.name === nam
   check("lock file: no lock, [dependencies.\"x\"] and [ dependencies . x ] path dependencies come back as local, not hex", unlocked.length === 2 && unlocked.every((entry) => entry.source === "local" && entry.unreadable === undefined), JSON.stringify(unlocked));
 }
 
-// ── 生成器の kit の段(`--kit <dir>`)──────────────────────────────────────────────
+// ── Generator kit mode (`--kit <dir>`) ───────────────────────────────────────
 const runner = path.join(work, "gen-run.mjs");
 fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href)};\nmain();\n`);
 
@@ -103,7 +103,7 @@ function writeKit(dir, name, { table = "kit = true", source = null, escapes = {}
   const text = fs.existsSync(generated) ? fs.readFileSync(generated, "utf8") : "";
   check("--kit: a clean kit exits 0 and writes src/<kit>/gen/escapes.gleam with <kit>.<name>", done.status === 0 && text.startsWith("//// GENERATED") && text.includes('el.escape_point("kit_ok.pick"'), `exit ${done.status}: ${done.text.slice(-600)}`);
   check("--kit: the kit line counts escapes and the lib/ JS", done.text.includes("kit_ok: escape hatches — 1 escape kinds, helper JS in 1 files with 1 lines"), done.text.slice(-400));
-  // 2 回目は同じ中身(作り直して比べても差が無い)
+  // Running a second time produces identical output.
   const again = run(process.execPath, [runner, "--kit", kit], root, "kit-ok2.txt");
   check("--kit: a second run exits 0 and leaves the same file", again.status === 0 && fs.readFileSync(generated, "utf8") === text, `exit ${again.status}`);
 
@@ -124,7 +124,8 @@ function writeKit(dir, name, { table = "kit = true", source = null, escapes = {}
   check("--kit: a kit whose lock holds a package outside the three exits 4 (第 46 条)", vocabRun.status === 4 && vocabRun.text.includes("(article 46)") && vocabRun.text.includes("houdini"), `exit ${vocabRun.status}: ${vocabRun.text.slice(-400)}`);
 }
 
-// ── 束ねの metafile(第 52 条):build の外の入力を止める ──────────────────────────────
+// ── Bundler metafile check: reject inputs outside `build/` ───────────────────
+const { arrayOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/codec.mjs")).href);
 const rootEsbuild = path.join(root, "node_modules/.bin/esbuild");
 function bundleFace(name, entryText) {
   const dir = path.join(work, "bundle", name);
@@ -139,7 +140,7 @@ function bundleFace(name, entryText) {
   write(path.join(output, "src/gen/marker.gleam"), 'pub const marker = "M"\n');
   const client = path.join(output, "priv/static/_yumemi/client.mjs");
   write(client, `// GENERATED test entry\n${entryText}\n`);
-  const errors = ffi.bundle_front(outDir, appDir, ["public"], [["public", []]]).toArray();
+  const errors = arrayOf(ffi.bundle_front(outDir, appDir, ["public"], [["public", []]]));
   return { errors, client };
 }
 {
@@ -151,7 +152,7 @@ function bundleFace(name, entryText) {
   check("第 52 条 metafile: the face's own build and the prelude pass", passed.errors.length === 0 && fs.existsSync(passed.client), passed.errors.join(" | "));
 }
 
-// ── kit の逃げ道を面の client.mjs に束ねる(path 依存の kit、lock の無い面)──────────────────
+// ── Bundle kit escapes into the face's `client.mjs` (path kit, no lockfile) ──
 {
   const dir = path.join(work, "e2e");
   const kit = path.join(dir, "kit_e2e");

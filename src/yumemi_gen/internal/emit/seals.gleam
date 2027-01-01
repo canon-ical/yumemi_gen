@@ -1,22 +1,23 @@
-//// `Sealed` の持ち主ごとの鍵(0.16.0、yumemi-016-b12a)── `pub const seals: List(server.Seal)` を宣言した app にだけ出す(宣言しない
-//// app の生成物は 1 字も変わらない)。設計の正典は tech `_drafts/yumemi-lambda/design.v0.md` の「B12 `Sealed` の持ち主ごとの鍵」。
+//// Per-owner encryption keys for `Sealed(String, OwnerKey)` (`pub const seals: List(server.Seal)`).
+//// Emitted only for apps that declare `seals`; output for other apps is unchanged.
 ////
-//// - `db/framework/seal_<name>.sql` ── 持ち主ごとの DEK の表 `framework.<name>_key` の DDL。生成器が ▲ として吐き、app の DB に
-////   当てるのは DDL の便(鷹野専管)
-//// - SQL の既定 `framework/seal_<name>_{get,put}` ── `sql.mjs` に足す(app に ★ があれば勝つ)
-//// - `runtime.mjs` の `seals`(名 → kek・previous)── runtime は `yumemi/server/seal.mjs`
-//// - verb の穴 `['owner_sealed', prop, [seal, Entity, 持ち主の prop | null]]`(`verb.gleam`)、decoder の
-////   `sealedOwner(..)`(`codec.gleam`)
+//// - `db/framework/seal_<name>.sql`: DDL for the per-owner DEK table `framework.<name>_key` (generated; applied separately).
+//// - `framework/seal_<name>_{get,put}`: default SQL added to `sql.mjs` (an app-level override wins).
+//// - `seals` in `runtime.mjs`: maps seal name to `{kek, previous}` (used by `yumemi/server/seal.mjs`).
+//// - Verb placeholder `['owner_sealed', prop, [seal, Entity, owner_prop | null, owner_type, key_type]]` (`verb.gleam`),
+////   and decoder `sealedOwner(..)` (`codec.gleam`).
 ////
-//// 第 76 条 封じの宣言(exit 4):`name` が `[a-z_][a-z0-9_]*` でない・重なる、`kek` が空、`previous` が `kek` と同じ、
-//// `PerOwner` の `entity` が Entity に無い・key が 1 つでない。env の名の形と重なりは第 62 条が見る
-//// 第 77 条 持ち主ごとの欄(exit 4):`Sealed(String, OwnerKey)` の欄の Entity が、どの `seals` の持ち主でもなく持ち主への関係
-//// (Option でも List でもない `Held` / `Has`)も持たない・2 つ以上の `seals` に当たる・その欄を 2 つ以上持つ(AAD は欄の名を
-//// 持たない)・key が 1 つでない、欄が `Option` か `List`、`seals` を宣言していない
+//// Article 76 (exit 4): `name` must match `[a-z_][a-z0-9_]*` and be unique, `kek` must be non-empty,
+//// `previous` must differ from `kek`, and `PerOwner(entity:)` must name an entity with exactly one key.
+//// Env name format and collisions are checked by article 62.
+//// Article 77 (exit 4): an entity with a `Sealed(String, OwnerKey)` field must match exactly one seal
+//// (as the owner itself or via a non-Option, non-List `Held`/`Has` relation), have at most one such field
+//// (the AAD does not include the field name), have exactly one key, and not wrap the field in `Option` or `List`.
 ////
-//// 鍵の替え(yumemi-016-b12b):cron の `Rekey(seal:)` を宣言した封じにだけ SQL の既定 `framework/seal_<name>_rekey_{page,swap,count}`
-//// を足し、`cron_runtime.mjs` の仕事 `rekey<Name>` が framework の `cron.rekey`(`server/seal.mjs` の `rekeySeal`)を呼ぶ。
-//// 第 84 条 鍵の替えの宣言(exit 4):`Rekey` の `seal` が `seals` の `name` に無い、その封じが `previous` を持たない(包み直す前の鍵が無い)
+//// Key rotation: seals referenced by `Rekey(seal:)` in `server.cron` also receive
+//// `framework/seal_<name>_rekey_{page,swap,count}` defaults and a `rekey<Name>` job in `cron_runtime.mjs`
+//// calling `cron.rekey` (`rekeySeal` in `server/seal.mjs`).
+//// Article 84 (exit 4): `Rekey(seal:)` must reference a declared seal that specifies `previous`.
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -28,12 +29,12 @@ import yumemi_gen/internal/emit/types.{type File, File}
 import yumemi_gen/internal/model.{type App, type Entity}
 import yumemi_gen/internal/stop.{type Note, Note}
 
-/// 宣言した app か
+/// Returns whether the app declares any seals.
 pub fn declared(app: App) -> Bool {
   app.server.seals != []
 }
 
-/// 型が `Sealed(String, OwnerKey)` か
+/// Returns whether the type reference is `Sealed(String, OwnerKey)`.
 pub fn owner_type(type_ref: model.TypeRef) -> Bool {
   case type_ref.name, type_ref.parameters {
     "Sealed", [_, model.NamedShape(name: "OwnerKey", ..)] -> True
@@ -41,7 +42,7 @@ pub fn owner_type(type_ref: model.TypeRef) -> Bool {
   }
 }
 
-/// 列 1 本が `Sealed(String, OwnerKey)` か
+/// Returns whether a field definition has type `Sealed(String, OwnerKey)`.
 pub fn owner_field(field: model.FieldDef) -> Bool {
   case field.value {
     model.TypeValue(reference) -> owner_type(reference)
@@ -58,7 +59,8 @@ fn owner_props(entity: Entity) -> List(model.Prop) {
   })
 }
 
-/// Entity の欄が使う封じ:(封じ, 持ち主への関係の Property)。持ち主が Entity 自身なら関係は None。当たりが 1 つでなければ Error
+/// Returns `#(seal, owner_rel_prop)` for an entity's sealed field.
+/// `owner_rel_prop` is `None` when the entity is the owner itself; returns `Error` unless exactly one seal matches.
 pub fn seal_of(
   app: App,
   entity: Entity,
@@ -101,7 +103,7 @@ fn owner_column(seal: model.Seal) -> String {
   owner <> "_id"
 }
 
-/// header の hash は DDL の本文から(app の入力は封じの名と持ち主だけ)。
+/// Header hash comes from the DDL body (depends only on the seal name and owner).
 fn ddl(seal: model.Seal) -> String {
   let body = ddl_body(seal)
   "-- GENERATED from yumemi framework.seal_key [sha256:"
@@ -151,7 +153,7 @@ CREATE TABLE IF NOT EXISTS "
 "
 }
 
-/// cron の `Rekey(seal:)` の封じの名(宣言の順、重なりは 1 つ)
+/// Distinct seal names referenced by `Rekey(seal:)` in `server.cron`, in declaration order.
 pub fn rekeyed(app: App) -> List(String) {
   list.flat_map(app.server.cron, fn(cron) {
     list.filter_map(cron.jobs, fn(job) {
@@ -174,7 +176,7 @@ pub fn queries(app: App) -> List(#(String, String)) {
       True -> rekey_queries(seal, table, column)
       False -> []
     }
-    // 持ち主の鍵の穴に型を付けない ── 既にある表の列(既存アプリの `framework.chat_key` は uuid)にも text の列にも合う
+    // Leave the owner key parameter untyped so it works for both existing `uuid` columns and `text` columns.
     list.append(
       [
         #(
@@ -186,7 +188,7 @@ pub fn queries(app: App) -> List(#(String, String)) {
             <> column
             <> "=$1;\n",
         ),
-        // 同時の 2 本は 1 本だけ入る。負けた側(0 行)は get で入った行を読み直す
+        // Of two concurrent inserts only one wins; the loser (0 rows) re-reads the inserted row via `get`.
         #(
           "framework/seal_" <> seal.name <> "_put",
           "-- GENERATED from framework.seal_put — do not edit\n"
@@ -206,9 +208,11 @@ pub fn queries(app: App) -> List(#(String, String)) {
   })
 }
 
-/// 鍵の替えの 3 文(yumemi-016-b12b)。頁は `previous` の key_id の行を持ち主の順に(`$3` は開けずに残した行の数で、その分を
-/// 飛ばす)、持ち主は DB の字(`::text`)で返す ── 包みの AAD は書きと同じ字。swap は持ち主・古い dek・古い key_id を条件にした
-/// CAS(読んでから消された行・別の起床が先に包み直した行は 0 行)。count は残りの行と、どちらの key_id とも違う行
+/// The three SQL statements for key rotation:
+/// - `page`: fetches rows with the `previous` key_id in owner order (`$3` skips rows left unopened),
+///   casting the owner to `::text` so AAD matches the write side.
+/// - `swap`: CAS update requiring matching owner, old `dek`, and old `key_id` (0 rows if deleted or already rotated).
+/// - `count`: counts remaining rows not on the current `key_id` and rows matching neither key_id.
 fn rekey_queries(
   seal: model.Seal,
   table: String,
@@ -249,7 +253,7 @@ fn rekey_queries(
   ]
 }
 
-/// `cron_runtime.mjs` の仕事が framework に渡す封じの字(`{name,kek,previous}`)。`seals` に無い名は None(第 84 条が止める)
+/// JS literal `{name,kek,previous}` passed by `cron_runtime.mjs` jobs to the framework (`None` if undeclared; article 84 rejects it).
 pub fn seal_js(app: App, name: String) -> Option(String) {
   list.find(app.server.seals, fn(seal) { seal.name == name })
   |> option.from_result
@@ -269,7 +273,7 @@ fn seal_literal(seal: model.Seal) -> String {
   <> "}"
 }
 
-/// `runtime.mjs` の spec の `seals` の欄(宣言の無い app は空の字)
+/// `seals` declaration emitted in `runtime.mjs` (empty string when no seals are declared).
 pub fn spec_js(app: App) -> String {
   case app.server.seals {
     [] -> ""
@@ -283,8 +287,9 @@ pub fn spec_js(app: App) -> String {
   }
 }
 
-/// verb の穴の 3 つ目(`[seal, Entity, 持ち主の prop | null, 持ち主の列の型, 行の鍵の列の型]`)。`kind` は Property の名から
-/// 列の SQL の型。runtime は型で持ち主・行の鍵を DB が返す字に揃えてから AAD と DEK の引きに使う(uuid は小文字)
+/// Third element of the verb placeholder: `[seal, Entity, owner_prop | null, owner_col_type, row_key_col_type]`.
+/// `kind` maps a property name to its SQL column type so the runtime formats owner and row keys
+/// consistently with DB output (e.g. lowercase UUID) before computing AAD and looking up DEKs.
 pub fn token_js(
   app: App,
   entity: Entity,
@@ -310,7 +315,7 @@ pub fn token_js(
   }
 }
 
-/// decoder の式(`raw` は欄の列の JS の式、`column` は Property の列)。当たる封じが無ければ Error
+/// Decoder expression for a sealed column (`raw` is the column JS expression; `column` maps a property name to its column).
 pub fn decoder_js(
   app: App,
   entity: Entity,
@@ -345,7 +350,7 @@ pub fn decoder_js(
   }
 }
 
-/// decoder が `sealedOwner` を使う app か(codec の import)
+/// Whether the decoder needs to import `sealedOwner`.
 pub fn used(app: App) -> Bool {
   list.any(app.entities, fn(entity) { owner_props(entity) != [] })
 }
@@ -369,12 +374,12 @@ fn snake_name(name: String) -> Bool {
   }
 }
 
-/// 第 76 条・第 77 条・第 84 条
+/// Validates articles 76, 77, and 84.
 pub fn notes(app: App) -> List(Note) {
   list.append(seal_notes(app), rekey_notes(app))
 }
 
-/// 第 84 条 鍵の替えの宣言
+/// Article 84: key rotation declarations.
 fn rekey_notes(app: App) -> List(Note) {
   list.filter_map(rekeyed(app), fn(name) {
     let found = case

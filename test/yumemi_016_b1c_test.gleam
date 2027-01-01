@@ -1,8 +1,8 @@
-//// 0.16.0 B1c ── 行の写しを生成器が書く読み(`server.reads` の `Read`、returns が組 `#(…)`)、第 68 条の B1c の行、
-//// NULL の列を黙って値にしない(B1b のゲート 2 の P1-1)、Entity と同じ名の app の型の案内(同 P1-2)、SELECT の列の名の
-//// 読み(同 P1-3)。生成・build・偽の要求は `yumemi_016_b1c_check.mjs`(1 行 1 件の ok / NG)。止めは
-//// `gen/fixtures/typed_tuple` を `build/b1c/<case>/` に写して宣言・SQL を 1 か所ずつ替え、生成器の notes を見る。
-//// 基点との全 fixture の 1 字比べは便の results。
+//// Generated row decoders for tuple-returning reads (`Read` in `server.reads`, returning `#(...)`),
+//// article 68 validation, non-NULL enforcement on required columns, diagnostics for app types sharing an Entity name,
+//// and SELECT column-name parsing. Generation, build, and fake requests run in `yumemi_016_b1c_check.mjs` (one ok/NG per line).
+//// Rejection cases copy `gen/fixtures/typed_tuple` to `build/b1c/<case>/`, tweak one declaration or SQL query,
+//// and assert the generator notes.
 
 import gleam/list
 import gleam/string
@@ -47,12 +47,12 @@ pub fn none_single_and_columns_test() {
   )
 }
 
-/// Option でない組の欄の列・並びの要素の NULL は位置を名指して 503、Option の欄の NULL は None
+/// NULL in a non-Option tuple field or list element returns 503 naming its position; NULL in an Option field becomes None.
 pub fn nulls_fail_naming_the_position_test() {
   all_ok(lines_with("null: "), 6)
 }
 
-// ── 第 68 条 ────────────────────────────────────────────────────────────────
+// -- Article 68 ----------------------------------------------------------------
 
 const base = "build/b1c"
 
@@ -70,7 +70,7 @@ fn put(path: String, text: String) -> Nil {
   Nil
 }
 
-/// `gen/fixtures/typed_tuple` の写しに `files`(道, 中身)を置いて生成し、notes を返す
+/// Copies `gen/fixtures/typed_tuple`, writes `files` (path, content), runs codegen, and returns notes.
 fn generate(name: String, files: List(#(String, String))) -> List(Note) {
   let dir = base <> "/" <> name
   let _ = simplifile.delete(dir)
@@ -158,7 +158,7 @@ pub type Nested =
   #(Int, #(Int, Int))
 "
 
-/// 組の欄が入れ子の組・record・sum・Entity・2 段の包みなら、欄の位置と理由を名指して exit 4、`ManualRead` に戻す 1 行を添える
+/// Nested tuples, records, sums, Entities, or doubly wrapped fields exit 4 naming the position/reason and suggest `ManualRead`.
 pub fn unwritable_elements_test() {
   let returns =
     "List(#(Int, #(Int, Int), odd.Inner, odd.Kind, Note, List(List(Int)), gone.Thing))"
@@ -205,7 +205,7 @@ pub fn unwritable_elements_test() {
   stop.worst(notes) |> should.equal(4)
 }
 
-/// 別名の中の組:包みの中の組(`Rows = List(#(…))`)・入れ子の組(`Nested`)は exit 4
+/// Aliased tuples that are wrapped (`Rows = List(#(...))`) or nested (`Nested`) exit 4.
 pub fn aliased_tuples_test() {
   let notes =
     generate("aliased", [
@@ -234,7 +234,7 @@ pub fn aliased_tuples_test() {
   ])
 }
 
-/// SELECT の列の数が字から分かれば組の大きさと突き合わせる(`*`・`t.*` は runtime)
+/// When the SELECT column count is statically known, it is checked against the tuple arity (`*` and `t.*` are checked at runtime).
 pub fn column_count_test() {
   let notes =
     generate("count", [
@@ -253,8 +253,8 @@ pub fn column_count_test() {
   ])
 }
 
-/// 列の名が重なる組の読み(行の object で 1 つに潰れる)は exit 4。名の無い字・数は `?column?`、関数は関数の名。`::型` の
-/// 式・副問い合わせは名が字から決まらないので見ない
+/// Duplicate column names in a tuple read (which collapse in the row object) exit 4. Unnamed literals/numbers become `?column?`,
+/// functions use the function name. Expressions with `::type` casts or subqueries are skipped since their names are not static.
 pub fn duplicate_column_names_test() {
   let notes =
     generate("twice", [
@@ -287,9 +287,9 @@ pub fn duplicate_column_names_test() {
   ])
 }
 
-/// 名が字から決まらない式(関数の後ろの演算・`CAST`・`EXISTS (…)`・`AT TIME ZONE`・`COLLATE`・`x[1]`)は重なりを見ない
-/// ── PostgreSQL は `?column?`・`exists`・`int4`・`timezone`・`x` ほかの名を付け、重ならない(見落としは runtime の `width`
-/// が拾う)。関数の後ろが `FILTER (…)` だけなら関数の名、演算の式は `?column?` のまま(柏木 ゲート 2)
+/// Expressions whose names are not statically known (operator after function, `CAST`, `EXISTS (...)`, `AT TIME ZONE`, `COLLATE`, `x[1]`)
+/// skip duplicate checks — PostgreSQL names them `?column?`, `exists`, `int4`, `timezone`, `x`, etc. (runtime `width` catches mismatches).
+/// A function followed only by `FILTER (...)` keeps its function name; operator expressions stay `?column?`.
 pub fn unknown_names_are_not_compared_test() {
   let notes =
     generate("unknown", [
@@ -332,8 +332,8 @@ pub fn unknown_names_are_not_compared_test() {
   ])
 }
 
-/// 数字だけの列の名(`AS "2"`)は exit 4 ── JS の object は数字の鍵を数の順に並べ替え、型が同じ欄の値が入れ替わる。数字で
-/// 終わるだけの名は止めない(B1c のゲート 2 の P1-2)
+/// Purely numeric column names (`AS "2"`) exit 4 because JS objects reorder integer-index keys, swapping fields of the same type.
+/// Names that merely end in digits are allowed.
 pub fn digit_column_names_test() {
   let notes =
     generate("digits", [
@@ -353,7 +353,7 @@ pub fn digit_column_names_test() {
   ])
 }
 
-// ── B1b のゲート 2 の P1-2 ─────────────────────────────────────────────────────
+// -- App record sharing an Entity name -----------------------------------------
 
 const digest_module =
   "//// Entity と同じ名の app の record
@@ -395,8 +395,8 @@ pub const auto_key: List(String) = [\"id\"]
 pub const verbs: List(verbs.Rule(Nil)) = []
 "
 
-/// Entity と同じ名の app の record(`digest.Note`)は record として写す。`entity/` の下の Entity でない型は app の型と
-/// 同じに引く(record は写し、sum は sum と言う)── 「imports に entity/note を書く」「Entity を包む」と言わない
+/// An app record sharing an Entity name (`digest.Note`) decodes as a record. Non-Entity types under `entity/` are resolved
+/// like app types (records decode, sums report sum) without suggesting `entity/note` imports or Entity wrapping.
 pub fn entity_named_record_and_entity_module_types_test() {
   let notes =
     generate("named", [
@@ -420,7 +420,7 @@ pub fn entity_named_record_and_entity_module_types_test() {
   ])
 }
 
-// ── B1c のゲート 2 の P1-1 ─────────────────────────────────────────────────────
+// -- NULL handling for List properties -----------------------------------------
 
 const listed_entity_module =
   "import gen/types/note_body.{type NoteBody}
@@ -444,8 +444,8 @@ pub const auto_key: List(String) = [\"id\"]
 pub const verbs: List(verbs.Rule(Nil)) = []
 "
 
-/// Entity の `List` の Property(jsonb の並び)の列は `nonnull` に書かない ── codec は NULL を `[]` に読むので、宣言した
-/// 読みも 503 にしない(★ から宣言へ移しても 200 のまま)。ほかの Option でない Property の列は今のまま
+/// Entity `List` properties (jsonb arrays) are not marked `nonnull`: the codec decodes NULL as `[]`, so declared reads
+/// also return 200 rather than 503. Other non-Option properties remain non-null.
 pub fn entity_list_column_is_not_nonnull_test() {
   let dir = base <> "/listed"
   let _ = simplifile.delete(dir)
@@ -472,14 +472,14 @@ pub fn entity_list_column_is_not_nonnull_test() {
   |> should.be_true
 }
 
-// ── SELECT の列の名(B1b のゲート 2 の P1-3)────────────────────────────────────────
+// -- SELECT column-name parsing ------------------------------------------------
 
 fn names(sql: String) -> List(typed_read.Column) {
   let assert Ok(columns) = typed_read.select_columns(sql)
   columns
 }
 
-/// `::char varying`・`::national character varying`・`::interval second`・`::interval day to second` は型の 1 塊
+/// Multi-word type casts (`::char varying`, `::national character varying`, `::interval second`, `::interval day to second`) parse as one type.
 pub fn spaced_casts_more_test() {
   names(
     "SELECT n.a::char varying, n.b::char varying(20), n.c::national character varying, n.d::interval second, n.e::interval second(3), n.f::interval day to second, n.g::interval FROM t",
@@ -495,7 +495,7 @@ pub fn spaced_casts_more_test() {
   ])
 }
 
-/// `NOTNULL`・`ISNULL` は AS の無い別名でない(名が分からない式)。AS を付ければその名
+/// `NOTNULL` and `ISNULL` are not implicit aliases (expression name is unknown); explicit `AS` supplies the name.
 pub fn notnull_isnull_test() {
   names(
     "SELECT a NOTNULL, b ISNULL, c NOTNULL AS has_c, d IS NOT NULL is_d FROM t",
@@ -508,7 +508,7 @@ pub fn notnull_isnull_test() {
   ])
 }
 
-/// `E'…\'…'` の字は `\'` で閉じない ── 後ろの列が消えない。字の列は 1 列に数える
+/// `\'` inside an `E'...'` escape string does not close the string literal, so following columns are counted properly.
 pub fn escaped_literal_test() {
   names(
     "SELECT E'it\\'s, here' AS text, n.id, e'x\\\\' AS slash, 'a', 1, 'b' label FROM t",

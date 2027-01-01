@@ -1,15 +1,15 @@
-// yumemi-016-c10 ── アプリの間の呼びの nonce・service binding だけを呼ぶ止め・`conflict` が続く受けの log の check。
-// `yumemi_016_c10_test.gleam` が子の node で回し、1 行 1 件の ok / NG を読む。framework の module は gleam build の写し
-// (`build/dev/javascript/yumemi/yumemi/server/*.mjs`)を直に import する(DB と Queue は偽)。
+// Checks for cross-app call nonces, restricting RPC to service bindings, and repeated-conflict receiver logs.
+// Run by `yumemi_016_c10_test.gleam` in a child node process, printing one ok/NG per line. Framework modules are
+// imported directly from gleam build output (`build/dev/javascript/yumemi/yumemi/server/*.mjs`) with mocked DB and Queue.
 //
-// 1. 署名の v2:nonce の header、呼ぶ先の host(r2)、v1 の字・nonce の無い要求の断り
-// 2. やり直しの断り:`systemHttp` が nonce の表(偽の `run`、主キーと掃除の境を真似る)で 2 回目を 401 `replay` にする。
-//    窓の外の掃除の境、表に届かないときの 503、署名の合わない要求は表に触れない。Workers の `handlers` と Lambda の
-//    `lambdaApp` の殻を通しても同じ。同じ鍵・同じ nonce の要求を別の host の受けへ流すと 401 `mismatch`(r2、ゲート 2 の P1-1)
-// 3. 呼ぶ側の binding:`fetch` を持たない object(workerd 2026-09-15 で確かめたのは R2・KV・DO の namespace、results。Secret Store の
-//    形は偽の object だけ)は使わず `<SYSTEM>_URL` へ、無ければ投げ。`fetch` を持つ service binding だけ RPC
-// 4. `conflict` が続く受け:Workers の Queue の `attempts`・SQS の `ApproximateReceiveCount` が 3 以上で
-//    `outbox.conflict_repeated` の 1 行、retry のまま done にしない
+// 1. Signature v2: nonce header, target host binding, rejecting v1 signatures and missing nonces.
+// 2. Replay rejection: `systemHttp` rejects a reused nonce with 401 `replay` via a fake nonce table (mimicking PK and pruning).
+//    Covers pruning boundary, 503 when the table is unreachable, skipping DB on invalid signature, and both Workers `handlers`
+//    and Lambda `lambdaApp` shells. Forwarding a signed request to another host returns 401 `mismatch`.
+// 3. Caller binding check: objects without `fetch` (e.g. R2/KV/DO namespaces, Secret Store mock) fall back to `<SYSTEM>_URL`
+//    or throw if unset; only service bindings with `fetch` use RPC.
+// 4. Repeated conflicts: Workers Queue `attempts` or SQS `ApproximateReceiveCount` >= 3 logs `outbox.conflict_repeated`
+//    and keeps retrying instead of marking done.
 import path from "node:path";
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -43,7 +43,7 @@ const hex = (bytes) => [...new Uint8Array(bytes)].map((x) => x.toString(16).padS
 const hmac = async (key, text) => hex(await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), encoder.encode(text)));
 const sha = async (text) => hex(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
 
-// ── 1. 署名の v2 ─────────────────────────────────────────────────────────────────
+// -- 1. Signature v2 ------------------------------------------------------------
 {
   const body = JSON.stringify([{ slug: "a" }]);
   const bytes = encoder.encode(body);
@@ -70,8 +70,8 @@ const sha = async (text) => hex(await crypto.subtle.digest("SHA-256", encoder.en
   check("v2:nonce の無い・形の違う要求は unsigned、nonce を差し替えると mismatch(nonce は署名に入る)", (await v(noNonce)).reason === "unsigned" && (await v(upper)).reason === "unsigned" && (await v(swapped)).reason === "mismatch");
 }
 
-// ── 2. やり直しの断り ──────────────────────────────────────────────────────────────
-// 偽の nonce の表:主キー(同じ nonce は 0 行)と、同じ文の掃除(時刻が $3 より前の行を消す)を真似る
+// -- 2. Replay rejection --------------------------------------------------------
+// Fake nonce table mimicking primary key (duplicate nonce yields 0 rows) and in-statement pruning (deletes rows older than $3).
 const table = { rows: new Map(), runs: [], down: false, dbs: [] };
 const run = async (db, name, params) => {
   table.runs.push([name, params]);
@@ -105,14 +105,14 @@ const signedAt = async (at, slug = "a") => { const body = JSON.stringify([{ slug
   const again = await signedAt(clock);
   const r3 = await http(request(again.headers, again.body), t);
   check("やり直し:同じ本文でも nonce の違う要求(呼ぶ側の正しい 2 回目)は通る", r3.status === 200 && calls.length === 2, r3.status);
-  // 署名の合わない・古い要求は表に触れない(鍵を持たない人が表を埋められない)
+  // Invalid or stale signatures never touch the nonce table (prevents unauthenticated table flooding).
   const runs = table.runs.length;
   const bad = await http(request({ ...again.headers, "x-yumemi-system-signature": "v2=" + "0".repeat(64) }, again.body), t);
   const unsigned = await http(request({}, again.body), t);
   const stale = await signedAt(clock - 301_000);
   const r4 = await http(request(stale.headers, stale.body), t);
   check("やり直し:署名の合わない・無い・古い要求は 401 で、nonce の表に触れない", [bad, unsigned, r4].every((r) => r.status === 401) && table.runs.length === runs, [bad.status, unsigned.status, r4.status, table.runs.length - runs]);
-  // 窓の外の掃除:4 分後の要求では 1 回目の行は残り、11 分後の要求で消える
+  // Pruning boundary: after 4 minutes the first nonce remains; after 11 minutes it is pruned.
   clock = T0 + 240_000;
   const later = await signedAt(clock);
   await http(request(later.headers, later.body), t);
@@ -125,7 +125,7 @@ const signedAt = async (at, slug = "a") => { const body = JSON.stringify([{ slug
   check("掃除:4 分後は 1 回目の行が残り(その間のやり直しは 401)、11 分後の要求の同じ文で 10 分より前の行が消える(4 分後の行は残る)", kept && replayedLate.status === 401 && swept, { kept, replayed: replayedLate.status, rows: [...table.rows.values()] });
   const replayedAfter = await http(request(first.headers, first.body), t);
   check("掃除:行が消えた後の 1 回目の要求の流し直しは、時刻の窓(300 秒)で先に断る(stale、表に触れない)", replayedAfter.status === 401 && lines("system.refused").at(-1)?.reason === "stale");
-  // 表に届かない:503 と system.failed の 1 行、口は走らない
+  // Table unreachable: returns 503 with one `system.failed` log line and does not execute the entrypoint.
   logs.length = 0;
   table.down = true;
   const before = calls.length;
@@ -134,8 +134,8 @@ const signedAt = async (at, slug = "a") => { const body = JSON.stringify([{ slug
   table.down = false;
   const failed = lines("system.failed");
   check("表に届かない:503 {code: unavailable} と {yumemi: system.failed, system, method, name, code} の 1 行、口は走らない", r5.status === 503 && (await r5.text()) === JSON.stringify({ code: "unavailable" }) && calls.length === before && failed.length === 1 && failed[0].code === "08006" && failed[0].system === "crm_read" && !logs.some((l) => l.includes(downReq.headers["x-yumemi-system-nonce"])), { status: r5.status, failed });
-  // 別の host の受け(同じ鍵、nonce の表は受けの DB ごと):staging は production 宛ての要求を、production が受けた後でも前でも
-  // mismatch で断り、表に触れない。宛てた host の受けは通る
+  // Receiver on another host (sharing key, separate DB nonce table): rejects requests addressed to production with `mismatch`
+  // before or after production accepts them, without touching the table. The intended host accepts the request.
   logs.length = 0;
   const STAGING = "staging." + HOST;
   const prod = await signedAt(clock, "p");
@@ -150,7 +150,7 @@ const signedAt = async (at, slug = "a") => { const body = JSON.stringify([{ slug
   check("host:同じ鍵・同じ nonce の要求を別の host の受けへ流すと本文の無い 401(reason mismatch、表に触れない)、宛てた host の受けは通る", p1.status === 200 && s1.status === 401 && s2.status === 401 && touched === 0 && p2.status === 200 && JSON.stringify(reasons) === JSON.stringify(["mismatch", "mismatch"]), { p1: p1.status, s1: s1.status, s2: s2.status, p2: p2.status, touched, reasons });
   check("systemHttp:database・run を渡さなければ組む時に投げる(nonce の表を引けない殻を作らない)", (() => { try { system.systemHttp({ prefixes: ["/api"], systems }); return false; } catch { return true; } })());
 }
-// 殻を通す:Workers の handlers と Lambda の lambdaApp
+// Through the shells: Workers `handlers` and Lambda `lambdaApp`.
 {
   clock = Date.now();
   const live = system.systemHttp({ prefixes: ["/api"], systems, database, observe: null, run });
@@ -171,9 +171,9 @@ const signedAt = async (at, slug = "a") => { const body = JSON.stringify([{ slug
   check("Lambda の殻:同じ要求の 2 回目は 401(1 回目は 200)", l1.status === 200 && l2.status === 401, [l1.status, l2.status]);
 }
 
-// ── 3. 呼ぶ側の binding ────────────────────────────────────────────────────────────
+// -- 3. Caller binding check ----------------------------------------------------
 {
-  // workerd 2026-09-15 の binding の形(`build/c10-workerd-bindings.txt`):fetch を持たず get を持つ
+  // Matches real workerd binding shapes: `get` without `fetch`.
   const shapes = {
     r2: () => ({ head() {}, get: track(), put() {}, list() {}, delete() {}, createMultipartUpload() {} }),
     kv: () => ({ get: track(), getWithMetadata() {}, put() {}, list() {}, delete() {} }),
@@ -201,14 +201,14 @@ const signedAt = async (at, slug = "a") => { const body = JSON.stringify([{ slug
   check("binding:fetch が関数でない object も binding に取らない", fetchNotFunction?.title === "from-http" && touched === 0 && sent.length === 5, fetchNotFunction);
 }
 
-// ── 4. conflict が続く受け ────────────────────────────────────────────────────────
+// -- 4. Repeated conflict receiver logs -----------------------------------------
 {
   const { outbox, conflictRepeated, conflictRepeatedFrom } = await load("server/outbox.mjs");
   const { handlers } = await load("server/worker.mjs");
   const { lambda, lambdaApp } = await load("server/target/lambda.mjs");
   const rows = new Map(["conflict", "down", "closed"].map((id) => [`row-${id}`, { id: `row-${id}`, kind: "flag", payload: { id, secret: "payload-value" }, done: false }]));
   const db = {};
-  class Args { constructor(id) { this.id = id; } }
+  const Args$Args = (id) => ({ id });
   const runtime = {
     async run(_db, name, params) {
       if (name === "framework/outbox_get") { const row = rows.get(params[0]); return row && !row.done ? [row] : []; }
@@ -220,9 +220,8 @@ const signedAt = async (at, slug = "a") => { const body = JSON.stringify([{ slug
       if (state.args.id === "closed") throw Object.assign(new Error("closed"), { code: "P0001" });
       throw Object.assign(new Error("db is down"), { code: "08006" });
     },
-    step: { Fail: class {} },
   };
-  const { sweep, consume } = outbox({ kinds: ["flag"], ids: { flag: { id: "flag_id" } }, consumers: {}, registry: { byName: { flag: { name: "flag", module: { Args } } } }, codec: { parse: (_s, v) => v }, runtime });
+  const { sweep, consume } = outbox({ kinds: ["flag"], ids: { flag: { id: "flag_id" } }, consumers: {}, registry: { byName: { flag: { name: "flag", module: { Args$Args } } } }, codec: { parse: (_s, v) => v }, runtime });
   const worker = handlers({ dispatch: null, database: () => db, observe: null, sweep, consume });
   const queue = async (messages) => {
     const result = [];
@@ -238,7 +237,7 @@ const signedAt = async (at, slug = "a") => { const body = JSON.stringify([{ slug
   const others = await queue([["down", 9], ["closed", 9]]);
   check("Queue(Workers):DB の失敗(retry)と業務の P0001(ack・done)は attempts が多くても conflict_repeated を出さない", JSON.stringify(others) === JSON.stringify([["down", 9, "retry"], ["closed", 9, "ack"]]) && rows.get("row-closed").done === true && lines("outbox.conflict_repeated").length === 0 && lines("outbox.failed").length === 1, { others, logs });
   check("conflictRepeated:outbox の受けの外の error・attempts の無い受けは 1 行も出さない", conflictRepeated(Object.assign(new Error("conflict"), { code: "P0001" }), 9) === false && conflictRepeated(null, 9) === false && lines("outbox.conflict_repeated").length === 0);
-  // SQS:ApproximateReceiveCount(字)を数に。lambda の handler(Function URL の外の event)を通す
+  // SQS: coerces string `ApproximateReceiveCount` to a number and routes through the Lambda non-URL event handler.
   const app = lambdaApp({ dispatch: null, database: () => db, observe: null, sweep, consume, health: null, scheduled: null });
   const handler = lambda(app, { env: { DATABASE_URL: "x" }, awslambda: null, log: (line) => logs.push(line) });
   const record = (messageId, id, count) => ({ eventSource: "aws:sqs", messageId, body: JSON.stringify({ id: `row-${id}` }), ...(count === undefined ? {} : { attributes: { ApproximateReceiveCount: count } }) });

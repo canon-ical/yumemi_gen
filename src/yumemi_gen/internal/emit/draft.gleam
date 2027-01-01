@@ -1,5 +1,6 @@
-//// 束0 ── Entity の Property から `src/gen/draft/*.gleam` を出す。
-//// 入力必須の key を含む Draft と、key を戻した作成結果を同じ Property 定義から組み立てる。
+//// Draft emitter — generates `src/gen/draft/*.gleam` from Entity properties.
+//// Builds both the Draft (including required input keys) and the Created result (with returned
+//// keys) from the same Property definitions.
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -12,7 +13,7 @@ import yumemi_gen/internal/model
 import yumemi_gen/internal/storage
 
 pub fn emit(app: model.App, hashes: hash.Hashes) -> List(File) {
-  // `Derived` の Property は verb で書かない ── Draft にも Created にも出さない
+  // `Derived` properties are never written by verbs — omit them from both Draft and Created
   let app = storage.tabled(app)
   app.entities
   |> list.sort(fn(left, right) { string.compare(left.module, right.module) })

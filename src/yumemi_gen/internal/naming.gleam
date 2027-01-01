@@ -1,4 +1,4 @@
-//// snake_case と PascalCase の変換だけ。アプリ固有の名前は一切持たない。
+//// Conversions between snake_case and PascalCase. Contains no app-specific names.
 
 import gleam/list
 import gleam/string
@@ -25,7 +25,7 @@ pub fn snake(pascal: String) -> String {
   |> string.concat
 }
 
-/// 先頭の英字を大文字にする。数で始まる区切り("2plus")は数を飛ばして "2Plus"。
+/// Capitalise the first letter. Segments starting with digits ("2plus") skip the digits -> "2Plus".
 pub fn capitalise(word: String) -> String {
   case string.pop_grapheme(word) {
     Ok(#(head, rest)) ->
@@ -45,7 +45,7 @@ fn is_upper(char: String) -> Bool {
   char != string.lowercase(char)
 }
 
-/// 最後の区切りの頭文字。SQL の別名に使う("free_space" -> "s")。
+/// First letter of the last segment, used for SQL aliases ("free_space" -> "s").
 pub fn initial(snake_name: String) -> String {
   let last =
     snake_name
@@ -65,8 +65,8 @@ fn unwrap_or(result: Result(String, a), fallback: String) -> String {
   }
 }
 
-/// JS の module(strict mode)で束縛の名にできない語。生成した JS の import の名・宣言の名がこれだと、束ねる前に構文で落ちる
-/// (Gleam の module は `class`・`package`・`default` などを名に持てる)。
+/// Reserved words in strict-mode JS modules. If a generated JS import or declaration uses one of
+/// these names, bundling fails with a syntax error (Gleam modules may be named `class`, `package`, `default`, etc.).
 pub const js_reserved = [
   "arguments", "await", "break", "case", "catch", "class", "const", "continue",
   "debugger", "default", "delete", "do", "else", "enum", "eval", "export",

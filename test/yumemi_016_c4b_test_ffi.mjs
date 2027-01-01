@@ -1,5 +1,5 @@
-// yumemi-016-c4b ── Lambda の殻の check(`yumemi_016_c4b_lambda_check.mjs`)と生成の殻の check(`yumemi_016_c4b_shell_check.mjs`)を
-// 子の node で回す(偽の awslambda・registerHooks・process.env を差すので globals を分ける)。
+// Runs Lambda shell (`yumemi_016_c4b_lambda_check.mjs`) and generated shell (`yumemi_016_c4b_shell_check.mjs`) checks
+// in child node processes (isolates globals since `awslambda`, `registerHooks`, and `process.env` are stubbed).
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -8,12 +8,12 @@ const child = (file, timeout) => {
   return `${result.stdout}${result.stderr ? `\nSTDERR ${result.stderr}` : ""}`.trim();
 };
 
-/// `test/yumemi_016_c4b_lambda_check.mjs` の出力(1 行 1 件の ok / NG)。
+/// Output of `test/yumemi_016_c4b_lambda_check.mjs` (one ok/NG per line).
 export function lambda_check() {
   return child("test/yumemi_016_c4b_lambda_check.mjs", 60000);
 }
 
-/// `test/yumemi_016_c4b_shell_check.mjs` の出力(1 行 1 件の ok / NG)。
+/// Output of `test/yumemi_016_c4b_shell_check.mjs` (one ok/NG per line).
 export function shell_check() {
   return child("test/yumemi_016_c4b_shell_check.mjs", 120000);
 }

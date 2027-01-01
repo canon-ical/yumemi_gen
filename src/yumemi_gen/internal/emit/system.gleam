@@ -1,33 +1,34 @@
-//// アプリの間の読みの入口(B10、`server.systems`)と呼ぶ側の口(`SystemCall`)の生成(0.16.0、yumemi-016-c9)。字だけを返し、
-//// 置き場は `back`(Workers の殻 `shell.mjs`・Lambda の殻 `shell.lambda.mjs`・connector の `.gleam`)と `runtime`
-//// (connector の表)が持つ。runtime の中身は framework の `server/system.mjs`。設計の正典は tech
-//// `_drafts/yumemi-lambda/design.v0.md` の「B10」「契約の働き 7」。
+//// Emitter for cross-app read entrypoints (`server.systems`) and callers (`SystemCall`).
+//// Returns generated code strings only; placement is handled by the backend shell emitters
+//// (`shell.mjs` for Workers, `shell.lambda.mjs` for Lambda, and connector `.gleam` modules)
+//// and the runtime connector table. Runtime logic lives in `yumemi/server/system.mjs`.
 ////
-//// | 宣言 | Workers | Lambda |
+//// | Declaration | Workers | Lambda |
 //// |---|---|---|
-//// | `systems` の入口 1 つ | `export const <Pascal>=systemEntrypoint(..)`(`WorkerEntrypoint`、口は `<口>(input)`)と `POST <prefix>/_yumemi/system/<名>/<口>`(署名付き) | `POST <prefix>/_yumemi/system/<名>/<口>`(署名付き) |
-//// | `AppSystem`(`Lambda` を宣言した app) | 今の `export const AppSystem` と `POST <prefix>/_yumemi/system/app/<口>`(署名付き) | `POST <prefix>/_yumemi/system/app/<口>`(署名付き) |
-//// | connector の `SystemCall` | service binding `<SYSTEM>` の RPC(無ければ下と同じ) | env `<SYSTEM>_URL` へ署名付きの POST |
+//// | `systems` entry | `export const <Pascal>=systemEntrypoint(..)` (`WorkerEntrypoint`) + signed `POST <prefix>/_yumemi/system/<name>/<method>` | signed `POST <prefix>/_yumemi/system/<name>/<method>` |
+//// | `AppSystem` (when `Lambda` is declared) | existing `export const AppSystem` + signed `POST <prefix>/_yumemi/system/app/<method>` | signed `POST <prefix>/_yumemi/system/app/<method>` |
+//// | connector `SystemCall` | service binding `<SYSTEM>` RPC (falls back to signed POST) | signed POST to `<SYSTEM>_URL` |
 ////
-//// 鍵は入口ごと(r2、ゲート 2 の P0-1):`AppSystem` の HTTP は `YUMEMI_APP_SYSTEM_KEY`、入口 `<名>` は `<NAME>_SYSTEM_KEY`(と
-//// それぞれの `_PREVIOUS`)。呼ぶ側の `SystemCall(system: "<名>")` は `<NAME>_SYSTEM_KEY` で署名する。
+//// Keys are scoped per entry: `AppSystem` HTTP uses `YUMEMI_APP_SYSTEM_KEY`; each entry `<name>`
+//// uses `<NAME>_SYSTEM_KEY` (and optional `_PREVIOUS`). Callers sign with `<NAME>_SYSTEM_KEY`.
 ////
-//// やり直しの断り(yumemi-016-c10):署名は v2(要求ごとの nonce を含む)。殻の `systemHttp` に `database`・`observe`・`run` を
-//// 渡し、署名の合った要求の nonce を表 `framework.system_nonce` に入れる(DDL と SQL の既定は `emit/system_nonce`、出すのは
-//// この口を出す app だけ)。
+//// Replay protection uses signature v2 (per-request nonce): `systemHttp` receives `database`,
+//// `observe`, and `run`, inserting accepted nonces into `framework.system_nonce` (DDL and SQL
+//// defaults come from `emit/system_nonce`, emitted only for apps exposing these endpoints).
 ////
-//// 宣言しない app(`systems` も `SystemCall` も `Lambda` も無い)の生成物は 1 字も変わらない(`AppSystem` の HTTP の口は、
-//// `Lambda` を宣言した app にだけ足す。Workers の殻にも足すのは、片方の指し先だけを Lambda に切り替えても呼べるようにするため)。
+//// Apps declaring none of `systems`, `SystemCall`, or `Lambda` produce unchanged output.
+//// (`AppSystem` HTTP is also added to the Workers shell when `Lambda` is declared so either
+//// target can be switched independently.)
 ////
-//// 第 69 条 アプリの間の読みの入口(exit 4):入口の名・口の名が `[a-z][a-z0-9_]*` でない、入口の名が `app`(`AppSystem` の
-//// HTTP の名)、同じ入口の名・同じ入口の中の同じ口の名が 2 つ以上、入口の class の名(名の PascalCase)が `AppSystem`・
-//// `YumemiLive`・gear の DO の class(`gear_objects`、0.18.0)・ほかの入口の class と重なる、口の名が `WorkerEntrypoint` の予約の名、口の無い入口、
-//// 口の Service が無い・読みの Service でない・allow が `System` の句だけでない、返す欄が無い・重なる・Service の `Out` の欄に
-//// 無い(`Out` が欄を持つ 1 構成子の record でない)。`SystemCall` の `system`・`method` が `[a-z][a-z0-9_]*` でない・`system` が
-//// `app`・`method` が `WorkerEntrypoint` の予約の名(r3)。入口と `SystemCall` の名から作る env と binding の名(`<NAME>`・
-//// `<NAME>_URL`・`<NAME>_SYSTEM_KEY`・その `_PREVIOUS`)が framework の名(`YUMEMI_`・`AWS_`・`LAMBDA_` の頭、`DATABASE_URL`・
-//// `OUTBOX` ほか)と重なる・入口と `SystemCall` の間で重なる・app の他の宣言が読む env・binding の名(blobs の store、KEK・seals、
-//// `<ENTRY>_HOST` ほか、`targets.declared_env_rows`)と重なる(r3)。
+//// Article 69 (exit 4): entry/method names must match `[a-z][a-z0-9_]*`; entry name cannot be `app`;
+//// names must be unique; PascalCase class names cannot collide with `AppSystem`, `YumemiLive`,
+//// gear Durable Object classes (`gear_objects`), or other entries; methods cannot use reserved
+//// `WorkerEntrypoint` names; each entry needs at least one method; each method must point to an
+//// existing read-only service whose allow clauses are exclusively `System`, returning at least
+//// one unique field from a single-constructor `Out` record. `SystemCall` names follow the same
+//// format, cannot target `app`, and cannot use reserved method names. Derived env/binding names
+//// (`<NAME>`, `<NAME>_URL`, `<NAME>_SYSTEM_KEY`, `..._PREVIOUS`) must not collide with framework
+//// names, other entries/`SystemCall`s, or other app-declared env/binding names.
 
 import glance
 import gleam/list
@@ -41,22 +42,22 @@ import yumemi_gen/internal/stop.{type Note, Note}
 
 const framework = "../../yumemi/yumemi/server/"
 
-/// `AppSystem` の HTTP の名(`server/system.mjs` の `appSystemName`)
+/// HTTP name for `AppSystem` (`appSystemName` in `server/system.mjs`).
 const app_system = "app"
 
-/// `AppSystem` の HTTP の鍵の名(`server/system.mjs` の `appKeyName`)
+/// HTTP signing key env name for `AppSystem` (`appKeyName` in `server/system.mjs`).
 pub const app_key = "YUMEMI_APP_SYSTEM_KEY"
 
-/// 鍵の行の注(`targets.json` の env の表)
+/// Annotation for per-entry signing key rows in `targets.json`.
 pub const key_note =
   "a different value per entry; the caller and the callee share only that entry's value"
 
-/// `AppSystem` の鍵の行の注(r3 ── 名は全部の app で同じ `YUMEMI_APP_SYSTEM_KEY` だが、値は揃えない。揃えると、その値を
-/// 確かめに持つ app のどれでも他の app の `app/session` を発行できる)
+/// Annotation for `YUMEMI_APP_SYSTEM_KEY` in `targets.json`: the env name is shared across apps,
+/// but values must stay distinct per app so one app cannot mint `app/session` for another.
 pub const app_key_note =
   "a different value per app (the IdP keeps a key for each calling app)"
 
-/// 入口の鍵の名(`server/system.mjs` の `keyNames`)
+/// Signing key env name for a system entry (`keyNames` in `server/system.mjs`).
 pub fn key_name(system: String) -> String {
   case system == app_system {
     True -> app_key
@@ -64,12 +65,12 @@ pub fn key_name(system: String) -> String {
   }
 }
 
-/// 入口を宣言した app か
+/// Returns whether the app declares any `server.systems` entries.
 pub fn declared(app: App) -> Bool {
   app.server.systems != []
 }
 
-/// connector の `SystemCall` の口(入口の名, 口の名, connector の名)。重ねない
+/// Unique `(system, method, connector)` tuples for connector `SystemCall` ports.
 pub fn calls(app: App) -> List(#(String, String, String)) {
   app.server.connectors
   |> list.flat_map(fn(connector) {
@@ -84,7 +85,7 @@ pub fn calls(app: App) -> List(#(String, String, String)) {
   |> list.unique
 }
 
-/// runtime の `ctx.call` が引く connector の表の鍵(`system:<入口>/<口>`)
+/// Connector table lookup key used by `ctx.call`: `system:<system>/<method>`.
 pub fn call_key(system: String, method: String) -> String {
   "system:" <> system <> "/" <> method
 }
@@ -93,8 +94,8 @@ fn called(app: App) -> List(String) {
   calls(app) |> list.map(fn(call) { call.0 }) |> list.unique
 }
 
-/// 入口と `SystemCall` が読む env の (出どころ, 名, "vars" か "secret")。受ける側は入口ごとの鍵と前の鍵、呼ぶ側は呼ぶ先の
-/// 入口ごとの `<SYSTEM>_URL` と鍵(重ねない)
+/// Env rows `(source, name, "vars" | "secret")` read by system entries and `SystemCall` ports.
+/// Callees receive per-entry key and previous key; callers receive `<SYSTEM>_URL` and signing key.
 pub fn env_rows(app: App) -> List(#(String, String, String)) {
   list.append(
     list.flat_map(app.server.systems, fn(system) {
@@ -135,16 +136,16 @@ pub fn env_rows(app: App) -> List(#(String, String, String)) {
   )
 }
 
-/// 鍵の行の名(注 `key_note` を添える)
+/// Env names for signing keys (annotated with `key_note`).
 pub fn key_names(app: App) -> List(String) {
   env_rows(app)
   |> list.filter(fn(row) { row.2 == "secret" })
   |> list.map(fn(row) { row.1 })
 }
 
-// ── 生成の字 ────────────────────────────────────────────────────────────────
+// ── Generated code ──────────────────────────────────────────────────────────
 
-/// 入口の宣言の表(`{<入口>:{<口>:{service,fields}}}`)
+/// Entry declaration table: `{<system>:{<method>:{service,fields}}}`.
 fn table(app: App) -> String {
   "const systemTable={"
   <> string.join(
@@ -169,7 +170,7 @@ fn table(app: App) -> String {
   <> "};\n"
 }
 
-/// 入口の口を組む部品(両方の殻で同じ)。`database`・`observe` は殻が先に持つ
+/// Shared imports for building system method handlers (`database` and `observe` come from the shell).
 fn methods_text() -> String {
   "import * as systemRegistry from './registry.mjs';\n"
   <> "import * as systemCodec from './codec.mjs';\n"
@@ -181,7 +182,7 @@ fn methods_value() -> String {
   "const systems=systemMethods({table:systemTable,registry:systemRegistry,invoke:systemInvoke,step:systemStep,c:systemCodec,decode:systemDecode,apiEncode:systemEncode,failureStatus:systemFailureStatus,database,observe});\n"
 }
 
-/// 殻の HTTP の口(`systemHttp`)の組み。`with_app` は `AppSystem` の HTTP を足すか(`Lambda` を宣言した app)
+/// Constructs the shell's `systemHttp` handler. `with_app` enables HTTP endpoints for `AppSystem` (when `Lambda` is declared).
 fn http_value(app: App, mcp: Bool, with_app: Bool) -> String {
   let deps = case mcp {
     True ->
@@ -227,8 +228,8 @@ fn http_import(app: App, with_app: Bool) -> String {
   <> "system.mjs';\n"
 }
 
-/// Workers の殻の字(`worker.mjs` の import の行に足す名、その後の import、`observe` の後に置く組み、`handlers` に足す欄)。
-/// B10 の入口は宣言した app、`AppSystem` の HTTP は `Lambda` を宣言した app(`with_app`)だけ。どちらも無い app は空
+/// Snippets injected into the Workers shell (`worker.mjs` import additions, extra imports, setup body, handler field).
+/// Empty when neither `systems` nor `with_app` is enabled.
 pub fn workers_text(
   app: App,
   mcp: Bool,
@@ -256,7 +257,7 @@ pub fn workers_text(
   }
 }
 
-/// Workers の殻の export(入口ごとの `WorkerEntrypoint`)。入口を宣言しない app は空
+/// Workers shell `WorkerEntrypoint` exports (empty when no `systems` are declared).
 pub fn workers_exports(app: App) -> String {
   string.concat(
     list.map(app.server.systems, fn(system) {
@@ -274,7 +275,8 @@ pub fn workers_exports(app: App) -> String {
   )
 }
 
-/// Lambda の殻の import と口の組み(`AppSystem` は宣言に依らず、B10 の入口は宣言した app だけ)。`mcp` は MCP の入口を持つ app
+/// Lambda shell imports and setup (`AppSystem` is always included; `systems` entries only when declared).
+/// `mcp` indicates whether the app has MCP entries.
 pub fn lambda_text(app: App, mcp: Bool) -> #(String, String) {
   let imports =
     http_import(app, True)
@@ -295,7 +297,8 @@ pub fn lambda_text(app: App, mcp: Bool) -> #(String, String) {
   #(imports, body)
 }
 
-/// runtime の connector の表の行(`'system:<入口>/<口>':systemCall(..)`)と名の表の行、import。`SystemCall` の無い app は空
+/// Runtime connector table entries (`'system:<system>/<method>':systemCall(..)`), name table entries, and import.
+/// Empty when no `SystemCall` ports are declared.
 pub fn runtime_text(app: App) -> #(String, String, String) {
   case calls(app) {
     [] -> #("", "", "")
@@ -321,7 +324,7 @@ pub fn runtime_text(app: App) -> #(String, String, String) {
   }
 }
 
-/// connector の `.gleam` の口 1 つ(`call` は operations の `call`)
+/// Generated connector `.gleam` function body (`call` comes from operations).
 pub fn port_text(name: String, system: String, method: String) -> String {
   "pub fn "
   <> name
@@ -334,16 +337,16 @@ fn quoted(text: String) -> String {
   "'" <> text <> "'"
 }
 
-// ── 第 69 条 ────────────────────────────────────────────────────────────────
+// ── Article 69 ──────────────────────────────────────────────────────────────
 
-/// `WorkerEntrypoint` の予約の口の名(RPC の口に使うと、生成の `defineProperty` が上書きするか、RPC の stub が別の意味に取る)
+/// Reserved `WorkerEntrypoint` method names that would collide with runtime overrides or RPC stubs.
 const reserved_methods = [
   "fetch", "connect", "constructor", "then", "dup", "queue", "scheduled", "tail",
   "trace", "email", "test", "alarm", "ctx", "env",
 ]
 
-/// framework が決め打ちで読む env と binding の名(`lambda.gleam` の `framework_env`、Workers の binding)。`YUMEMI_`・`AWS_`・
-/// `LAMBDA_` の頭は名の頭で止める
+/// Env and binding names reserved by the framework or Workers runtime.
+/// Names prefixed with `YUMEMI_`, `AWS_`, or `LAMBDA_` are also reserved.
 const reserved_envs = [
   "DATABASE_URL", "DATABASE_READ_TIMEOUT_MS", "DLEAM_SQL_ENDPOINT",
   "SECRET_HMAC", "COOKIE_DOMAIN", "IDEMPOTENCY_HASH_KEY",
@@ -354,7 +357,7 @@ const reserved_envs = [
 
 const reserved_heads = ["YUMEMI_", "AWS_", "LAMBDA_"]
 
-/// 名から作る env と binding の名(入口は鍵と前の鍵、`SystemCall` は binding・URL・鍵)
+/// Env and binding names derived from an entry name (keys) or `SystemCall` name (binding, URL, key).
 fn derived(name: String, call: Bool) -> List(String) {
   let key = key_name(name)
   case call {
@@ -363,8 +366,8 @@ fn derived(name: String, call: Bool) -> List(String) {
   }
 }
 
-/// 入口と `SystemCall` の名から作る env と binding の名と、その持ち主 (名, "systems <名>" か "SystemCall <名>")。第 69 条が
-/// 重なりと framework の名を見る。第 91 条(`database.gleam`)も `Postgres(env)` の名との重なりを見る
+/// Returns `(env_or_binding, owner)` pairs derived from `systems` and `SystemCall` declarations.
+/// Used by article 69 for collision checks and by article 91 (`database.gleam`) against `Postgres(env)`.
 pub fn owners(app: App) -> List(#(String, String)) {
   let names = list.map(app.server.systems, fn(system) { system.name })
   list.append(
@@ -383,14 +386,14 @@ pub fn owners(app: App) -> List(#(String, String)) {
   )
 }
 
-/// framework が決め打ちで読む env と binding の名(`reserved_envs`)か、framework の頭(`YUMEMI_`・`AWS_`・`LAMBDA_`)で始まるか
+/// Returns whether `env` matches a reserved framework env/binding name or reserved prefix.
 pub fn framework_name(env: String) -> Bool {
   list.contains(reserved_envs, env)
   || list.any(reserved_heads, fn(head) { string.starts_with(env, head) })
 }
 
-/// 第 69 条。宣言の無い app は 1 行も出さない。`declared` は app の他の宣言が読む env・binding の (出どころ, 名, 読み方)
-/// (`targets.declared_env_rows`。`targets` がこの module を import するので引数で受ける)
+/// Validates article 69. `declared` holds `(source, name, kind)` rows from other app declarations
+/// (`targets.declared_env_rows`, passed as an argument because `targets` imports this module).
 pub fn notes(
   app: App,
   units: List(Unit),
@@ -481,7 +484,7 @@ pub fn notes(
           ]
           False -> []
         },
-        // 呼ばれる側はこの名の口を宣言できない(r3)
+        // The callee cannot declare a method with a reserved name.
         case list.contains(reserved_methods, call.1) {
           True -> [
             where
@@ -506,7 +509,7 @@ pub fn notes(
       }
     })
       |> list.unique,
-    // app の他の宣言が読む名との重なり(r3 ── 例:R2 の binding `FILES` と `SystemCall(files, …)` は binding の RPC に取られる)
+    // Check collisions with other app declarations (e.g. an R2 binding `FILES` vs `SystemCall(files, ...)`).
     list.flat_map(owners, fn(owner) {
       list.filter_map(declared, fn(row) {
         case row.1 == owner.0 {
@@ -577,7 +580,7 @@ fn method_notes(
             where <> ": Service " <> method.service <> " is not a read Service",
           ]
         },
-        // 主体は入口そのもの:runtime は actor の表の `system`(`SystemActor`)で呼ぶので、allow は System の句だけ
+        // The subject is the entry itself; runtime calls it with `SystemActor`, so only `System` allow clauses are permitted.
         case service.subjects == [model.SubjectSystem] {
           True -> []
           False -> [
@@ -611,7 +614,7 @@ fn method_notes(
   list.flatten([name, fields, service])
 }
 
-/// Service の `Out` が欄を持つ 1 構成子の record なら欄の名
+/// Returns field labels if the service's `Out` type is a single-constructor record with labelled fields.
 fn out_fields(
   units: List(Unit),
   service: String,

@@ -1,6 +1,6 @@
-// 0.14.2 ── 生成した共通 CSS の `[hidden]` の規則を Chromium の computed style で見る。stdin に生成の style.css の全文。
-// 作者の class が display を持っていても `hidden` で隠れ、`hidden="until-found"` と `hidden` の無い要素は隠れない。
-// 1 行 1 件の ok / NG を出す。
+// Verify generated common CSS `[hidden]` rules in Chromium computed styles (full `style.css` passed on stdin).
+// Elements with `hidden` stay hidden even when author classes set `display`; `hidden="until-found"` and visible elements stay shown.
+// Emits one ok / NG line per check.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 
@@ -13,7 +13,7 @@ const check = (name, ok, detail = "") => {
   out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${detail}`}`);
 };
 
-// 作者の規則: class の display、層の中の display、層の中の display の !important、inline の display
+// Author rules: class display, layered display, layered display !important, and inline display
 const author = `
 .flow { display: flex; }
 .grid { display: grid; }
@@ -46,14 +46,14 @@ try {
   check('hidden="until-found" is not display:none (find-in-page and fragments still open it)', display.until !== "none" && display["until-caps"] !== "none", JSON.stringify([display.until, display["until-caps"]]));
   const height = await page.evaluate(() => document.getElementById("flow").getBoundingClientRect().height);
   check("a hidden flex element takes no height", height === 0, String(height));
-  // JS が hidden を外せば見える(Live の差し替え・el.fresh の出し入れ)
+  // Removing `hidden` via JS makes the element visible (Live swaps, `el.fresh` toggling)
   const shown = await page.evaluate(() => {
     const el = document.getElementById("flow");
     el.hidden = false;
     return getComputedStyle(el).display;
   });
   check("removing hidden shows the element again", shown === "flex", shown);
-  // 層のある規則は「層の無い browser」の代わりに両方を見る
+  // Check layered rules both with and without `@layer` support
   check("the CSS has the rule outside and inside @layer", generated.includes("[hidden]:not([hidden=until-found i]) { display: none !important; }\n@layer yumemi-hidden { [hidden]:not([hidden=until-found i]) { display: none !important; } }"));
 } finally {
   await chrome.close();

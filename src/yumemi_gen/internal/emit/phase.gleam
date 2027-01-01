@@ -1,4 +1,4 @@
-//// Lifecycle の辺から src/gen/phase.gleam を起こす。
+//// Generates src/gen/phase.gleam from lifecycle edges.
 
 import gleam/list
 import gleam/string

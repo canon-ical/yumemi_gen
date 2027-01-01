@@ -3,9 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { Error as GleamError, Ok, toList } from "../gleam.mjs";
+import { Result$Error, Result$Ok } from "../gleam.mjs";
+import { arrayOf, listOf } from "./internal/list_ffi.mjs";
 
-/** 起動の cwd から見た絶対 path(`gleam run` の cwd は起こした package の dir)。 */
+/** Absolute path resolved from the current working directory. */
 export function absolute(dir) {
   return path.resolve(dir);
 }
@@ -18,7 +19,7 @@ export function halt(code) {
 }
 
 export function format_gleam(outDir, files) {
-  const paths = files?.toArray ? files.toArray() : files;
+  const paths = arrayOf(files);
   const absolutePaths = paths.map((file) => path.resolve(outDir, file));
   if (absolutePaths.length === 0) return "";
 
@@ -63,8 +64,8 @@ function repositoryRoot(faceDir, toml) {
 }
 
 /**
- * `gleam.toml` の `[dependencies]`(`withDev` なら `[dev-dependencies]` も)の path 依存(名と `base` 基準の絶対 path)。
- * `[dependencies.<名>]` の表も読む。
+ * Extract path dependencies (name and absolute path relative to `base`) from `[dependencies]`
+ * (and `[dev-dependencies]` when `withDev` is true) in `gleam.toml`, including `[dependencies.<name>]` tables.
  */
 function pathDependenciesInToml(toml, base, withDev) {
   const found = [];
@@ -90,9 +91,10 @@ function pathDependenciesInToml(toml, base, withDev) {
 }
 
 /**
- * 面が指す yumemi 以外の path 依存の `gleam.toml` の字(名の順)。面の `gleam.toml` と lock の local の package から始め、
- * path 依存の `gleam.toml` の path 依存も辿る。読めない `gleam.toml` があれば null(cache を使わない)。gleam は面の dev 依存は解くが
- * 依存先の dev 依存は解かないので、辿った先の `gleam.toml` は `[dependencies]` だけを見る(F4)。
+ * Sorted `gleam.toml` contents of all non-`yumemi` path dependencies reachable from the face
+ * (starting from the face's `gleam.toml` and local entries in `manifest.toml`, transitively
+ * following `[dependencies]`). Returns null if any `gleam.toml` cannot be read (disabling cache).
+ * Only the root face's dev dependencies are included, matching how Gleam resolves them.
  */
 function localDependencyTomls(sourceFace, toml, manifest) {
   const queue = pathDependenciesInToml(toml, sourceFace, true);
@@ -133,11 +135,11 @@ export function dependencyCacheDirectory(sourceFace, face) {
   const rootToml = fs.readFileSync(path.join(root, "gleam.toml"), "utf8");
   const dependencyTomls = localDependencyTomls(sourceFace, toml, manifest);
   if (dependencyTomls === null) return null;
-  // key は面が宣言した字(gleam.toml・manifest.toml)と yumemi の gleam.toml、yumemi 以外の path 依存の gleam.toml の字。面と path 依存の
-  // 置き場の path は入れない(F1):入れると同じ宣言の写しが置き場ごとに冷えた cache を持ち、冷えた cache には path 依存の指紋
-  // (`<名>.config_fingerprint`)が無く、gleam が版を解き直して Hex の API に問う。gleam(1.19.2)は path 依存の gleam.toml が指紋より
-  // 新しいときだけ照らし直し、戻した指紋は写した時刻を持つので照らさない(manifest のまま build する)。そのため path 依存の gleam.toml の
-  // 字を key に入れ、字の違う kit・gear は別の cache を使う(F3)。yumemi 以外の path 依存が無い面の key は F1 と同じ
+  // Cache key hashes the face's `gleam.toml`, `manifest.toml`, `yumemi`'s `gleam.toml`, and
+  // all non-`yumemi` path dependencies' `gleam.toml` contents (omitting filesystem paths so
+  // identical copies share a warm cache). Including dependency `gleam.toml` contents ensures
+  // changes invalidate the cache, since Gleam skips re-checking `<name>.config_fingerprint`
+  // when restored timestamps match.
   const hash = createHash("sha256")
     .update(toml)
     .update("\n")
@@ -152,13 +154,13 @@ export function dependencyCacheDirectory(sourceFace, face) {
   return path.join(process.cwd(), "build/yumemi-gen-front-cache", safeFace, key);
 }
 
-/** 作業用の写しの `manifest.toml` の字。無ければ null。 */
+/** Contents of `manifest.toml` in the temporary copy, or null if absent. */
 function temporaryManifest(tempFace) {
   const manifest = path.join(tempFace, "manifest.toml");
   return fs.existsSync(manifest) ? fs.readFileSync(manifest, "utf8") : null;
 }
 
-/** cache を戻し、build の前の作業用の写しの `manifest.toml` の字を返す(`persistDependencyCache` に渡す)。 */
+/** Restore cached packages into `tempFace` and return the pre-build `manifest.toml` text for `persistDependencyCache`. */
 export function restoreDependencyCache(tempFace, cacheDir) {
   const manifest = temporaryManifest(tempFace);
   if (cacheDir === null) return manifest;
@@ -174,19 +176,19 @@ export function restoreDependencyCache(tempFace, cacheDir) {
 
 export function persistDependencyCache(tempFace, cacheDir, manifestBefore, buildStatus) {
   if (cacheDir === null) return;
-  // build の間に gleam が版を解き直して作業用の写しの manifest.toml を書き換えたら(面の lock が kit に追いついていない)、預けない。
-  // 解き直した manifest は写しにしか残らず、預けた packages を次に戻すと gleam は古い lock のまま build して落ちる(F4)
+  // Do not persist if Gleam rewrote `manifest.toml` during the build (stale face lockfile).
+  // The updated manifest only lives in the temp copy, so caching those packages would fail next time.
   if (temporaryManifest(tempFace) !== manifestBefore) return;
-  // build が落ちた回と、`build/packages/packages.toml` が無い回(gleam が解き直しと download を終えていない)も預けない。gleam は
-  // 解き直す前に path 依存の指紋(`<名>.config_fingerprint`)を書くので、解き直しが Hex に届かずに落ちても指紋だけが残り、預けると
-  // 次の生成は解き直さずに古い lock のまま build して落ち続ける(F4 r2)
+  // Also skip caching on failed builds or when `build/packages/packages.toml` is missing.
+  // Gleam writes `<name>.config_fingerprint` before resolving, so caching a failed run would
+  // cause subsequent builds to skip resolution and keep failing on the stale lockfile.
   if (buildStatus !== 0) return;
   const builtPackages = path.join(tempFace, "build/packages");
   if (!fs.existsSync(path.join(builtPackages, "packages.toml"))) return;
   const cachedPackages = path.join(cacheDir, "packages");
   fs.mkdirSync(cacheDir, { recursive: true });
-  // git 依存の `.git` は読み取り専用(0444)の file を持つ。写すと 2 回目の上書き(out decoder の build の後と runtime の build の後)が
-  // EACCES で落ちるので、`.git` は cache に写さない。cache は毎回作り直す(前の巡の file を上書きしない)。
+  // Skip `.git` directories (which contain read-only 0444 files that fail with EACCES on overwrite)
+  // and recreate the cache directory cleanly each time.
   fs.rmSync(cachedPackages, { recursive: true, force: true });
   fs.cpSync(builtPackages, cachedPackages, {
     recursive: true,
@@ -253,19 +255,19 @@ function manifestForPathDependency(manifest, root) {
   return kept.join(newline);
 }
 
-/** TOML の basic string に入れる path(`\\` を重ねる)。 */
+/** Escape backslashes for a TOML basic string path. */
 function tomlPath(value) {
   return value.replaceAll("\\", "\\\\");
 }
 
-/** 行の中の `path = "<相対>"` を `base` 基準の絶対にする。絶対なら触らない。 */
+/** Rewrite relative `path = "..."` in a line to be absolute relative to `base`. */
 function absolutePathInLine(line, base) {
   return line.replace(/(\bpath\s*=\s*")([^"]+)(")/, (whole, head, value, tail) =>
     path.isAbsolute(value) ? whole : head + tomlPath(path.resolve(base, value)) + tail,
   );
 }
 
-/** 面の `gleam.toml` の `[dependencies]`・`[dev-dependencies]` の path 依存を `base`(元の面)基準の絶対にする。 */
+/** Rewrite path dependencies in `[dependencies]` and `[dev-dependencies]` of `gleam.toml` to absolute paths relative to `base`. */
 function gleamTomlWithAbsolutePaths(toml, base) {
   const newline = toml.includes("\r\n") ? "\r\n" : "\n";
   let inDependencies = false;
@@ -282,7 +284,7 @@ function gleamTomlWithAbsolutePaths(toml, base) {
     .join(newline);
 }
 
-/** `manifest.toml` の local の package の `path` と `[requirements]` の path 依存を `base`(元の面)基準の絶対にする。 */
+/** Rewrite local package paths and `[requirements]` path dependencies in `manifest.toml` to absolute paths relative to `base`. */
 function manifestWithAbsolutePaths(manifest, base) {
   const newline = manifest.includes("\r\n") ? "\r\n" : "\n";
   let inPackages = false;
@@ -317,7 +319,8 @@ export function prepareTemporaryPackage(sourceFace, tempFace) {
   const tomlPath = path.join(tempFace, "gleam.toml");
   const toml = fs.readFileSync(path.join(sourceFace, "gleam.toml"), "utf8");
   const root = repositoryRoot(sourceFace, toml);
-  // temp build は面を別の dir に写すので、相対の path 依存(yumemi 以外の kit・gear の local)は元の面基準の絶対にする。元の面の file は書き換えない。
+  // The temp build copies the face to a different directory, so rewrite relative path dependencies
+  // to absolute paths based on the original face directory without modifying the source files.
   const rewritten = gleamTomlWithAbsolutePaths(
     root === null
       ? toml
@@ -438,16 +441,17 @@ function compileCurrentOutDecoders(sourceFace, outputFace, tempRoot, face) {
 
 const ESBUILD_MISSING = "esbuild is not in the face's node_modules";
 
-/** 面の lockfile が入れた esbuild(`<面>/node_modules/.bin/esbuild`)。無ければ null。 */
+/** Path to esbuild installed by the face's lockfile (`<face>/node_modules/.bin/esbuild`), or null. */
 function faceEsbuild(sourceFace) {
   const bin = path.join(sourceFace, "node_modules/.bin/esbuild");
   return fs.existsSync(bin) ? bin : null;
 }
 
 /**
- * 第 52 条:束ねたときの入力(esbuild の metafile)が、入口と、build の下の `accepted` の package(面自身・yumemi の側・kit・
- * 許しの表)と Gleam の prelude だけか。外(`node_modules` の npm、別の面、build の外)の入力の path を返す。
- * symlink の npm は `--preserve-symlinks` で `node_modules/<pkg>` の形のまま出るので、実体の path に紛れない。
+ * Verify that all inputs in esbuild's metafile belong to the entry module, allowed packages under
+ * `buildRoot` (the face itself, yumemi packages, kits, and allowlisted packages), or the Gleam prelude.
+ * Returns any external input paths. With `--preserve-symlinks`, symlinked npm packages stay under
+ * `node_modules/<pkg>` so they are not confused with local paths.
  */
 function bundleOutsiders(metafile, cwd, entry, buildRoot, accepted) {
   const meta = JSON.parse(fs.readFileSync(metafile, "utf8"));
@@ -465,7 +469,7 @@ function bundleOutsiders(metafile, cwd, entry, buildRoot, accepted) {
   return outsiders;
 }
 
-/** `dir` の lock の、yumemi から requirements を辿った閉包(yumemi 以外は source が hex のもの)。 */
+/** Transitive dependency closure of `yumemi` in `dir`'s lockfile (Hex packages only outside `yumemi`). */
 function yumemiClosure(dir) {
   const locked = locked_packages(dir);
   const byName = new Map(locked.map((entry) => [entry.name, entry]));
@@ -494,7 +498,7 @@ function bundleOne(outDir, appDir, face, output = face, accepted = null) {
     "priv/static/_yumemi/client.mjs",
   );
   if (!fs.existsSync(sourcePath)) return null;
-  // client の束ねは面の lockfile が固定した esbuild で行う(51 v6 第 42 条)。npx でその場の版を取らない。
+  // Bundle using the esbuild binary pinned by the face's lockfile instead of fetching via npx.
   const esbuildBin = faceEsbuild(sourceFace);
   if (esbuildBin === null) {
     fs.rmSync(sourcePath, { force: true });
@@ -550,8 +554,8 @@ function bundleOne(outDir, appDir, face, output = face, accepted = null) {
         "--format=esm",
         "--log-override:import-is-undefined=error",
         "--preserve-symlinks",
-        // ブラウザに届く物から source の注釈と build の道の印(`// public/build/…`)を落とす(0.17.1)。
-        // `--minify-whitespace` は名を変えず、esbuild が道の印を出さなくなり、残る注釈も出さない。`--legal-comments=none` は `@license` 系も落とす
+        // Strip source comments and build path banners (`// public/build/...`) from browser output.
+        // `--minify-whitespace` keeps identifiers intact while dropping comments; `--legal-comments=none` drops `@license` too.
         "--minify-whitespace",
         "--legal-comments=none",
         `--metafile=${metafile}`,
@@ -571,16 +575,14 @@ function bundleOne(outDir, appDir, face, output = face, accepted = null) {
       return `${face}: esbuild for the client bundle failed (status=${esbuild.status}): ${detail || "bundle output missing"}`;
     }
 
-    // 第 52 条:入力が yumemi の側・kit・許しの表・面自身の build の外なら束ねた物を出さない(見分けられない入力も外として止める)
-    // lock の無い面は、生成器が渡す yumemi の側が yumemi の直接の依存までしか見えない。temp build で Gleam が解いた lock から
-    // yumemi の閉包(Hex のもの)だけを足す
+    // Reject bundles whose inputs escape yumemi, kits, the allowlist, or the face's own build.
+    // For faces without a lockfile, include yumemi's Hex dependency closure from the lockfile Gleam resolved in the temp build.
     const outsiders = bundleOutsiders(metafile, tempRoot, entry, buildRoot, [name, ...(accepted ?? []), ...yumemiClosure(tempFace)]);
     if (outsiders.length > 0) {
       fs.rmSync(sourcePath, { force: true });
       return `${face}: escape JS bundled into client.mjs comes from outside yumemi's side, the kits, the allow table and the face's own build: ${outsiders.slice(0, 8).join(", ")}${outsiders.length > 8 ? ` and ${outsiders.length - 8} more` : ""} (article 52) — do not use npm packages or the build of another face`;
     }
-    // 0.17.1:1 行目の `// GENERATED …` も注釈なので書き戻さない(この行を読む生成器・test は無い。上書きの判定は SQL の `-- GENERATED` と
-    // `src/` の `//// GENERATED` だけで、client.mjs は毎回束ね直して書く)
+    // Do not prepend a `// GENERATED ...` banner since it is stripped as a comment and client.mjs is always rebuilt.
     fs.writeFileSync(sourcePath, fs.readFileSync(bundled, "utf8"));
     console.log(
       `${face}: client Out decoder build PASS (${outCheck.modules} modules); runtime build and esbuild PASS`,
@@ -593,42 +595,42 @@ function bundleOne(outDir, appDir, face, output = face, accepted = null) {
 
 export function bundle_front(outDir, appDir, faces, accepted) {
   const errors = [];
-  const pairs = faces?.toArray ? faces.toArray() : faces;
-  // 面ごとの、束ねてよい package の名(第 52 条)。渡されなかった面は面自身の build と prelude だけを通す(fail closed)
+  const pairs = arrayOf(faces);
+  // Per-face list of packages permitted in the client bundle (defaults to face build + prelude only).
   const acceptedByFace = new Map(
-    (accepted?.toArray ? accepted.toArray() : accepted ?? []).map(([face, names]) => [face, names?.toArray ? names.toArray() : names]),
+    arrayOf(accepted).map(([face, names]) => [face, arrayOf(names)]),
   );
-  // 要素は面の名か [面の名, 出力先からの面の dir](出力先が app を含むとき、面は面の package に書く)
+  // Each element is either a face name or [faceName, outputDirRelativeToOutDir].
   for (const pair of pairs) {
     const [face, output] = typeof pair === "string" ? [pair, pair] : pair;
     const result = bundleOne(outDir, appDir, face, output, acceptedByFace.get(face) ?? []);
     if (result) errors.push(result);
   }
-  return toList(errors);
+  return listOf(errors);
 }
 
-// ── back の生成物(WGy)────────────────────────────────────────────────────────
+// ── Backend generation ─────────────────────────────────────────────────────
 import { foldable as foldableSource } from "../../yumemi/yumemi/server/contracts.mjs";
 
-/** registry の `folded` を生成時に決める(framework の判定をそのまま使う ── 実行時には呼ばない)。 */
+/** Determine registry `folded` at codegen time by reusing the framework check directly. */
 export function foldable(source, kinds) {
-  return foldableSource(source, [...kinds]);
+  return foldableSource(source, arrayOf(kinds));
 }
 
-/** Service の source が `step.call_write(queue.<kind>(` で呼ぶ kind(出てきた順、重複なし)。 */
+/** Unique `queue.<kind>` names invoked via `step.call_write(queue.<kind>(` in service source, in order of appearance. */
 export function queue_calls(source) {
   const found = [];
   for (const match of source.matchAll(/step\.call_write\(\s*queue\.(\w+)\(/g)) {
     if (!found.includes(match[1])) found.push(match[1]);
   }
-  return toList(found);
+  return listOf(found);
 }
 
 export function json_string(text) {
   return JSON.stringify(text);
 }
 
-/** `<dir>/**\/*.sql` を `<相対の道(.sql 無し)>` と本文の組で返す。無い dir は空。 */
+/** Return `<dir>/**\/*.sql` as `[relativePathWithoutExt, contents]` pairs (empty if directory is missing). */
 export function sql_files(dir) {
   const found = [];
   const walk = (current, prefix) => {
@@ -646,10 +648,10 @@ export function sql_files(dir) {
     }
   };
   walk(dir, "");
-  return toList(found);
+  return listOf(found);
 }
 
-// 出力先が app そのものか(symlink と `..` を解いて比べる)。出力先がまだ無ければ app ではない。
+// Return true if `outer` contains (or equals) `inner` after resolving symlinks and `..`. False if missing.
 export function holds_dir(outer, inner) {
   try {
     const relative = path.relative(fs.realpathSync(outer), fs.realpathSync(inner));
@@ -663,12 +665,12 @@ export function relative_dir(from, to) {
   return path.relative(fs.realpathSync(from), fs.realpathSync(to)).split(path.sep).join("/");
 }
 
-// ── 版の照合(0.12 段 C、51 v6 第 41 条)と lock の読み(0.16.0 K1・K2)──────────────────────
+// ── Version matching and lockfile parsing ──────────────────────────────────
 
-/** TOML の読みの失敗。読めない物は黙って落とさず、この例外で呼び手へ理由を返す(K1 が止める)。 */
+/** Error thrown when TOML parsing fails, so callers fail loudly rather than silently dropping entries. */
 export class TomlUnreadable extends Error {}
 
-/** `#` から行末までと空白(改行を含む)を飛ばした位置。 */
+/** Advance past whitespace and `#` comments (including newlines when `newlines` is true). */
 function skipBlank(text, index, newlines = true) {
   let i = index;
   for (;;) {
@@ -680,7 +682,7 @@ function skipBlank(text, index, newlines = true) {
   }
 }
 
-/** TOML の key(bare か quote 付き)を 1 つ読む。`{ key, end }`。 */
+/** Parse one bare or quoted TOML key, returning `{ key, end }`. */
 function readTomlKey(text, index) {
   const quote = text[index];
   if (quote === '"' || quote === "'") {
@@ -693,15 +695,15 @@ function readTomlKey(text, index) {
 }
 
 /**
- * TOML の値(文字列・真偽・数・配列・inline table)を `text` の `index` から 1 つ読む。`{ value, end }`。
- * 読めなければ `TomlUnreadable` を投げる(壊れた `\u` も含めて、黙って null や別の値にしない)。
+ * Parse one TOML value (string, boolean, number, array, or inline table) starting at `index`.
+ * Throws `TomlUnreadable` on invalid input (including malformed `\u` escapes).
  */
 function readTomlValue(text, index) {
   let i = skipBlank(text, index, false);
   const quote = text[i];
   if (quote === '"' || quote === "'") {
     if (text.startsWith(quote.repeat(3), i)) {
-      // 複数行の文字列(gleam.toml の description ほか)。中身は読まず、閉じの位置だけを確かめる
+      // Multi-line string (e.g. `description` in gleam.toml); only locate the closing delimiter.
       const close = text.indexOf(quote.repeat(3), i + 3);
       if (close < 0) throw new TomlUnreadable("a multi-line string is not closed");
       let end = close + 3;
@@ -772,16 +774,16 @@ function readTomlValue(text, index) {
   throw new TomlUnreadable(`cannot read a value (${JSON.stringify(bare)})`);
 }
 
-/** 行の残りが空白・`,`・comment だけか(1 行に 2 つの値を並べた形を読み落とさない)。 */
+/** Return true if only whitespace and an optional `#` comment remain on the current line. */
 function restIsBlank(text, index) {
   const i = skipBlank(text, index, false);
   return i >= text.length || text[i] === "\n" || text[i] === "\r" || text[i] === "#";
 }
 
 /**
- * TOML の file を表ごとの `key = value` に読む(`[table]` の見出しと、その下の key。値は `readTomlValue`、複数行の配列も読む)。
- * `{ "<table>": { key: value } }`(見出しの前は "")。見出しの名は key の quote と `.` の前後の空白を外して `.` でつなぐ
- * (`[dependencies."x"]`・`[dependencies . x]` は `dependencies.x`)。`[[x]]` の表は `"[[x]]"` の名で最後の 1 つ。読めなければ `TomlUnreadable`。
+ * Parse a TOML document into `{ "<table>": { key: value } }` (top-level keys under `""`).
+ * Table headers normalize quoted keys and whitespace around `.` (e.g. `[dependencies."x"]` -> `dependencies.x`).
+ * Array-of-tables headers `[[x]]` store the last entry under key `"[[x]]"`. Throws `TomlUnreadable` on invalid syntax.
  */
 export function readTomlTables(text) {
   const tables = { "": {} };
@@ -791,7 +793,7 @@ export function readTomlTables(text) {
     i = skipBlank(text, i);
     if (i >= text.length) break;
     if (text[i] === "[") {
-      // 見出しも Gleam と同じに読む(quote 付きの key を別の名にすると、path 依存が [dependencies] の外に出て hex に落ちる)
+      // Parse table headers the same way Gleam does so quoted keys are not misclassified outside `[dependencies]`.
       const array = text[i + 1] === "[";
       const keys = [];
       let j = i + (array ? 2 : 1);
@@ -824,7 +826,7 @@ export function readTomlTables(text) {
   return tables;
 }
 
-/** package の `gleam.toml` を読む。`{ name, kit, yumemi, dependencies, yumemiRequirement, tables }`。読めなければ `TomlUnreadable`。 */
+/** Parse a package's `gleam.toml` into `{ name, kit, yumemi, dependencies, yumemiRequirement, tables }`. Throws `TomlUnreadable` on failure. */
 function readPackageToml(tomlFile) {
   let text;
   try { text = fs.readFileSync(tomlFile, "utf8"); } catch (_error) {
@@ -835,7 +837,7 @@ function readPackageToml(tomlFile) {
   const tables = readTomlTables(text);
   const name = tables[""].name;
   if (typeof name !== "string") throw new TomlUnreadable(`${tomlFile} has no name`);
-  // `[yumemi]` の表:`kit`・`gear`(真偽)・`from`・`home`(文字)・`targets`(文字の並び)。型が違えば読めない物として返す
+  // `[yumemi]` table: booleans `kit`/`gear`, strings `from`/`home`, string array `targets`. Reject mismatched types.
   const yumemi = {};
   for (const [key, value] of Object.entries(tables.yumemi ?? {})) {
     if (key === "kit" || key === "gear") {
@@ -849,7 +851,7 @@ function readPackageToml(tomlFile) {
       yumemi.targets = value;
     }
   }
-  // 直接の依存(`[dependencies]` の key と `[dependencies.<name>]` の表)と、yumemi の要求(文字ならその字、表なら "path" / "git")
+  // Direct dependencies (`[dependencies]` keys and `[dependencies.<name>]` tables) plus the `yumemi` version/source spec.
   const dependencies = Object.keys(tables.dependencies ?? {});
   for (const table of Object.keys(tables)) {
     const sub = table.match(/^dependencies\.(.+)$/)?.[1];
@@ -873,13 +875,11 @@ function readPackageToml(tomlFile) {
 const LOCK_SOURCES = ["hex", "git", "local"];
 
 /**
- * lock(`<dir>/manifest.toml`)の全 package を `{name, version, source, path?, repo?, commit?, requirements, yumemi, dependencies, yumemiRequirement}`
- * の並びで返す(lock の順)。`source` は "hex" | "git" | "local"。`path` は local の package の dir(lock の相対を `dir` 基準の絶対にしたもの)、
- * `repo`・`commit` は git の package。`yumemi` はその package の `gleam.toml` の `[yumemi]` の表(`kit`・`gear`・`from`・`home`・`targets`、
- * 書いたものだけ)。`gleam.toml` は local なら `path`、hex・git なら `<dir>/build/packages/<name>/` にある物を読む。
- * **読めない物は落とさず、`unreadable`(理由)を持つ要素として返す**(K1 が止める ── Y0 の柏木 P1-3 の fail open を閉じた)。
- * lock の file そのものが読めなければ(在るのに開けない、`packages = [ … ]` が無い ── `[[packages]]` の形を含む)、名の無い
- * 1 つの `unreadable`。lock が無いなら []。
+ * Read all packages from `<dir>/manifest.toml` in lock order as
+ * `{ name, version, source, path?, repo?, commit?, requirements, yumemi, dependencies, yumemiRequirement }`.
+ * `source` is `"hex"`, `"git"`, or `"local"`. `path` is resolved relative to `dir`.
+ * Unreadable entries or lockfiles are returned with an `unreadable` reason rather than dropped
+ * (fail closed). Returns `[]` only when `manifest.toml` does not exist.
  */
 export function locked_packages(dir) {
   const unreadableLock = (reason) => [{ name: "", version: "", source: "", requirements: [], yumemi: {}, dependencies: [], yumemiRequirement: "", unreadable: `cannot read manifest.toml: ${reason}` }];
@@ -892,7 +892,7 @@ export function locked_packages(dir) {
   try {
     const tables = readTomlTables(text);
     packages = tables[""].packages;
-    // gleam が書く lock は package が無くても `packages = []` を持つ。無い lock を空として通さない
+    // Gleam always writes `packages = []` even when empty; treat a missing key as unreadable.
     if (packages === undefined) throw new TomlUnreadable("no packages = [ … ] (keep the lock as gleam wrote it)");
     if (!Array.isArray(packages)) throw new TomlUnreadable("packages is not an array");
   } catch (error) {
@@ -941,25 +941,26 @@ export function locked_packages(dir) {
   });
 }
 
-/** `<dir>/gleam.toml` の `[dependencies]` の直接の依存の名(第 92 条)。gleam.toml が無い・読めなければ Error。 */
+/** Direct dependency names from `[dependencies]` in `<dir>/gleam.toml`, or `Error` if missing/unreadable. */
 export function direct_dependencies(dir) {
   try {
     const { dependencies } = readPackageToml(path.join(dir, "gleam.toml"));
-    return new Ok(toList(dependencies));
+    return Result$Ok(listOf(dependencies));
   } catch (error) {
-    if (error instanceof TomlUnreadable) return new GleamError(undefined);
+    if (error instanceof TomlUnreadable) return Result$Error(undefined);
     throw error;
   }
 }
 
-/** manifest.toml の yumemi の行の版。lock が無い・yumemi の行が無いなら ""(読めない行があっても、yumemi の行の版は返す)。 */
+/** Version of `yumemi` in `manifest.toml`, or `""` if missing (still returns it even if other entries are unreadable). */
 export function locked_yumemi(dir) {
   return locked_packages(dir).find((locked) => locked.name === "yumemi")?.version ?? "";
 }
 
 /**
- * lock の無い面の依存(`gleam.toml` の `[dependencies]` から path 依存を辿った閉包)を `locked_packages` と同じ形で返す。
- * Hex の package の依存は lock が無いと見えないので `requirements` は空、git の package は clone が無いので `unreadable`。
+ * Walk path dependencies from `<dir>/gleam.toml` when no lockfile exists, returning entries in the
+ * same shape as `locked_packages`. Hex dependency requirements are empty without a lockfile; git
+ * dependencies are marked `unreadable`.
  */
 export function unlocked_packages(dir) {
   const found = [];
@@ -969,7 +970,7 @@ export function unlocked_packages(dir) {
     if (!(error instanceof TomlUnreadable)) throw error;
     return [{ name: "", version: "", source: "", requirements: [], yumemi: {}, dependencies: [], yumemiRequirement: "", unreadable: error.message }];
   }
-  // 読めた `gleam.toml` の表から辿る(読み直して読めなければ hex に落とす向きを作らない)
+  // Walk directly from the parsed `gleam.toml` tables instead of re-parsing (avoids falling back to hex on failure).
   const walk = (packageDir, { tables, dependencies: names }) => {
     for (const name of names) {
       if (seen.has(name)) continue;
@@ -981,7 +982,7 @@ export function unlocked_packages(dir) {
         try {
           const toml = readPackageToml(path.join(local, "gleam.toml"));
           found.push({ ...base, source: "local", path: local, requirements: toml.dependencies, yumemi: toml.yumemi, dependencies: toml.dependencies, yumemiRequirement: toml.yumemiRequirement });
-          // yumemi の側の依存は yumemi の版が受け持つ(lock が無いと Hex の閉包は見えない)ので、path を辿るのは yumemi の外だけ
+          // `yumemi`'s own dependencies are owned by its version; only recurse into external path dependencies.
           if (name !== "yumemi") walk(local, toml);
         } catch (error) {
           if (!(error instanceof TomlUnreadable)) throw error;
@@ -998,43 +999,43 @@ export function unlocked_packages(dir) {
   return found;
 }
 
-/** Gleam へ渡す形:`#(name, version, source, dir, kit, requirements, dependencies, yumemi_requirement, unreadable, toml_missing)`。 */
+/** Convert entries to Gleam tuples: `#(name, version, source, dir, kit, requirements, dependencies, yumemi_requirement, unreadable, toml_missing)`. */
 function lockTuples(entries, dir) {
-  return toList(entries.map((entry) => [
+  return listOf(entries.map((entry) => [
     entry.name,
     entry.version,
     entry.source,
     entry.path ?? path.join(dir, "build/packages", entry.name),
     entry.yumemi?.kit === true,
-    toList(entry.requirements ?? []),
-    toList(entry.dependencies ?? []),
+    listOf(entry.requirements ?? []),
+    listOf(entry.dependencies ?? []),
     entry.yumemiRequirement ?? "",
     entry.unreadable ?? "",
     entry.missingToml === true,
   ]));
 }
 
-/** 面か kit の依存の全 package(lock があれば lock、無ければ path を辿った閉包)と、lock の有無。 */
+/** Return `#(hasLockfile, entries)` for a face or kit (from `manifest.toml` if present, otherwise path closure). */
 export function lock_entries(dir) {
   const locked = fs.existsSync(path.join(dir, "manifest.toml"));
   return [locked, lockTuples(locked ? locked_packages(dir) : unlocked_packages(dir), dir)];
 }
 
-/** package の `gleam.toml`:`#(name, kit, dependencies, yumemi_requirement, home, unreadable)`。 */
+/** Package info tuple from `gleam.toml`: `#(name, kit, dependencies, yumemi_requirement, home, unreadable)`. */
 export function package_info(dir) {
   try {
     const toml = readPackageToml(path.join(dir, "gleam.toml"));
-    return [toml.name, toml.kit, toList(toml.dependencies), toml.yumemiRequirement, toml.yumemi.home ?? "", ""];
+    return [toml.name, toml.kit, listOf(toml.dependencies), toml.yumemiRequirement, toml.yumemi.home ?? "", ""];
   } catch (error) {
     if (!(error instanceof TomlUnreadable)) throw error;
-    return ["", false, toList([]), "", "", error.message];
+    return ["", false, listOf([]), "", "", error.message];
   }
 }
 
-/** `<dir>/src` の下の Gleam の module の名(`a/b`)。dir が無ければ null 相当の空と false。 */
+/** Gleam module names (`a/b`) under `<dir>/src`, with a boolean indicating whether `src` exists. */
 export function module_names(dir) {
   const src = path.join(dir, "src");
-  if (!fs.existsSync(src)) return [false, toList([])];
+  if (!fs.existsSync(src)) return [false, listOf([])];
   const found = [];
   const walk = (current, prefix) => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
@@ -1043,22 +1044,22 @@ export function module_names(dir) {
     }
   };
   walk(src, "");
-  return [true, toList(found.sort())];
+  return [true, listOf(found.sort())];
 }
 
-/** 置き場(`<home>/kits/*`)の kit の名。`home` が "" なら `YUMEMI_HOME`、それも無ければ空。`~` は HOME に展開する。 */
+/** Kit directory names under `<home>/kits/*` (falling back to `YUMEMI_HOME`; expands leading `~`). */
 export function home_kits(home) {
   const chosen = home !== "" ? home : (process.env.YUMEMI_HOME ?? "");
-  if (chosen === "") return toList([]);
+  if (chosen === "") return listOf([]);
   const dir = path.join(chosen.replace(/^~(?=$|\/)/, os.homedir()), "kits");
   try {
-    return toList(fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort());
+    return listOf(fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort());
   } catch (_error) {
-    return toList([]);
+    return listOf([]);
   }
 }
 
-// JS の comment(`//` と `/*` から `*/` まで)を空白に替えた字(字の literal の中の `//` は残す)。
+// Strip JS `//` and `/* ... */` comments while preserving string/template literals.
 function withoutComments(text) {
   let result = "";
   let i = 0;
@@ -1083,7 +1084,7 @@ function withoutComments(text) {
   return result;
 }
 
-/** 逃げ道の JS の静的な import の指し先(`import … from "x"`・`export … from "x"`・`import("x")`・`import "x"`)。comment の中は読まない。 */
+/** Static/dynamic import and require specifiers in JS source, ignoring comments. */
 export function import_specifiers(source) {
   const text = withoutComments(source);
   const found = [];
@@ -1095,14 +1096,14 @@ export function import_specifiers(source) {
     /\brequire\s*\(\s*(['"`])([^'"`]+)\1\s*\)/g,
   ];
   for (const pattern of patterns) for (const match of text.matchAll(pattern)) found.push(match[2]);
-  // 字の literal でない動的な import(`import(x)`)は指し先が読めないので、読めない印 "?" を返す
+  // Return `"?"` sentinel for non-literal dynamic `import(expr)` / `require(expr)`.
   if (/\bimport\s*\(\s*[^'"`\s)]/.test(text) || /\brequire\s*\(\s*[^'"`\s)]/.test(text)) found.push("?");
-  return toList([...new Set(found)]);
+  return listOf([...new Set(found)]);
 }
 
 /**
- * 走っている生成器が組まれた yumemi の版。生成器は `yumemi_gen` の package で、組んだ yumemi は起こした package(app、または
- * `yumemi_gen` 自身の root)の manifest.toml が lock した版(その lock の yumemi を gleam が組んで走らせている)。
+ * Version of `yumemi` locked in the running generator package's root `manifest.toml`
+ * (the app or `yumemi_gen` workspace running this code).
  */
 export function running_yumemi() {
   const here = path.dirname(new URL(import.meta.url).pathname);
@@ -1111,35 +1112,35 @@ export function running_yumemi() {
   return locked_yumemi(root);
 }
 
-/** 字の literal のうち path の形(`/` に英字が続く)の物(kit の逃げ道はアプリの path を持たない、第 52 条)。 */
+/** String literals shaped like absolute paths (`/` followed by an ASCII letter), used to guard kit escape modules. */
 export function path_literals(source) {
   const text = withoutComments(source);
   const found = [];
   for (const match of text.matchAll(/(['"`])(\/[A-Za-z][^'"`\n]*)\1/g)) found.push(match[2]);
-  return toList([...new Set(found)]);
+  return listOf([...new Set(found)]);
 }
 
-/** `text` を `gleam format --stdin` に通した字。失敗したら元の字。 */
+/** Format `text` via `gleam format --stdin`, returning the original text on failure. */
 export function format_text(text) {
   const formatted = spawnSync("gleam", ["format", "--stdin"], { input: text, encoding: "utf8" });
   return formatted.status === 0 ? formatted.stdout : text;
 }
 
-/** 行の数(末尾の改行は数えない)。 */
+/** Number of lines in `text` (excluding a single trailing newline). */
 export function line_count(text) {
   if (text === "") return 0;
   return text.replace(/\n$/, "").split("\n").length;
 }
 
-/** `name` の環境変数(無ければ "")。 */
+/** Environment variable value for `name`, or `""` if unset. */
 export function env(name) {
   return process.env[name] ?? "";
 }
 
-/** `<dir>/src/escapes/*.mjs` の逃げ道の名(`[a-z][a-z0-9_]*` の物だけ、並べた順)。 */
+/** Sorted escape module names matching `[a-z][a-z0-9_]*` under `<dir>/src/escapes/*.mjs`. */
 export function escape_names(dir) {
   try {
-    return toList(
+    return listOf(
       fs.readdirSync(path.join(dir, "src/escapes"), { withFileTypes: true })
         .filter((entry) => entry.isFile() && entry.name.endsWith(".mjs"))
         .map((entry) => entry.name.slice(0, -".mjs".length))
@@ -1147,14 +1148,13 @@ export function escape_names(dir) {
         .sort(),
     );
   } catch (_error) {
-    return toList([]);
+    return listOf([]);
   }
 }
 
-// 回数の天井の時刻帯(0.16.0 B6、第 71 条)。IANA の `Area/Location` の形か `UTC` で、この node の ICU が知る名だけ真。
-// ずれの字(`+09:00`)と略称(`JST`)は形で断る(Intl はずれの字も受けるので先に形を見る)。Intl は大文字小文字を見ずに
-// 正しい綴りへ寄せるので、寄せた名と大文字小文字だけが違う綴り(`Asia/tokyo`・`ASIA/TOKYO`)は断る。ICU が別の名へ寄せる
-// 別名(`US/Eastern` -> `America/New_York`)は寄せた先と比べられないので、頭の大文字の形だけを見る
+// Return true if `name` is a recognized IANA time zone (`UTC` or `Area/Location`) known to Node's ICU.
+// Rejects numeric offsets (`+09:00`) and abbreviations (`JST`) via shape check, and rejects
+// case-mismatched spellings (e.g. `Asia/tokyo`) while allowing ICU canonical aliases (e.g. `US/Eastern`).
 export function iana_zone(name) {
   if (name !== "UTC" && !/^[A-Z][A-Za-z_-]*(?:\/[A-Za-z0-9_+-]+)+$/.test(name)) return false;
   try {
@@ -1165,7 +1165,7 @@ export function iana_zone(name) {
   }
 }
 
-// Workers 用 Argon2id の静的 Wasm 抽出(spec-03)。hash-wasm から argon2.wasm と blake2b.wasm を書き出す。
+// Extract static `argon2.wasm` and `blake2b.wasm` from `hash-wasm` for Workers Argon2id support.
 export function emit_auth_wasm(outDir, appDir) {
   const candidates = [
     path.resolve(appDir, "node_modules/hash-wasm"),

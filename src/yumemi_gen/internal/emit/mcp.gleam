@@ -1,17 +1,20 @@
-//// MCP の口(0.15.0、y-mcp-a)── `credential: SessionMcp` の入口から呼べる Service の tool の定義と、framework の表
-//// `framework.grant` の DDL と SQL、audit の列。設計は tech `_drafts/gleam-framework/88-mcp-entry.v0.md`。
+//// MCP entry support — tool definitions for Services reachable from `credential: SessionMcp`
+//// entries, plus DDL and SQL for `framework.grant` and `audit_entry` columns.
 ////
-//// - `src/gen/mcp-tools.json` ── MCP の入口ごとの tool の配列(契約のファイル)。`src/gen/mcp_tools.mjs` ── runtime が
-////   読む定数(Service -> tool の定義、MCP の入口 -> 主体にできる kind)。どちらも MCP の入口がある app だけ
-//// - tool の集合は HTTP の route の候補と同じ(runtime は `routesFor(entry)` から引き、ここの定義は中身だけを渡す)。
-////   中身は既存の宣言の写し:name は Service の module 名、inputSchema は `Args` の欄の型(HTTP の decode と同じ語彙)、
-////   outputSchema は `Out`(欄を持つ record のときだけ)、description は module の `////` の最初の段落(1,000 字で切る)、
-////   annotations は HTTP の method(5 語の予約の動詞)と Logic の `call` の有無。書きの tool には任意の `_idempotency_key`
-//// - `db/framework/grant.sql` と SQL の既定 `framework/grant_{issue,refresh,refresh_reuse,revoke}`(MCP の入口がある app だけ)。
-////   検査 6 の 1 文 `framework/grant_resolve` は session の 1 文と同じ射影を返し、`framework/grant_subjects` は party の
-////   主体を app の表から引くので、どちらも ★(無ければ止める)
-//// - `db/framework/audit_entry.sql` と SQL の既定 `framework/audit_entry` ── audit の段の行に入口・媒体・client の列
-////   (全部の app。DDL を当ててから deploy する ── 当てる前の書きは列が無くて落ちる)
+//// - `src/gen/mcp-tools.json` — per-entry tool array (contract file); `src/gen/mcp_tools.mjs` —
+////   runtime constants (Service -> tool definition, MCP entry -> allowed subject kinds). Emitted
+////   only for apps with an MCP entry.
+//// - Tool set matches HTTP route candidates (runtime pulls from `routesFor(entry)` and reads tool
+////   metadata here): `name` is the Service module name, `inputSchema` derives from `Args` (same
+////   vocabulary as HTTP decode), `outputSchema` from `Out` (when it is a labeled record),
+////   `description` from the first `////` paragraph (capped at 1,000 chars), and `annotations` from
+////   HTTP method and presence of connector calls. Write tools accept optional `_idempotency_key`.
+//// - `db/framework/grant.sql` and default SQL `framework/grant_{issue,refresh,refresh_reuse,revoke}`
+////   (only for apps with an MCP entry). `framework/grant_resolve` (same projection as session
+////   resolve) and `framework/grant_subjects` query the app's subject tables, so they must be
+////   app-provided (or auto-derived when `app.server.auth != None`).
+//// - `db/framework/audit_entry.sql` and default SQL `framework/audit_entry` — adds entry, medium,
+////   and client columns to audit rows for all apps (apply the DDL before deploying).
 
 import glance
 import gleam/int
@@ -28,7 +31,7 @@ import yumemi_gen/internal/naming
 import yumemi_gen/internal/source.{type Unit}
 import yumemi_gen/internal/stop
 
-/// description の上限(字)
+/// Maximum length of a tool description in characters.
 const description_limit = 1000
 
 pub fn enabled(app: App) -> Bool {
@@ -51,8 +54,8 @@ pub fn files(app: App, units: List(Unit)) -> List(File) {
   }
 }
 
-/// ★ の `framework/grant_resolve`・`framework/grant_subjects` が無ければ止める(どちらも app の主体の表を引くので生成しない)。
-/// `app.server.auth != None` のときは既定 SQL が自動導出されるため止めない。
+/// Requires app-provided `framework/grant_resolve` and `framework/grant_subjects` (not generated
+/// since they query app subject tables). Skipped when `app.server.auth != None` because defaults are derived automatically.
 pub fn notes(
   app: App,
   app_queries: List(#(String, String)),
@@ -109,7 +112,7 @@ pub fn queries(app: App) -> List(#(String, String)) {
           <> "SELECT $1::uuid,$2,$3,$4,$5,$6,$7::integer,$8,$9::timestamptz,$10,$11::timestamptz,$12::timestamptz FROM f WHERE $7::integer>=f.version\n"
           <> "RETURNING id;\n",
       ),
-      // 回した refresh の像は `grant_refresh_used` に残す(再利用の検知、`grant_refresh_reuse`)
+      // Record rotated refresh token hashes in `grant_refresh_used` for reuse detection (`grant_refresh_reuse`)
       #(
         "framework/grant_refresh",
         "-- GENERATED from framework.grant_refresh — do not edit\n"
@@ -125,7 +128,7 @@ pub fn queries(app: App) -> List(#(String, String)) {
           <> ".grant_refresh_used(refresh_hash,grant_id,used_at) SELECT $1,id,$6::timestamptz FROM g\n)\n"
           <> "SELECT id,entry,client FROM g;\n",
       ),
-      // 使い済みの refresh がもう一度来た:その grant を取り消す(OAuth 2.1 の再利用の検知)
+      // A previously rotated refresh token was presented again: revoke its grant (OAuth 2.1 reuse detection)
       #(
         "framework/grant_refresh_reuse",
         "-- GENERATED from framework.grant_refresh_reuse — do not edit\n"
@@ -251,7 +254,7 @@ ALTER TABLE "
   )
 }
 
-// ── tool の定義 ──────────────────────────────────────────────────────────
+// ── Tool definitions ─────────────────────────────────────────────────────────
 
 type J {
   JObj(List(#(String, J)))
@@ -302,7 +305,7 @@ type Tool {
   Tool(service: String, entries: List(String), definition: J)
 }
 
-/// MCP の入口の route(`entry.routes`)の Service ごとに 1 本。method は route のもの
+/// One tool per Service routed on an MCP entry (`entry.routes`), using that route's HTTP method.
 fn tool_rows(app: App, units: List(Unit)) -> List(Tool) {
   let mcp_entries =
     app.entries |> list.filter(model.entry_mcp) |> list.map(fn(e) { e.name })
@@ -366,7 +369,8 @@ fn definition(
   JObj(fields)
 }
 
-/// module の `////` の最初の段落(空の `////` 行か `////` でない行で切る)。行は空白 1 つで繋ぎ、1,000 字で切る
+/// Extracts the first paragraph of `////` module doc comments (stops at an empty `////` or non-`////`
+/// line), joins lines with single spaces, and truncates at 1,000 characters.
 pub fn description(text: String) -> String {
   text
   |> string.split("\n")
@@ -380,7 +384,7 @@ pub fn description(text: String) -> String {
   |> string.slice(0, description_limit)
 }
 
-/// HTTP の method から(20 の段 4 の 5 語の予約)。`openWorldHint` は Logic に `call`(Connector)を含む Service だけ
+/// Derives MCP annotations from the HTTP method; sets `openWorldHint` only when Logic calls a Connector.
 fn annotations(service: Service, method: String, text: String) -> J {
   let verb = case list.last(string.split(service.module, "_")) {
     Ok(word) -> word
@@ -459,7 +463,7 @@ fn formatted(format: String) -> J {
   JObj([#("type", JStr("string")), #("format", JStr(format))])
 }
 
-/// HTTP の decode(`http_runtime.mjs` の args)と同じ語彙を JSON Schema へ。導けない型は制約なし(`{}`)
+/// Converts HTTP decode vocabulary (`args` in `http_runtime.mjs`) to JSON Schema; unsupported types emit `{}`.
 fn shape_schema(
   app: App,
   units: List(Unit),
@@ -528,7 +532,7 @@ fn value_schema(app: App, scalar: String) -> J {
   }
 }
 
-/// payload の無い構成子だけの sum -> 綴り(snake)の enum。それ以外は制約なし
+/// Payloadless sum types map to a snake_case `enum`; all other types are unconstrained.
 fn enum_schema(units: List(Unit), path: String, name: String) -> J {
   case list.find(units, fn(unit) { unit.path == path }) {
     Error(_) -> JObj([])
@@ -559,7 +563,7 @@ fn enum_schema(units: List(Unit), path: String, name: String) -> J {
   }
 }
 
-/// `Out` が欄を持つ 1 構成子の record なら object。欄の型は確かなもの(Int・Float・Bool・String・List・Option)だけを縛る
+/// Emits an object schema when `Out` is a single-constructor record with labeled fields (constraining primitive, List, and Option types).
 fn output_schema(unit: Unit) -> Option(J) {
   case g.find_custom_type(unit.module, "Out") {
     Some(custom) ->
@@ -625,7 +629,7 @@ fn out_type(item: glance.Type) -> J {
   }
 }
 
-// ── 生成物 ──────────────────────────────────────────────────────────────
+// ── Generated output ─────────────────────────────────────────────────────────
 
 fn tools_json(app: App, tools: List(Tool)) -> String {
   let body =

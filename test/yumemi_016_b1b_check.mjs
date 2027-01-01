@@ -1,14 +1,14 @@
-// 0.16.0 B1b ── 行の写しを生成器が書く読み(`server.reads` の `Read`、returns がアプリの record と値型)。
-// `yumemi_016_b1b_test_ffi.mjs` が `node test/yumemi_016_b1b_check.mjs` で走らせ、1 行 1 件の ok / NG を出す。
+// Verify generated row decoders for typed reads (`server.reads` `Read` returning app records or value types).
+// Invoked by `yumemi_016_b1b_test_ffi.mjs` as `node test/yumemi_016_b1b_check.mjs` (one ok / NG per line).
 //
-// 1. `gen/fixtures/typed_record` を生成・build・束ねて偽の要求を通す:record(`List(digest.Row)` は別名、`Option(Digest)`)
-//    は欄の名で列を引き、欄の型(値型・Int・Float・Bool・Option・List・Key・Date・PartyId)を写す。値型(`Int`・
-//    `List(NoteTitle)`・`Option(note_title.NoteTitle)`・`Datetime`)は 1 列を写す
-// 2. 値型の `e` の 0 行は 404、`Option(値型)` は行が無いか列が NULL なら None。値型の行の列が 2 つなら、record の行に欄の
-//    列が無ければ、列を名指して落ちる
-// 3. header の hash は `Read` の行を替えると変わる
-// 4. 全部の読みを `ManualRead` に戻しても(同じ module の import が 2 行になる形)build が通る(B1a のゲート 2 の P1-2)
-// 5. 宣言しない app(notes・article・cms)の生成物は commit した fixture と変わらない
+// 1. Generate, build, and bundle `gen/fixtures/typed_record` and run fake requests: records (`List(digest.Row)`, `Option(Digest)`)
+//    map columns by field name across value types, Int, Float, Bool, Option, List, Key, Date, and PartyId.
+//    Value types (`Int`, `List(NoteTitle)`, `Option(note_title.NoteTitle)`, `Datetime`) decode from a single column.
+// 2. Zero rows for `e` returns 404; `Option(value)` returns None on zero rows or NULL; >1 column or missing record column fails naming it.
+// 3. Header hash changes when a `Read` entry changes.
+// 4. Reverting every read to `ManualRead` (with duplicate module imports) still builds cleanly.
+// 5. Apps without declarations (notes, article, cms) match committed fixtures.
+//
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -58,7 +58,7 @@ const prepare = (fixture, dir, name) => {
   fs.writeFileSync(path.join(dir, "manifest.toml"), absolute(fs.readFileSync(path.join(face, "manifest.toml"), "utf8")));
 };
 
-// ── 1. 生成 ─────────────────────────────────────────────────────────────────────
+// ── 1. Generation ────────────────────────────────────────────────────────────
 prepare("typed_record", app, "typed_record");
 const generated = run(process.execPath, [runner, app, app], root, "gen.txt");
 check("generate: the app with Read of app records and value types generates (exit 0)", generated.status === 0, generated.text.slice(-600));
@@ -74,7 +74,7 @@ check("generate: the imports come one line per module (gen/types/note_title once
   mouths.includes("\nimport digest.{type Digest}\nimport gen/root/note_stats.{type Root}\nimport gen/types/note_id.{type NoteId}\nimport gen/types/note_title.{type NoteTitle}\nimport gleam/option.{type Option}\nimport yumemi/io.{type Context, type Promise}\nimport yumemi/step.{type Step}\nimport yumemi/time.{type Datetime}\n\n"), mouths.slice(0, 600));
 const header = mouths.split("\n")[0];
 const runtimeText = fs.readFileSync(path.join(app, "src/gen/runtime.mjs"), "utf8");
-const digestCopy = "(r,n)=>new rec_digest.Digest(c.parse('note_id',String(r.id)),c.parse('note_title',String(r.title)),c.checked(c.time.datetime(String(c.timeText(r.created_at)))),Number(r.words),Number(r.score),Boolean(r.pinned),c.option(r.tag,v0=>String(v0)),c.parse('note_rank',Number(r.rank)),c.toList((Array.isArray(r.related)?r.related:typeof r.related==='string'?JSON.parse(r.related):[]).map(v0=>c.parse('note_id',String(n(v0,'related[]'))))),c.er.key(String(r.note)),c.option(r.seen_on,v0=>c.checked(c.time.date(c.dateText(v0).slice(0,10)))),c.option(r.labels,v0=>c.toList((Array.isArray(v0)?v0:typeof v0==='string'?JSON.parse(v0):[]).map(v1=>String(n(v1,'labels[]'))))),c.option(r.owner,v0=>c.checked(c.party.parse(String(v0)))))";
+const digestCopy = "(r,n)=>rec_digest.Digest$Digest(c.parse('note_id',String(r.id)),c.parse('note_title',String(r.title)),c.checked(c.time.datetime(String(c.timeText(r.created_at)))),Number(r.words),Number(r.score),Boolean(r.pinned),c.option(r.tag,v0=>String(v0)),c.parse('note_rank',Number(r.rank)),c.toList((Array.isArray(r.related)?r.related:typeof r.related==='string'?JSON.parse(r.related):[]).map(v0=>c.parse('note_id',String(n(v0,'related[]'))))),c.er.key(String(r.note)),c.option(r.seen_on,v0=>c.checked(c.time.date(c.dateText(v0).slice(0,10)))),c.option(r.labels,v0=>c.toList((Array.isArray(v0)?v0:typeof v0==='string'?JSON.parse(v0):[]).map(v1=>String(n(v1,'labels[]'))))),c.option(r.owner,v0=>c.checked(c.party.parse(String(v0)))))";
 const digestColumns = "columns:['id','title','created_at','words','score','pinned','tag','rank','related','note','seen_on','labels','owner'],nonnull:['id','title','created_at','words','score','pinned','rank','related','note']";
 check("generate: the record rows copy each field by its name through the copy table, the module imported once",
   runtimeText.includes("\nimport * as rec_digest from '../digest.mjs';\n")
@@ -89,7 +89,7 @@ check("generate: the value rows copy the one column (width:1)",
 const built = build(app, "build.txt");
 check("build: the Service calls the six generated mouths and the package compiles", built.status === 0, built.text.slice(-800));
 
-// ── 3. header の hash ──────────────────────────────────────────────────────────
+// ── 3. Header hash ───────────────────────────────────────────────────────────
 {
   const changed = path.join(work, "changed");
   prepare("typed_record", changed, "changed");
@@ -101,12 +101,12 @@ check("build: the Service calls the six generated mouths and the package compile
     b.status === 0 && first !== header && first.replace(/\[sha256:[0-9a-f]+\]/, "") === header.replace(/\[sha256:[0-9a-f]+\]/, ""), [header, first]);
 }
 
-// ── 4. 全部の読みを ManualRead に戻す(P1-2)──────────────────────────────────────
+// ── 4. Revert all reads to ManualRead ────────────────────────────────────────
 {
   const back = path.join(work, "back");
   prepare("typed_read", back, "back");
   const server = path.join(back, "src/server.gleam");
-  // 第 68 条の文言の「戻す 1 行」の形。recent は module だけ、latest・one は `entity/note.{type Note}` を書く ── 同じ module が 2 行
+  // Matches the fallback line suggested by rule 68: `recent` imports only the module, `latest`/`one` add `entity/note.{type Note}` (two lines for same module)
   const reads = `pub const reads: List(server.ManualRead) = [
   server.ManualRead(service: "note_list", query: "recent", args: [#("title", "Option(NoteTitle)")], returns: "List(note.Note)", imports: ["entity/note", "gleam/option.{type Option}", "gen/types/note_title.{type NoteTitle}"], hook: "read_note_list_recent"),
   server.ManualRead(service: "note_list", query: "latest", args: [#("ids", "List(NoteId)"), #("after", "Datetime")], returns: "Option(note.Note)", imports: ["entity/note.{type Note}", "gleam/option.{type Option}", "gen/types/note_id.{type NoteId}", "yumemi/time.{type Datetime}"], hook: "read_note_list_latest"),
@@ -165,7 +165,7 @@ const original = console.error;
 console.error = (...args) => errors.push(args.map((arg) => arg instanceof Error ? `${arg.message} ${arg.cause?.message ?? ""}` : typeof arg === "string" ? arg : JSON.stringify(arg)).join(" "));
 const base = () => ({
   "note_stats/digests": [digest(first, "one"), digest(second, "two", { tag: "x", seen_on: null, labels: null, owner: null, related: [] })],
-  // `SELECT n.*` の行は欄でない列も持つ(写しに出ない)
+  // `SELECT n.*` rows contain non-field columns (excluded from decoded output)
   "note_stats/latest_digest": [{ ...digest(second, "two"), extra_column: "x" }],
   "note_stats/count": [{ count: "3" }],
   "note_stats/titles": [{ title: "one" }, { title: "two" }],
@@ -173,7 +173,7 @@ const base = () => ({
   "note_stats/newest": [{ created_at: new Date("2026-11-12T01:00:00Z") }],
 });
 try {
-  // ── 1. 要求 ─────────────────────────────────────────────────────────────────
+  // ── 1. Requests ──────────────────────────────────────────────────────────────
   rows = base();
   const reply = await get(`/api/notes/${first}/stats`);
   const body = parse(reply.body);
@@ -193,7 +193,7 @@ try {
     JSON.stringify(params["note_stats/digests"]) === JSON.stringify([null]) && params["note_stats/titles"]?.[0] === JSON.stringify([first.toUpperCase()])
     && JSON.stringify(params["note_stats/count"]) === "[]", params);
 
-  // ── 2. 0 行・NULL・列の数 ───────────────────────────────────────────────────────
+  // ── 2. Zero rows, NULL, and column count ─────────────────────────────────────
   rows = { ...base(), "note_stats/first_title": [{ first: null }], "note_stats/latest_digest": [] };
   const nulls = parse((await get(`/api/notes/${first}/stats`)).body);
   check("none: Option(value) with a NULL column is None, Option(record) with no row is None", nulls !== null && nulls.first_title === null && nulls.latest === null, nulls);
@@ -216,8 +216,8 @@ try {
   check("columns: a record row without a field's column fails (503), the log naming the read and the column",
     missing.status === 503 && errors.some((line) => line.includes('"yumemi":"read.columns","read":"note_stats/digests","missing":["labels"]')), { missing, errors });
 
-  // ── 2b. NULL の列(B1c、B1b のゲート 2 の P1-1)──────────────────────────────────
-  // 欄が Option でない列の NULL(LEFT JOIN の集約)は 0・"null"・false・[] にせず、欄を名指して落ちる
+  // ── 2b. NULL columns ─────────────────────────────────────────────────────────
+  // NULL in a non-Option column (e.g. LEFT JOIN aggregate) fails naming the field instead of coercing to 0/"null"/false/[]
   const nullCase = async (name, patch, read, named) => {
     rows = { ...base(), ...patch };
     errors.length = 0;
@@ -241,7 +241,7 @@ try {
   console.error = original;
 }
 
-// ── 5. 宣言しない app ─────────────────────────────────────────────────────────
+// ── 5. Apps without declarations ─────────────────────────────────────────────
 {
   const skip = (relative) => /(^|\/)(build|node_modules)(\/|$)/.test(relative) || relative.endsWith("gleam.toml") || relative.startsWith("src/gen/reads/");
   const files = (dir, base = dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((item) => {
@@ -267,7 +267,7 @@ try {
     const result = run(process.execPath, [runner, copy, copy], root, `gen-${name}.txt`);
     const before = files(fixture).sort();
     const after = files(copy).sort();
-    // notes の fixture は 0.13.0 の生成物のまま commit してあり、0.15.0 の audit(`audit_entry`)の 2 file が基点の生成器でも違う
+    // Notes fixture is committed at 0.13.0 output; the two 0.15.0 `audit_entry` files already differ on baseline generator
     const stale = name === "notes" ? ["db/framework/audit_entry.sql", "src/gen/sql.mjs"] : [];
     const differ = after.filter((file) => !stale.includes(file) && (!before.includes(file) || !fs.readFileSync(path.join(fixture, file)).equals(fs.readFileSync(path.join(copy, file)))));
     const missing = before.filter((file) => !after.includes(file));

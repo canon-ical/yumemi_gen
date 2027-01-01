@@ -1,8 +1,8 @@
-// block-door(0.14.1)── `Live` の無い面の逃げ道の口 `yumemi.block` を Playwright で回す。
-// 試験の server(この process の node の HTTP)は、shell の形の頁(`Live` の無い頁、Block は包まない)と、断片の口
-// (`x-yumemi-block` に `<style>` と `<yumemi-block name>` を返す)を持つ。socket の口は無く、upgrade が来たら数える。
-// 頁の client は src の `interactive.mjs` と `block.mjs` をそのまま読む(`?live=1` の頁だけ `live_block.mjs` を読む)。
-// 1 行 1 件の ok / NG を出す。生成した shell の断片の口は `yumemi_block_door_shell_check.mjs` が見る。
+// Exercises the `yumemi.block` escape helper on a face without `Live` using Playwright.
+// The test HTTP server serves shell-shaped pages (no `Live`, unwrapped Block) and a fragment endpoint
+// (`x-yumemi-block` returning `<style>` and `<yumemi-block name>`). There is no socket endpoint; upgrades are counted.
+// Pages load `src/interactive.mjs` and `block.mjs` directly (only `?live=1` loads `live_block.mjs`).
+// Emits one ok / NG per line. Generated shell fragment endpoints are tested in `yumemi_block_door_shell_check.mjs`.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +17,7 @@ const check = (name, ok, detail = "") => {
   out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${detail}`}`);
 };
 
-// ── 試験の server ──────────────────────────────────────────────────────────────
+// ── Test server ──────────────────────────────────────────────────────────────
 
 const state = { days: {}, gate: "pass", pageLoads: 0, fragments: [], upgrades: 0 };
 function reset() {
@@ -29,13 +29,13 @@ function reset() {
 }
 const escapeHtml = (text) => String(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
-/// 日の板の Block の中身(頁と断片で同じ字。頁は包まない)。行は鍵つき、メモの欄は利用者の持ち物。
+/// Body of the day-board Block (identical in page and fragment; unwrapped in page). Rows are keyed; memo field is user input.
 function dayHtml(day) {
   return `<section class="c-day c-day${day}" data-day="${day}"><h2>${day} 日</h2>`
     + state.days[day].map((row, index) => `<p class="c-row" data-yumemi-key="${day}-${index}">${escapeHtml(row)}</p>`).join("")
     + `<input name="memo" value=""></section>`;
 }
-// 頁の `<style>`(頁を描いた間に使った class だけ)。`.c-day2`・`.c-day3` の規則は別の日の断片にしか無い
+// Page `<style>` (only classes used during page render). `.c-day2`/`.c-day3` rules appear only in other days' fragments.
 const pageCss = ".c-day{display:block;margin:0}.c-day1{color:rgb(0, 0, 255)}";
 const fragmentCss = (day) => `.c-day{display:block;margin:0}.c-day${day}{color:rgb(${day === "2" ? "255, 0, 0" : "0, 128, 0"})}`;
 
@@ -44,7 +44,7 @@ function pageHtml(day, live) {
     + `<body><style id="page-style">${pageCss}</style><main id="board">${dayHtml(day)}</main><yumemi-escape name="probe"></yumemi-escape></body></html>`;
 }
 
-// `Live` の無い面の client.mjs(生成器の形:interactive と block.mjs だけ、`startBlock()`)
+// Shape of `client.mjs` for a face without `Live` (`interactive` and `block.mjs` only, calling `startBlock()`).
 const clientMjs = `import { start as startInteractive } from "/src/interactive.mjs";
 import { block as yumemiBlock, start as startBlock } from "/src/block.mjs";
 startInteractive({
@@ -55,7 +55,7 @@ startInteractive({
 });
 startBlock();
 `;
-// `Live` のある面の client.mjs(0.14.0 の形)
+// Shape of `client.mjs` for a face with `Live`.
 const clientLiveMjs = `import { start as startInteractive } from "/src/interactive.mjs";
 import { block as liveBlock, start as startLive } from "/src/live_block.mjs";
 startInteractive({
@@ -118,8 +118,8 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 async function open(browser, pathname = "/day/1") {
   const context = await browser.newContext({ viewport: { width: 420, height: 520 } });
-  // 頁の中の見張り:始めた fetch・終わっていない fetch・作った WebSocket・待っている timer・頁の遷移を数える。
-  // 「自分では動かない」は、時間を置いてからではなく、これが静まっている(この後に何かを起こす手が無い)ことで見る
+  // Page watcher: counts started/in-flight fetches, created WebSockets, pending timers, and navigations.
+  // Assert inactivity via quiescence (nothing pending that could trigger future work) rather than waiting on a clock.
   await context.addInitScript(() => {
     const probe = { fetches: 0, inflight: 0, sockets: 0, timers: new Set(), navigations: 0 };
     globalThis.__probe = probe;
@@ -164,14 +164,14 @@ async function open(browser, pathname = "/day/1") {
   return { context, page, errors, scripts };
 }
 
-/// 見張りの数(task を 1 つ送って、今の task から続く microtask を流し切ってから読む)
+/// Reads watcher counts after yielding a task and draining microtasks.
 const probe = (page) => page.evaluate(async () => {
   await new Promise((resolve) => { const channel = new MessageChannel(); channel.port1.onmessage = resolve; channel.port2.postMessage(0); });
   const p = globalThis.__probe;
   return { fetches: p.fetches, inflight: p.inflight, sockets: p.sockets, timers: p.timers.size, navigations: p.navigations };
 });
 
-/// 逃げ道が別の日の Block を取って板と差し替える(day_swipe の形)。
+/// Escape fetches another day's Block and replaces the board (`day_swipe` pattern).
 const swipe = (page, href) => page.evaluate(async (href) => {
   const element = await globalThis.__yumemi.block("day", { href });
   if (element === null) return null;
@@ -195,7 +195,7 @@ const boardState = (page) => page.evaluate(() => {
 
 const chrome = await chromium.launch();
 try {
-  // 1. `Live` の無い面:逃げ道は yumemi.block を受け、札・socket の runtime は読まない
+  // 1. Face without `Live`: escape receives `yumemi.block` and does not load badge/socket runtime.
   reset();
   {
     const a = await open(chrome);
@@ -203,7 +203,7 @@ try {
     check("no Live: the escape's mount gets yumemi.block", api.block === "function" && api.keys.join() === "block", JSON.stringify(api));
     check("no Live: yumemi-block is defined, yumemi-live is not, live_block.mjs is not loaded", api.defined && api.live && !a.scripts.some((p) => p.endsWith("live_block.mjs")) && a.scripts.some((p) => p.endsWith("block.mjs")), JSON.stringify(a.scripts));
 
-    // 2. 別の URL の Block を取って replaceWith:HTML と CSS が当たる
+    // 2. Fetching a Block from another URL and calling `replaceWith`: applies HTML and CSS.
     const placed = await swipe(a.page, "/day/2");
     const two = await boardState(a.page);
     check("yumemi.block: another URL returns a detached <yumemi-block> with its href", placed?.tag === "yumemi-block" && placed.href === `${base}/day/2` && placed.connected === true, JSON.stringify(placed));
@@ -212,8 +212,8 @@ try {
     const rules = await a.page.evaluate(() => document.adoptedStyleSheets.flatMap((sheet) => [...sheet.cssRules]).map((rule) => rule.cssText));
     check("css: only the missing rule is added (the page's .c-day rule is not duplicated)", rules.filter((text) => text.includes(".c-day2")).length === 1 && rules.filter((text) => text.startsWith(".c-day {")).length === 0, JSON.stringify(rules));
 
-    // 3. 合図が無いので自分では読み直さない:server が変わっても、visibilitychange でも取らない
-    //    (visibilitychange の後に fetch を始めず、socket を作らず、待っている timer も無い = この後に自分で取る手が無い)
+    // 3. No polling/refetch without an explicit call: neither server changes nor `visibilitychange` triggers a fetch
+    //    (no fetch started, no socket created, and no pending timers after `visibilitychange`).
     const before = state.fragments.length;
     const probe1 = await probe(a.page);
     state.days[2] = ["朝番 鈴木", "夜番 田中", "深夜 高橋"];
@@ -222,7 +222,7 @@ try {
     const idle = await boardState(a.page);
     check("no signal: the placed Block does not refresh by itself (no fetch, no socket)", probe2.fetches === probe1.fetches && probe2.inflight === 0 && probe2.sockets === 0 && probe2.timers === 0 && state.fragments.length === before && idle.rows.length === 2 && state.upgrades === 0, JSON.stringify({ probe1, probe2, fragments: state.fragments.length - before, rows: idle.rows, upgrades: state.upgrades }));
 
-    // 4. 同じ URL で呼べば、置いた要素を取り直して当てる(書きかけと focus は残る)
+    // 4. Calling again with the same URL refetches and morphs the mounted element (preserving draft text and focus).
     await a.page.click("#board input[name=memo]");
     await a.page.keyboard.type("メモ");
     const again = await a.page.evaluate(async () => {
@@ -235,12 +235,12 @@ try {
     check("yumemi.block: the same URL refreshes the placed Block in place and returns it", again.same && again.connected && refreshed.rows.join("|") === "朝番 鈴木|夜番 田中|深夜 高橋", JSON.stringify({ again, rows: refreshed.rows }));
     check("morph: the half-typed memo and its focus survive the refresh", memo.value === "メモ" && memo.focused === "memo", JSON.stringify(memo));
 
-    // 5. また別の URL:新しい要素を返し、置き換えると規則が足される
+    // 5. Another URL returns a new element and injects its CSS rules on replacement.
     const three = await swipe(a.page, "/day/3");
     const third = await boardState(a.page);
     check("yumemi.block: a third URL returns a new element and its rule takes effect", three?.href === `${base}/day/3` && third.day === "3" && third.color === "rgb(0, 128, 0)", JSON.stringify({ three, third }));
 
-    // 6. 頁を移った後:頁の `<style>` が外れても(client 遷移で頁の head が替わった形)、取り直すと規則を足し直す
+    // 6. After client navigation strips the page `<style>`, refetching re-injects the CSS rules.
     await a.page.evaluate(() => {
       document.querySelector("#page-style").remove();
       for (const sheet of document.adoptedStyleSheets) {
@@ -254,7 +254,7 @@ try {
     });
     check("after moving pages: the rules the document lost are added again from the fragment", after.color === "rgb(0, 128, 0)" && after.display === "block", JSON.stringify(after));
 
-    // 7. 断片が来ない:404・門の 302・5xx は null、頁は読み直さない
+    // 7. Missing/failed fragments (404, gate 302, 5xx) return null without reloading the page.
     const loads = state.pageLoads;
     const probe7 = await probe(a.page);
     const missing = await a.page.evaluate(async () => (await globalThis.__yumemi.block("day", { href: "/day/9" })) === null);
@@ -265,14 +265,14 @@ try {
     state.gate = "unavailable";
     const unavailable = await a.page.evaluate(async () => (await globalThis.__yumemi.block("day", { href: "/day/2" })) === null);
     state.gate = "pass";
-    // 5 回の呼び出しは返り終わっている。遷移が始まっておらず、fetch も timer も残っていない = この後に頁を読み直す手が無い
+    // All 5 calls resolved with no navigation, pending fetch, or timer remaining.
     const probe8 = await probe(a.page);
     const kept = await boardState(a.page);
     check("no fragment: 404 (no data, unknown name), the gate's 302 and 503 give null", missing && unknown && redirected && unavailable && placedRedirect, JSON.stringify({ missing, unknown, redirected, unavailable, placedRedirect }));
     check("no fragment: the page is not reloaded and the placed Block stays", probe8.navigations === probe7.navigations && probe8.inflight === 0 && probe8.timers === 0 && probe8.fetches - probe7.fetches === 5 && state.pageLoads === loads && kept.day === "3", JSON.stringify({ probe7, probe8, loads: state.pageLoads - loads, kept }));
 
-    // 8. 今の URL の `Fixed` の Block も `<yumemi-block>` で返り、取った URL を `href` に持つ(client 遷移で URL が
-    //    替わっても、置いた要素は取った URL で探せて取り直せる)
+    // 8. A `Fixed` Block on the current URL is also returned wrapped in `<yumemi-block>` with its source URL in `href`
+    //    (so it can still be located and refetched after client navigation changes the URL).
     const here = await a.page.evaluate(async () => {
       const element = await globalThis.__yumemi.block("day");
       document.querySelector("#board").firstElementChild.replaceWith(element);
@@ -285,7 +285,7 @@ try {
     await a.context.close();
   }
 
-  // 9. `Live` のある面でも、`Fixed` の Block は `<yumemi-block>` で返り、同じ URL で取り直せる
+  // 9. On a face with `Live`, a `Fixed` Block is likewise wrapped in `<yumemi-block>` and refetchable by URL.
   reset();
   {
     const b = await open(chrome, "/day/1?live=1");

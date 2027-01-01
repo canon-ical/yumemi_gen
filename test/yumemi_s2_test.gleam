@@ -1,17 +1,18 @@
-//// yumemi-s-2(0.11.6)── outbox へ行を書いた要求は status によらず sweep する、重なった sweep は同じ行を 1 回だけ送る。
+//// Outbox sweeping: requests that commit an outbox row trigger a sweep regardless of HTTP status,
+//// and overlapping sweeps claim and send each row only once.
 
 import gleam/list
 import gleam/string
 import gleeunit/should
 import yumemi_gen
 
-// ── fetch の口 ───────────────────────────────────────────────────────────────
+// ── fetch handler ──────────────────────────────────────────────────────────
 
 @external(javascript, "./yumemi_s2_test_ffi.mjs", "fetch_sweeps")
 fn fetch_sweeps() -> String
 
-/// 手書きの SQL・生成の書きで outbox に積んだ要求は 200 / 500 / 投げても 1 回 sweep、GET・rollback・失敗した文は 0 回、
-/// 202 は今のまま。
+/// Requests that enqueue an outbox row via manual SQL or generated writes sweep once on 200, 500, or throw;
+/// GET, rolled-back transactions, and failed statements sweep zero times; 202 keeps sweeping.
 pub fn fetch_sweeps_when_outbox_is_written_test() {
   let out = fetch_sweeps()
   string.contains(out, "NG ") |> should.be_false
@@ -24,7 +25,8 @@ pub fn fetch_sweeps_when_outbox_is_written_test() {
 @external(javascript, "./yumemi_s2_test_ffi.mjs", "concurrent_sweeps")
 fn concurrent_sweeps() -> String
 
-/// 重なった sweep は `framework/outbox_claim` で取れた行だけを送る。claim の無い 0.11.5 の形は同じ偽の DB で 2 回送る。
+/// Overlapping sweeps only send rows claimed by `framework/outbox_claim`.
+/// Without claiming (pre-0.11.6 behavior), the same fake DB double-sends every row.
 pub fn overlapping_sweeps_send_each_row_once_test() {
   let out = concurrent_sweeps()
   string.contains(out, "NG ") |> should.be_false
@@ -32,7 +34,7 @@ pub fn overlapping_sweeps_send_each_row_once_test() {
   string.split(out, "\n") |> list.length |> should.equal(7)
 }
 
-// ── 生成:claim の 1 文 ─────────────────────────────────────────────────────
+// ── Generation: default claim query ────────────────────────────────────────
 
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "copy_app")
 fn copy_app(from: String) -> String
@@ -50,7 +52,7 @@ fn sql_of(dir: String) -> String {
   file.text
 }
 
-/// app に `framework/outbox_claim` が無ければ生成の既定の 1 文を束ね、app の ★ があればそれが勝つ。
+/// Uses the generated default `framework/outbox_claim` query unless the app provides a custom SQL override.
 pub fn outbox_claim_default_and_app_override_test() {
   let dir = copy_app("gen/fixtures/article")
   let default = sql_of(dir)

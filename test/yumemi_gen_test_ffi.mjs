@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Some, Option$None$const } from "../gleam_stdlib/gleam/option.mjs";
+import { Option$None, Option$Some, Option$Some$0, Option$isNone, Option$isSome } from "../gleam_stdlib/gleam/option.mjs";
+import { arrayOf } from "./yumemi_gen/internal/list_ffi.mjs";
 import {
   bundle_front,
   prepareTemporaryPackage,
@@ -12,7 +13,7 @@ function write(file, value) {
   fs.writeFileSync(file, value);
 }
 
-// 面の lockfile の esbuild の代わりに、yumemi の root の `npm ci` が入れた esbuild を面の node_modules に置く。
+// Symlink esbuild installed by root `npm ci` into the face's `node_modules` instead of using a per-face lockfile.
 const rootEsbuild = path.resolve("node_modules/.bin/esbuild");
 
 function withBundle(sourceMarker, outputMarker, entry, check, linkEsbuild = true) {
@@ -34,7 +35,7 @@ function withBundle(sourceMarker, outputMarker, entry, check, linkEsbuild = true
     write(path.join(output, "src/gen/marker.gleam"), outputMarker);
     const client = path.join(output, "priv/static/_yumemi/client.mjs");
     write(client, `// GENERATED test entry\n${entry}\n`);
-    const errors = bundle_front(outDir, appDir, ["public"]).toArray();
+    const errors = arrayOf(bundle_front(outDir, appDir, ["public"]));
     return check(errors, client);
   } catch (error) {
     return `FAIL: ${error instanceof Error ? error.stack : String(error)}`;
@@ -152,25 +153,28 @@ export function path_manifest_keeps_other_versions() {
   }
 }
 
-// 0.11.13:生成の shell.mjs から pageTheme と theme の行(path)を取り出し、decode 済みの値の形
-// (Gleam の record は欄名の property、Option は Some / None)を path どおりに組んで引く。
-// background が "" なら PageTheme の欄を None にする。
+// Extract `pageTheme` and the theme row path from the generated `shell.mjs`, build a decoded value
+// matching the path shape (Gleam records use field-name properties; Option uses Some/None), and evaluate it.
+// When `background` is empty, set the `PageTheme` field to `None`.
 export function page_theme_from_shell(shell, background) {
   const fnMatch = shell.match(/function pageTheme\(path, value\) \{[\s\S]*?\n\}\n/);
-  const rowMatch = shell.match(/\{ theme: true, from: service\.Service\$\w+\$const, path: (\[.*?\]) \}/);
+  const rowMatch = shell.match(/\{ theme: true, from: service\.Service\$\w+\(\), path: (\[.*?\]) \}/);
   if (!fnMatch || !rowMatch) return "missing";
-  const pageTheme = new Function("Some", "Option$None$const", fnMatch[0] + "\nreturn pageTheme;")(
-    Some,
-    Option$None$const,
-  );
+  const pageTheme = new Function(
+    "Option$None",
+    "Option$Some",
+    "Option$Some$0",
+    "Option$isSome",
+    fnMatch[0] + "\nreturn pageTheme;",
+  )(Option$None, Option$Some, Option$Some$0, Option$isSome);
   const path = JSON.parse(rowMatch[1]);
-  let value = background === "" ? null : { background: new Some(background) };
+  let value = background === "" ? null : { background: Option$Some(background) };
   for (let index = path.length - 1; index >= 0; index -= 1) {
     const [field, optional] = path[index];
-    const held = optional ? (value === null ? Option$None$const : new Some(value)) : value;
+    const held = optional ? (value === null ? Option$None() : Option$Some(value)) : value;
     value = { [field]: held };
   }
   const result = pageTheme(path, value);
-  if (result instanceof Some) return "Some:" + result[0].background[0];
-  return result === Option$None$const ? "None" : "other";
+  if (Option$isSome(result)) return "Some:" + Option$Some$0(Option$Some$0(result).background);
+  return Option$isNone(result) ? "None" : "other";
 }

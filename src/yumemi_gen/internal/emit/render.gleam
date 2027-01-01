@@ -1,5 +1,5 @@
-//// 型と import の書き出し。entity module は「戻りの型に出る module は修飾、
-//// Key の中身や穴の型だけの module は非修飾」で綴る。
+//// Type and import emitter. In entity modules, modules appearing in return types
+//// are qualified, while modules used only inside `Key` or hole types are unqualified.
 
 import gleam/dict.{type Dict}
 import gleam/list
@@ -8,8 +8,8 @@ import gleam/string
 import yumemi_gen/internal/emit/typing.{type Ty, TyApp, TyRef, TyTuple}
 
 pub type Style {
-  /// 修飾して綴る module の道(`entity/muse` など)。
-  /// alias は module path ごとの衝突しない綴り。
+  /// Module paths to emit qualified (e.g. `entity/muse`).
+  /// `aliases` maps module paths to collision-free local aliases.
   Style(qualified: List(String), aliases: List(#(String, String)))
 }
 
@@ -45,7 +45,8 @@ pub fn ty(style: Style, value: Ty) -> String {
   }
 }
 
-/// 型の木から import 行を起こす。extra は型に現れない import(yumemi/step など)。
+/// Builds import lines from a list of type trees. `extra` carries imports
+/// not referenced directly by types (e.g. `yumemi/step`).
 pub fn imports(
   style: Style,
   values: List(Ty),

@@ -1,25 +1,22 @@
-// yumemi-016-b11c(0.16.0 B11c)── 媒体の variant の変換と縁のキャッシュ(`edge`)。`yumemi_016_b11c_test_ffi.mjs` が
-// `node test/yumemi_016_b11c_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。Cloudflare にも AWS にも触らない(偽の
-// Images の binding・偽の Cache API・偽の Cloudflare の purge・偽の CloudFront)。合否は回数・順・状態で縛り、時刻を待たない。
-// `variant`:`?v=<name>` の variant。Workers(Images の binding)は 1 回だけ変換して置き場の `<key>/<name>` に置き、次からはそれを
-//   配る。Lambda(transform null)は置き場の variant だけを配り、無ければ原本(`x-yumemi-variant: original`)。知らない名は 404。
-//   `edge` の無い app は `?v=` を読まない(B11a のまま)。
-// `cache`:縁に置くのは session も印も無い閲覧者が読めた媒体だけ。次の同じ要求は検査 2 で縁から返り、Service も置き場も走らない。
-//   party の読み・公開でない媒体・原本に落ちた variant・purge の設定の無い指し先は置かない。置いた後の読み直しで読めなければ消す。
-//   Lambda は関数の中で置かず、応答の `s-maxage` で前の CloudFront に持たせ、読み直しで読めなければ行の path を invalidation。
-// `purge`:★ の口の `x.blobs.purge([{kind, id}])`。Workers は Cloudflare の purge by tag(zone・token・行の tag)、Lambda は
-//   CloudFront の `CreateInvalidation`(行の path の頭を入口ごと、SigV4)。設定の無い指し先・宣言の無い app は何も送らない。
-// `targets`:Workers の Target の `cache`・`transform`(env の設定・binding が無ければ null)、Lambda の Target の `cache`
-//   (`<env>_DISTRIBUTION`)と `transform: null`。
-// `health`:`edge` を宣言した app の Lambda の health の本文に `dropped`。Workers と宣言の無い app の本文は変わらない。
-// `sweep`:掃除は原本と一緒に variant も消す。
-// `canonical`(r2、ゲート 2 の P0-1):uuid の列の行は大文字の id・百分率で符号化した kind や id でも同じ行が読める。Workers は縁の
-//   key と tag を正規の綴り(小文字)で作り、★ の小文字の id の purge(偽の Cloudflare が tag で縁から消す)で消え、非表示の後は
-//   どの綴りでも 404。★ が大文字で渡しても同じ tag。Lambda は正規の綴りの path にだけ s-maxage を付け、他は private(CloudFront は
-//   届いた path で持つ)。purge の path も小文字。
+// Tests media variant transformation and edge caching (`edge`). Invoked by `yumemi_016_b11c_test_ffi.mjs` as
+// `node test/yumemi_016_b11c_check.mjs <which>`, printing one ok / NG line per check. Uses fake Images binding, Cache API,
+// Cloudflare purge API, and CloudFront (no network calls). Checks assert counts, order, and state rather than wall-clock timing.
+// `variant`: `?v=<name>` variants. Workers (Images binding) transforms once and caches `<key>/<name>` in the store; Lambda (`transform: null`)
+//   serves pre-stored variants or falls back to the original (`x-yumemi-variant: original`). Unknown names return 404; apps without `edge` ignore `?v=`.
+// `cache`: only anonymous reads with no session or mark are edge-cached. Subsequent hits return early without invoking the Service or store.
+//   Party reads, private media, original fallbacks, and targets without purge config are not cached. Post-put rechecks delete hidden rows.
+//   Lambda emits `s-maxage` for CloudFront instead of caching in-function and invalidates the row path if the recheck fails.
+// `purge`: `x.blobs.purge([{kind, id}])` sends Cloudflare purge-by-tag on Workers and CloudFront `CreateInvalidation` (SigV4) on Lambda.
+// `targets`: Workers Target provides `cache` and `transform` (null when unconfigured); Lambda Target provides `cache` (`<env>_DISTRIBUTION`) and `transform: null`.
+// `health`: Lambda health response includes `dropped` when `edge` is declared; Workers and non-edge apps are unchanged.
+// `sweep`: sweeping an original also deletes its variants.
+// `canonical`: UUID row IDs normalize to lowercase for edge keys, cache tags, and CloudFront invalidations across uppercase and percent-encoded spellings.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
+const { Outcome$Done } = await import("../build/dev/javascript/yumemi/yumemi/step.mjs");
+const { Requirement$Challenged } = await import("../build/dev/javascript/yumemi/yumemi/require.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { target, TargetError } = await import("../build/dev/javascript/yumemi/yumemi/server/target.mjs");
 const { r2Store, guarded, sweepBlobs, mediaPath } = await import("../build/dev/javascript/yumemi/yumemi/server/blobs.mjs");
@@ -34,7 +31,7 @@ const decoder = new TextDecoder();
 const NOW = new Date("2026-11-13T03:04:05.000Z");
 const ZONE = "0123456789abcdef0123456789abcdef";
 
-// ── 偽の部品 ─────────────────────────────────────────────────────────────────
+// ── Fake doubles ─────────────────────────────────────────────────────────────
 
 function fakeR2() {
   const objects = new Map();
@@ -55,7 +52,7 @@ function fakeR2() {
   };
 }
 
-/** 偽の Images の binding:本文の頭に `WEBP(<幅>):` を付けて返す。呼びの引数を数える */
+/** Fake Images binding: prepends `WEBP(<width>):` to the bytes and records transform arguments. */
 function fakeImages({ broken = false } = {}) {
   const calls = [];
   return {
@@ -77,7 +74,7 @@ function fakeImages({ broken = false } = {}) {
   };
 }
 
-/** 偽の Cache API(`caches.default`)。URL → Response の写し */
+/** Fake Cache API (`caches.default`) mapping URL -> Response snapshot. */
 function fakeCaches() {
   const store = new Map();
   const log = [];
@@ -102,7 +99,7 @@ function fakeCaches() {
   };
 }
 
-/** 偽の Cloudflare の purge の API。`caches` を渡すと、その縁から `cache-tag` の合う物を消す(Cloudflare の purge by tag の決まり) */
+/** Fake Cloudflare purge API. If `caches` is provided, deletes entries whose `cache-tag` matches the purged tags. */
 function fakeCloudflare({ fail = false, caches = null } = {}) {
   const calls = [];
   return {
@@ -115,7 +112,7 @@ function fakeCloudflare({ fail = false, caches = null } = {}) {
   };
 }
 
-/** 偽の CloudFront(CreateInvalidation)。署名の有無と XML の path を見る */
+/** Fake CloudFront (CreateInvalidation) recording authorization headers and XML paths. */
 function fakeCloudFront() {
   const calls = [];
   return {
@@ -130,26 +127,21 @@ function fakeCloudFront() {
 
 const awsCreds = { keyId: "AKIATESTB11C", secret: "test-b11c-secret", sessionToken: "tok", region: "ap-northeast-1", now: () => NOW };
 
-// ── http.mjs の偽の spec(B11a の check と同じ形)────────────────────────────
+// ── Fake spec for http.mjs ───────────────────────────────────────────────────
 
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
-class Fail { constructor(value) { this[0] = value; } }
-class Accepted {}
-class Done { constructor(value) { this[0] = value; } }
-class Args { constructor(...fields) { this.fields = fields; } }
+const Args$Args = (...fields) => ({ fields });
 const c = {
-  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), None: class {}, Some: class { constructor(v) { this[0] = v; } }, toList: (items) => items,
+  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), toList: (items) => items,
   checked: (value) => value, scalar: {}, parse: (_scalar, value) => value, encode: (value) => value ?? null, blob: { parse: (raw) => raw },
 };
 const anyone = [{ who: { tag: "anyone" }, at: { tag: "any_phase" }, owner: { tag: "no_owner" } }];
 const partyOnly = [{ who: { tag: "party" }, at: { tag: "any_phase" }, owner: { tag: "no_owner" } }];
 const record = (name, allow = anyone, requires = []) => ({
-  name, method: "GET", path: "/api/" + name, args: [["id", ["text"]]], module: { Args, effect: { tag: "read" }, service: { allow }, requires },
+  name, method: "GET", path: "/api/" + name, args: [["id", ["text"]]], module: { Args$Args, effect: { tag: "read" }, service: { allow }, requires },
 });
 const media = record("note_media");
 const privateMedia = record("note_private", partyOnly);
-const challenged = record("note_challenged", anyone, [{ tag: "challenged" }]);
+const challenged = record("note_challenged", anyone, [Requirement$Challenged("media")]);
 const port = { name: "hide", method: "POST", path: "/api/hide", who: "anyone" };
 const entry = { name: "api", prefix: "/api", credential: null };
 const admin = { name: "admin", prefix: "/api/admin", credential: null };
@@ -158,35 +150,34 @@ const edgeOf = (cache = { env: "MEDIA_CACHE", seconds: 86400 }, images = "IMAGES
 const blobsOf = (edge) => ({ store: "MEDIA", recordParty: false, orphanHours: 24, ...(edge ? { edge } : {}),
   access: [{ kind: "note", service: "note_media", fields: ["images"], ...(edge ? { id: "uuid" } : {}) }, { kind: "secret", service: "note_private", fields: ["images"] }, { kind: "human", service: "note_challenged", fields: ["images"] }] });
 
-// 行の表(Service の返り)。`hidden` に入れた id の行は欄が空(非表示にした行)。id は小文字にして引く(uuid の列の `::uuid` の比較)。
-// `rows` は ★ の口 `hide` が purge に渡す行
+// Row table returned by Services. IDs in `hidden` return empty fields. Lookup lowercases IDs to match PostgreSQL `::uuid`.
+// `rows` is passed to `purge` by the `hide` custom port.
 function build({ edge = edgeOf(), tgt, rows = [{ kind: "note", id: "n 1" }, { kind: "note", id: "n2" }] }) {
   const events = [];
   const hidden = new Set();
-  // `flip` の id の行は、1 回目の読みの後に非表示になる(読みと縁に置く間の並んだ非表示の写し)
+  // IDs in `flip` become hidden after the first read (simulating a concurrent hide between read and cache put).
   const flip = new Set();
   const runtime = {
-    step: { Fail, Accepted, Done },
     run: async () => [],
     statement: (key, params) => ({ key, sql: "SQL:" + key, params }),
     invoke: async (s) => {
       events.push({ name: "invoke", service: s.record.name });
       const id = String(s.args?.fields?.[0]).toLowerCase();
-      if (hidden.has(id)) return new Done({ images: [] });
+      if (hidden.has(id)) return Outcome$Done({ images: [] });
       if (flip.delete(id)) hidden.add(id);
-      return new Done({ images: ["post/1.png", "post/doc.pdf"] });
+      return Outcome$Done({ images: ["post/1.png", "post/doc.pdf"] });
     },
     resolveSession: async () => null,
   };
   const ports = { hide: async (s, x) => x.response(s, { purged: await x.blobs.purge(rows) }) };
   const h = http({
-    c, registry: [media, privateMedia, challenged], attached: [port], Ok, Error: Er, hosts: { api: "API_HOST", admin: "ADMIN_HOST" }, runtime, roles: {}, ports,
+    c, registry: [media, privateMedia, challenged], attached: [port], hosts: { api: "API_HOST", admin: "ADMIN_HOST" }, runtime, roles: {}, ports,
     accepted: {}, args: {}, modules: {}, phaseGates: {}, blobs: blobsOf(edge),
   });
   return { h, events, hidden, flip, tgt };
 }
 
-/** Workers の Target(偽の R2・Images・Cache API・Cloudflare)。`works` は応答の後の仕事 */
+/** Workers Target backed by fake R2, Images, Cache API, and Cloudflare. `works` stores deferred background work. */
 function workersOf({ zone = ZONE, images = fakeImages(), caches = fakeCaches(), cloudflare = fakeCloudflare(), binding = fakeR2() } = {}) {
   const works = [];
   const env = { MEDIA_CACHE_ZONE: zone, MEDIA_CACHE_TOKEN: "cf-token" };
@@ -202,7 +193,7 @@ function workersOf({ zone = ZONE, images = fakeImages(), caches = fakeCaches(), 
   };
 }
 
-/** Lambda の形の Target(偽の R2 を置き場に、CloudFront の縁、transform null) */
+/** Lambda-shaped Target backed by fake R2, CloudFront cache, and transform: null. */
 function lambdaOf({ distribution = "E2YUMEMI", cloudfront = fakeCloudFront(), binding = fakeR2() } = {}) {
   const works = [];
   return {
@@ -223,7 +214,7 @@ async function send(app, { method = "GET", path, party = null, browser = null, h
     hosts: ["api.app.test"], at: "2026-11-13T03:00:00.000Z", db: {}, resolved: party ? { party } : null, browser, cookies: {} };
   for (const stage of [app.h.route, app.h.subject, app.h.decode, app.h.judge]) {
     const passed = await stage(s);
-    if (passed instanceof Er) { const r = passed[0]; return { status: r.status, text: r.body ? decoder.decode(new Uint8Array(await r.arrayBuffer())) : "", headers: r.headers, early: true }; }
+    if (!Result$isOk(passed)) { const r = Result$Error$0(passed); return { status: r.status, text: r.body ? decoder.decode(new Uint8Array(await r.arrayBuffer())) : "", headers: r.headers, early: true }; }
   }
   const value = await app.h.execute(s);
   return { status: value.status, text: value.body ? decoder.decode(new Uint8Array(await value.arrayBuffer())) : "", headers: value.headers, early: false };
@@ -305,7 +296,7 @@ async function cache() {
   check("cache: a Range request does not use the edge (goes through the Service)", !ranged.early && app.events.filter((e) => e.name === "invoke").length === invokes + 1, ranged.status);
   await drain(w);
 
-  // 置かない読み
+  // Non-cacheable reads
   const before = w.caches.log.filter((e) => e[0] === "put").length;
   const signed = await send(app, { path: path("note/n1/post/1.png"), party: "p-1" });
   const marked = await send(app, { path: path("note/n1/post/1.png"), browser: { id: "b-1", claims: {}, declared: {} } });
@@ -327,7 +318,7 @@ async function cache() {
   const noHit = await send(app, { path: path("secret/n1/post/1.png") });
   check("cache: so a later anonymous request for it is still refused (no edge hit)", noHit.status === 403 && noHit.headers.get("x-yumemi-edge") === null, noHit.status);
 
-  // 置いた後の読み直しで読めない(並んだ非表示)→ その場の縁から消す
+  // Row hidden between read and cache put (concurrent hide) -> deleted from the edge by the recheck.
   const raced = workersOf();
   await seed(raced.binding);
   const rapp = build({ tgt: raced });
@@ -340,7 +331,7 @@ async function cache() {
   const after = await send(rapp, { path: path("note/n9/post/1.png") });
   check("cache: the hidden row's media is then 404 (not an edge hit)", after.status === 404 && !after.early, after.status);
 
-  // purge の設定が無い Workers は置かない
+  // Workers without purge configuration does not use the edge cache.
   const unset = workersOf({ zone: "not-a-zone" });
   await seed(unset.binding);
   const uapp = build({ tgt: unset });
@@ -354,7 +345,7 @@ async function cache() {
   await drain(noCache);
   check("cache: edge without cache transforms but never touches the edge", ncAnswer.status === 200 && ncAnswer.text === "WEBP(320):ONE" && noCache.caches.log.length === 0 && ncAnswer.headers.get("cache-control") === "private, max-age=60", noCache.caches.log);
 
-  // Lambda:関数の中では置かず、s-maxage で CloudFront に持たせる。読み直しで読めなければ行の path を invalidation
+  // Lambda does not cache in-function; emits s-maxage for CloudFront and invalidates the row paths if the recheck fails.
   const l = lambdaOf();
   await seed(l.binding);
   await l.binding.put("post/1.png/thumb", encoder.encode("MADE"), { httpMetadata: { contentType: "image/webp" } });
@@ -388,7 +379,7 @@ async function purge() {
     const app = build({ edge, tgt, ...(rows ? { rows } : {}) });
     const request = new Request("https://api.app.test/api/hide", { method: "POST" });
     const s = { request, url: new URL(request.url), target: tgt.t, trace: [], setCookies: [], pathArgs: {}, entry, entries: [entry, admin], hosts: ["api.app.test"], at: "2026-11-13T03:00:00.000Z", db: {}, resolved: null, browser: null, cookies: {} };
-    for (const stage of [app.h.route, app.h.subject, app.h.decode, app.h.judge]) { const passed = await stage(s); if (passed instanceof Er) return { status: passed[0].status, text: await passed[0].text() }; }
+    for (const stage of [app.h.route, app.h.subject, app.h.decode, app.h.judge]) { const passed = await stage(s); if (!Result$isOk(passed)) return { status: Result$Error$0(passed).status, text: await Result$Error$0(passed).text() }; }
     const value = await app.h.execute(s);
     return { status: value.status, text: await value.text() };
   };
@@ -416,19 +407,19 @@ async function purge() {
   check("purge: without the setting (Lambda distribution, Workers zone) or without edge nothing is sent and 0 rows are purged", [nogot, wgot, edgeless].every((r) => r.status === 200 && JSON.parse(r.text).purged === 0) && lnone.cloudfront.calls.length === 0 && wnone.cloudflare.calls.length === 0 && noedge.cloudflare.calls.length === 0, [nogot, wgot, edgeless]);
 }
 
-// ── canonical(r2)────────────────────────────────────────────────────────────
+// ── canonical ────────────────────────────────────────────────────────────────
 
 const UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const UPPER = UUID.toUpperCase();
-// `0` を %30、`note` の `n` を %6E にした綴り(decode すれば同じ行)
+// Percent-encoded spellings (`0` -> %30, `n` -> %6E) that decode to the same row.
 const ENCODED_ID = "%30" + UUID.slice(1);
 const ENCODED_KIND = "%6Eote";
 
-/** ★ の口 `hide` を走らせる(`rows` を purge に渡す) */
+/** Invokes the `hide` custom port (which passes `rows` to `purge`). */
 async function hide(app, tgt) {
   const request = new Request("https://api.app.test/api/hide", { method: "POST" });
   const s = { request, url: new URL(request.url), target: tgt.t, trace: [], setCookies: [], pathArgs: {}, entry, entries: [entry, admin], hosts: ["api.app.test"], at: "2026-11-13T03:00:00.000Z", db: {}, resolved: null, browser: null, cookies: {} };
-  for (const stage of [app.h.route, app.h.subject, app.h.decode, app.h.judge]) { const passed = await stage(s); if (passed instanceof Er) return { status: passed[0].status, text: await passed[0].text() }; }
+  for (const stage of [app.h.route, app.h.subject, app.h.decode, app.h.judge]) { const passed = await stage(s); if (!Result$isOk(passed)) return { status: Result$Error$0(passed).status, text: await Result$Error$0(passed).text() }; }
   const value = await app.h.execute(s);
   return { status: value.status, text: await value.text() };
 }
@@ -446,14 +437,14 @@ async function canonical() {
   const encoded = await send(app, { path: path(`${ENCODED_KIND}/${ENCODED_ID}/post/1.png`) });
   await drain(w);
   check("canonical: the lower-case and the percent-encoded spellings hit the same edge entry (one entry in all)", lower.early && lower.headers.get("x-yumemi-edge") === "hit" && encoded.early && encoded.headers.get("x-yumemi-edge") === "hit" && w.caches.store.size === 1, { lower: lower.headers.get("x-yumemi-edge"), encoded: encoded.headers.get("x-yumemi-edge"), size: w.caches.store.size });
-  // 持ち主が行を非表示にし、★ が DB の小文字の id で purge する
+  // Owner hides the row and the app purges using the lowercase DB ID.
   app.hidden.add(UUID);
   const purged = await hide(app, w);
   check("canonical: the ★ purge with the lower-case id reaches the entry put by the upper-case read", purged.status === 200 && JSON.parse(purged.text).purged === 1 && w.caches.store.size === 0 && JSON.stringify(w.cloudflare.calls.at(-1).body.tags) === JSON.stringify([await edgeTag("note", UUID)]), { purged, size: w.caches.store.size });
   const after = await Promise.all([`note/${UPPER}/post/1.png`, `note/${UUID}/post/1.png`, `${ENCODED_KIND}/${ENCODED_ID}/post/1.png`].map((rest) => send(app, { path: path(rest) })));
   check("canonical: after the purge every spelling of the hidden row is 404, none from the edge", after.every((r) => r.status === 404 && !r.early), after.map((r) => [r.status, r.early]));
 
-  // ★ が大文字で渡しても、置いた物と同じ小文字の tag
+  // Even if the app passes an uppercase ID, purge uses the same lowercase cache tag.
   const caches2 = fakeCaches();
   const w2 = workersOf({ caches: caches2, cloudflare: fakeCloudflare({ caches: caches2 }) });
   await seed(w2.binding);
@@ -462,14 +453,14 @@ async function canonical() {
   await drain(w2);
   const upperPurge = await hide(app2, w2);
   check("canonical: a ★ purge with the upper-case id uses the same lower-case tag and removes the entry", upperPurge.status === 200 && w2.caches.store.size === 0 && JSON.stringify(w2.cloudflare.calls.at(-1).body.tags) === JSON.stringify([await edgeTag("note", UUID)]), { size: w2.caches.store.size, calls: w2.cloudflare.calls });
-  // id の型を宣言しない kind(text の列)は字のまま
+  // A kind without a declared UUID ID type keeps the ID verbatim in the tag.
   const caches3 = fakeCaches();
   const w3 = workersOf({ caches: caches3 });
   const app3 = build({ tgt: w3, rows: [{ kind: "secret", id: UPPER }] });
   await hide(app3, w3);
   check("canonical: a kind without a uuid id keeps the id as written in the tag", JSON.stringify(w3.cloudflare.calls.at(-1)?.body.tags) === JSON.stringify([await edgeTag("secret", UPPER)]), w3.cloudflare.calls);
 
-  // Lambda:正規の綴りの path にだけ s-maxage
+  // Lambda: only emit s-maxage on canonical path spellings.
   const l = lambdaOf();
   await seed(l.binding);
   const lapp = build({ tgt: l, rows: [{ kind: "note", id: UPPER }] });
@@ -538,7 +529,7 @@ async function sweep() {
   await w.binding.put("post/1.png/card", encoder.encode("C"), {});
   await w.binding.put("post/2.png", encoder.encode("TWO"), {});
   const app = http({
-    c, registry: [media], attached: [], Ok, Error: Er, hosts: {}, runtime: { run: async (_db, name) => (name === "framework/blob_sweep" ? [{ key: "post/1.png" }] : []), step: { Fail, Accepted, Done } },
+    c, registry: [media], attached: [], hosts: {}, runtime: { run: async (_db, name) => (name === "framework/blob_sweep" ? [{ key: "post/1.png" }] : []) },
     roles: {}, ports: {}, accepted: {}, args: {}, modules: {}, phaseGates: {}, blobs: blobsOf(edgeOf()),
   });
   void app;

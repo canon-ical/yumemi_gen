@@ -1,5 +1,5 @@
-// yumemi-016-i1 ── workerd の偽の R2 の binding(wrapped binding の内部 module)。`get`・`put`・`delete`・`list` を、Lambda の S3 の口と
-// 同じ node の偽の置き場(`yumemi_016_i1_check.mjs`、path-style の `<URL>/<key>`)へ写す。Lambda の殻と同じ媒体を読み書きするため。
+// Fake R2 binding for workerd (internal module of a wrapped binding). Maps `get`, `put`, `delete`, and `list`
+// to the same path-style HTTP mock store used by Lambda S3 (`yumemi_016_i1_check.mjs`).
 export default function (env) {
   const at = (key) => `${env.URL}/${key.split('/').map(encodeURIComponent).join('/')}`;
   return {

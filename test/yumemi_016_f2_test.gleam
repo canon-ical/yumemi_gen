@@ -1,7 +1,7 @@
-//// yumemi-016-f2(0.16.0 の便 F2)── 生成の門と面の shell が、session の読みの応答の `Set-Cookie` のうち browser の
-//// cookie(`BrowserCookie` の名)の行だけを頁の応答へ通す(B9 のゲート 2 の P1-1)。`ConsentDeclaration` を宣言した app
-//// だけで、宣言しない app の門と shell は前と同じ字。門の振る舞いは、ここで書き出した `gate.mjs` を子の node
-//// (`yumemi_016_f2_check.mjs`)が B9 の焼き(`http.mjs` の `consentBake`)と繋いで回す。
+//// Generated face gates and shells forward only browser declaration `Set-Cookie` headers (named by `BrowserCookie`)
+//// from session-read responses onto page responses. Enabled only when `ConsentDeclaration` is declared;
+//// other apps keep identical output. Gate behavior is tested by writing `gate.mjs` and running it in a child node
+//// process (`yumemi_016_f2_check.mjs`) wired to `consentBake` in `http.mjs`.
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -38,7 +38,7 @@ const routes = [
   "/open",
 ]
 
-/// 門:全頁 sign-in(`/open` を除く)・`/members` は同意 `use`・`/forbidden` は member だけ・`/enter` は申告済みなら `next` へ
+/// Gate requiring sign-in on all pages (except `/open`), consent `use` on `/members`, member role on `/forbidden`, and redirecting `/enter` to `next`.
 fn ruled() -> gate.Gate {
   Gate(
     declared: True,
@@ -74,7 +74,7 @@ fn ruled() -> gate.Gate {
   )
 }
 
-/// 門が session を読まない面(rules も redirects も無い)── shell が自分で読む
+/// Face where the gate does not read the session (no rules or redirects); the shell reads it directly.
 fn unread() -> gate.Gate {
   Gate(..ruled(), rules: [], redirects: [])
 }
@@ -110,7 +110,7 @@ const consent_edits = [
   ),
 ]
 
-// ── 生成の字 ─────────────────────────────────────────────────────────────────
+// -- Generated output -----------------------------------------------------------
 
 pub fn consent_app_gate_passes_the_browser_cookie_test() {
   let files = generated(consent_edits)
@@ -129,12 +129,12 @@ pub fn consent_app_gate_passes_the_browser_cookie_test() {
   gate
   |> string.contains("    browserCookieLines.set(routed, heldFor(request));\n")
   |> should.be_true
-  // 外の口は 1 つ(包んだ `serve`)、中身は `serveBare`。0.19.0 から失敗の頁の無い面の門も 2 つ目の引数(標準の失敗の
-  // ページ)を受ける
+  // Single public export (`serve` wrapper) delegating to `serveBare`; gates without a custom error page also receive the
+  // default error page as a second argument.
   gate
   |> string.contains("function serveBare(dispatch, failure = null) {\n")
   |> should.be_true
-  // 行を足した応答は cache に載せない(r2、ゲート 2 の P1-1)
+  // Responses carrying added `Set-Cookie` headers are never cached.
   gate
   |> string.contains(
     "  headers.set(\"cache-control\", \"private, no-store\");\n",
@@ -144,7 +144,7 @@ pub fn consent_app_gate_passes_the_browser_cookie_test() {
   |> string.split("export function serve(")
   |> list.length
   |> should.equal(2)
-  // shell は自分で読んだ session の行を門に預ける
+  // The shell forwards `Set-Cookie` lines from its own session read into the gate.
   let shell = text_of(files, "public/src/gen/shell.mjs")
   shell
   |> string.contains(
@@ -157,7 +157,7 @@ pub fn consent_app_gate_passes_the_browser_cookie_test() {
 }
 
 pub fn plain_app_gate_and_shell_are_unchanged_test() {
-  // 宣言しない app(cms は `Declaration` だけ)は門も shell も焼き直しの字を持たない。committed の生成物と同じ字
+  // Apps without `ConsentDeclaration` (`cms` has only `Declaration`) omit re-baking code and match committed output.
   let files = generated([])
   let gate = text_of(files, "public/src/gen/gate.mjs")
   let shell = text_of(files, "public/src/gen/shell.mjs")
@@ -165,13 +165,13 @@ pub fn plain_app_gate_and_shell_are_unchanged_test() {
   gate |> string.contains("getSetCookie") |> should.be_false
   shell |> string.contains("holdBrowserCookies") |> should.be_false
   let consent = generated(consent_edits)
-  // 宣言すると版の印(hash)も変わる
+  // Adding `ConsentDeclaration` changes the build hash.
   text_of(consent, "public/src/gen/gate.mjs")
   |> string.slice(0, 200)
   |> should.not_equal(string.slice(gate, 0, 200))
 }
 
-/// browser の cookie の名が session の cookie の名(`session`)と同じなら exit 4(第 72 条、r2 のゲート 2 の P1-2)。
+/// Browser cookie name colliding with session cookie name (`session`) exits 4 (article 72).
 pub fn session_named_browser_cookie_stops_test() {
   let dir = copy_app(cms)
   edit(dir, "src/server.gleam", "  cookie: \"_fx\",", "  cookie: \"session\",")
@@ -187,7 +187,7 @@ pub fn session_named_browser_cookie_stops_test() {
 }
 
 pub fn none_cookie_is_the_same_text_test() {
-  // `text_cookies(.., None)` は `text_failure` と同じ字(宣言しない app の門は前のまま)
+  // `text_cookies(.., None)` matches `text_failure` verbatim (existing apps stay unchanged).
   list.each([#(ruled(), False), #(ruled(), True), #(unread(), False)], fn(item) {
     let #(read, failure) = item
     gate_emit.text_cookies("// header", read, routes, False, failure, None)
@@ -209,7 +209,7 @@ pub fn none_cookie_is_the_same_text_test() {
   })
 }
 
-// ── 門の振る舞い(子の node)───────────────────────────────────────────────────────
+// -- Gate behavior (child node) ------------------------------------------------
 
 fn write_all() -> Nil {
   write_gate(

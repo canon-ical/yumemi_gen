@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.1] - 2027-01-01
+
+Regenerating an app produces diffs in generated `.mjs` files, while runtime behaviour stays the same. Update `yumemi` to `1.0.1` alongside `yumemi_gen` `1.0.1` in the app and in each of its frontends (article 41).
+
+### Changed
+
+- **Official JavaScript API for Gleam values**: both the generated JavaScript (`src/gen/codec.mjs`, `src/gen/http_runtime.mjs`, `src/gen/queue_runtime.mjs`, `src/gen/registry.mjs`, `src/gen/runtime.mjs`, `src/gen/<sum>.mjs`, `<face>/src/gen/shell.mjs` and `<face>/src/gen/gate.mjs`) and the generator's own JavaScript FFI modules (`gen_ffi`, `kit_ffi`, `migrate_ffi`, `gear_ffi`, `static_source_ffi`, `before_ffi`, `lambda_ffi` via shared `internal/list_ffi`) now build, test and read Gleam values using only the functions Gleam generates for [externals](https://gleam.run/documentation/externals/) (`Option$Some`, `Option$None`, `Option$isSome`, `Option$Some$0`, `Result$Ok`, `Result$Error`, `Result$isOk`, `Result$Ok$0`, `List$Empty`, `List$NonEmpty`, `List$isNonEmpty`, `List$NonEmpty$first`, `List$NonEmpty$rest`, `<Type>$<Variant>`, `<Type>$is<Variant>`, `<Type>$<Variant>$0` and so on, since Gleam 1.13). Reliance on internal constructor classes (`new ...`, `instanceof ...`), `$const` singletons, field positions (`[0]`), `toList`, `.toArray()`, `.isOk()` and `List` iterators has been removed.
+- **`src/gen/codec.mjs` exports**: `Some` and `None` are no longer imported from `gleam/option.mjs` or re-exported from `src/gen/codec.mjs` (hand-written hooks can construct `Option` values via `c.option(...)` or the official `Option$Some` / `Option$None` functions). `toList` (alongside `list`) continues to be exported from `src/gen/codec.mjs` via `base`, backed by the official `List$Empty` / `List$NonEmpty` API in `yumemi` `1.0.1`.
+
 ## [1.0.0] - 2027-01-01
 
 First release of `yumemi_gen` as its own package. Until `yumemi` 0.21 the generator was the `yumemi/gen`, `yumemi/kit` and `yumemi/new` modules of the `yumemi` package.

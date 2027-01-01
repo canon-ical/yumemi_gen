@@ -1,24 +1,22 @@
-// yumemi-016-b15a(0.16.0 B15a)── 入口の Args の読み(`http.mjs` の `decodeArg`)を子の node で回す。
-// `yumemi_016_b15a_test_ffi.mjs` が `node test/yumemi_016_b15a_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。
-// `empty`:`EmptyIsNone` の有無で `''` の読みが分かれる(宣言の無い Service は今までどおり Some(''))。
-// `live`:画面の送り(`front/interactive.mjs`)が record の欄を JSON の本文として送る(POST の本文。GET の query は未対応、results の「live」の節)。
-// `record`:入れ子の record(`Option`・`List`・入れ子の record を中に持つ)が組め、読めない欄の `field` に欄の道が入る。
-//   POST の本文と GET の query の両方。
+// Tests request argument decoding (`decodeArg` in `http.mjs`) in a child Node process.
+// Invoked by `yumemi_016_b15a_test_ffi.mjs` as `node test/yumemi_016_b15a_check.mjs <which>`, printing one ok / NG line per check.
+// `empty`: `EmptyIsNone` toggles whether `''` decodes to None (undeclared Services keep Some('')).
+// `live`: `front/interactive.mjs` sends record fields as JSON in POST bodies.
+// `record`: nested records (with `Option`, `List`, and nested records) decode and report dotted field paths on error for both POST and GET.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
+const { Option$isNone, Option$isSome, Option$Some$0 } = await import("../build/dev/javascript/gleam_stdlib/gleam/option.mjs");
+const { arrayOf } = await import("../build/dev/javascript/yumemi/yumemi/server/codec.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
-class None {}
-class Some { constructor(value) { this[0] = value; } }
-class Args { constructor(...fields) { this.fields = fields; } }
+const Args$Args = (...fields) => ({ fields });
 class Meta { constructor(tags, memo, inner, size) { this.tags = tags; this.memo = memo; this.inner = inner; this.size = size; } }
 class Inner { constructor(on, note, label) { this.on = on; this.note = note; this.label = label; } }
 const c = {
-  tag: (value) => value?.tag, None, Some, toList: (items) => items,
-  // 生成の codec と同じく、値型の parse が落ちると値型の名を `field` に入れて投げる
+  tag: (value) => value?.tag, toList: (items) => items,
+  // Like generated codecs, a failing value-type parser throws with the value-type name in `field`.
   checked: (value) => value, scalar: {},
   parse: (scalar, value) => {
     if (value === "bad") throw Object.assign(new Error("invalid_argument"), { status: 400, field: scalar });
@@ -34,19 +32,19 @@ const args = {
   note_create: [["note", ["option", ["text"]]], ["meta", meta], ["extra", ["option", meta]], ["many", ["list", inner]]],
   note_plain: [["note", ["option", ["text"]]], ["meta", meta], ["extra", ["option", meta]], ["many", ["list", inner]]],
 };
-const modules = { [path]: { Meta, Inner } };
+const modules = { [path]: { Meta$Meta: (...a) => new Meta(...a), Inner$Inner: (...a) => new Inner(...a) } };
 
 const build = (emptyIsNone) => http({
-  c, registry: [], attached: [], Ok, Error: Er, hosts: {}, runtime: {}, roles: {}, ports: {}, accepted: {}, args, modules,
+  c, registry: [], attached: [], hosts: {}, runtime: {}, roles: {}, ports: {}, accepted: {}, args, modules,
   ...(emptyIsNone ? { emptyIsNone } : {}),
 });
 
 async function run(h, name, request) {
   const s = { request, url: new URL(request.url), env: {}, trace: [], setCookies: [], pathArgs: {},
-    record: { name, module: { Args } } };
+    record: { name, module: { Args$Args } } };
   const outcome = await h.decode(s);
-  if (outcome instanceof Ok) return { status: 200, args: s.args.fields };
-  const response = outcome[0];
+  if (Result$isOk(outcome)) return { status: 200, args: s.args.fields };
+  const response = Result$Error$0(outcome);
   return { status: response.status, body: JSON.parse(await response.text()) };
 }
 const post = (h, name, body) => run(h, name, new Request("https://api.test/api/notes", {
@@ -54,8 +52,8 @@ const post = (h, name, body) => run(h, name, new Request("https://api.test/api/n
 const get = (h, name, query) => run(h, name, new Request("https://api.test/api/notes?" + new URLSearchParams(query)));
 
 const good = { tags: ["a", "b"], memo: "m", inner: { on: true, note: "n" }, size: 3 };
-const isNone = (value) => value instanceof None;
-const isSome = (value, inside) => value instanceof Some && value[0] === inside;
+const isNone = (value) => Option$isNone(value);
+const isSome = (value, inside) => Option$isSome(value) && Option$Some$0(value) === inside;
 
 async function empty() {
   const h = build(["note_create"]);
@@ -83,10 +81,12 @@ async function record() {
   const h = build(null);
   let got = await post(h, "note_create", { note: "x", meta: good, extra: { ...good, memo: null }, many: [{ on: true, note: "k" }, { on: false }] });
   const [note, built, extra, many] = got.args ?? [];
+  const tags = arrayOf(built?.tags);
+  const manyArr = arrayOf(many);
   check("POST: a nested record is built", got.status === 200 && built instanceof Meta && built.inner instanceof Inner && built.size === 3, got);
-  check("POST: List and Option inside the record are read", got.status === 200 && built.tags.length === 2 && built.tags[1] === "b" && isSome(built.memo, "m") && isSome(built.inner.note, "n") && built.inner.on === true, got);
-  check("POST: Option(record) is Some(record) and null inside is None", got.status === 200 && extra instanceof Some && extra[0] instanceof Meta && isNone(extra[0].memo), got);
-  check("POST: List(record) is a list of records", got.status === 200 && many.length === 2 && many[0] instanceof Inner && isSome(many[0].note, "k") && isNone(many[1].note), got);
+  check("POST: List and Option inside the record are read", got.status === 200 && tags.length === 2 && tags[1] === "b" && isSome(built.memo, "m") && isSome(built.inner.note, "n") && built.inner.on === true, got);
+  check("POST: Option(record) is Some(record) and null inside is None", got.status === 200 && Option$isSome(extra) && Option$Some$0(extra) instanceof Meta && isNone(Option$Some$0(extra).memo), got);
+  check("POST: List(record) is a list of records", got.status === 200 && manyArr.length === 2 && manyArr[0] instanceof Inner && isSome(manyArr[0].note, "k") && isNone(manyArr[1].note), got);
   const bad = async (label, body, field) => {
     const result = await post(h, "note_create", { note: "x", meta: good, many: [], ...body });
     check(label, result.status === 400 && result.body.code === "invalid_argument" && result.body.field === field, result);
@@ -101,14 +101,15 @@ async function record() {
   await bad("POST: a bad item of List(record) is invalid at the field path", { many: [{ on: 1 }] }, "many.on");
   await bad("POST: a value type whose parse fails inside a record names the field path", { meta: { ...good, inner: { on: true, label: "bad" } } }, "meta.inner.label");
   await bad("POST: a value type whose parse fails in List(record) names the field path", { many: [{ on: true, label: "bad" }] }, "many.label");
-  // GET の query は JSON の本文を 1 つの欄に持つ
+  // GET queries carry a record as a JSON string in a single parameter.
   got = await get(h, "note_create", { note: "x", meta: JSON.stringify(good), extra: JSON.stringify(good), many: JSON.stringify([{ on: true, note: "k" }]) });
-  check("GET: a record in the query is read from JSON", got.status === 200 && got.args[1] instanceof Meta && got.args[1].inner.on === true && got.args[2] instanceof Some && got.args[3].length === 1 && got.args[3][0] instanceof Inner, got);
+  const gotMany = arrayOf(got.args?.[3]);
+  check("GET: a record in the query is read from JSON", got.status === 200 && got.args[1] instanceof Meta && got.args[1].inner.on === true && Option$isSome(got.args[2]) && gotMany.length === 1 && gotMany[0] instanceof Inner, got);
   got = await get(h, "note_create", { note: "x", meta: "oops", many: "[]" });
   check("GET: a query that is not JSON is invalid at the field", got.status === 400 && got.body.code === "invalid_argument" && got.body.field === "meta", got);
   got = await get(h, "note_create", { note: "x", meta: JSON.stringify({ ...good, size: "x" }), many: "[]" });
   check("GET: a bad field inside the query JSON names the field path", got.status === 400 && got.body.field === "meta.size", got);
-  // 既存の読みは変えない:top-level の欄の失敗は今までどおり欄の名
+  // Existing behavior unchanged: top-level field failures still report the field name.
   got = await post(h, "note_create", { note: 1, meta: good, many: [] });
   check("a top-level field still reports its own name", got.status === 400 && got.body.field === "note", got);
 }
@@ -118,7 +119,7 @@ async function live() {
   const sent = [];
   globalThis.fetch = async (url, init) => { sent.push({ url, init }); return new Response("{}", { status: 200 }); };
   const wire = { json: "json", option: { option: "json" } };
-  // 画面の欄(文字列)-> 送る値
+  // Form field string -> wire value.
   const object = internals.wireValue(wire.json, '{"tags":["a"],"inner":{"on":true}}');
   check("live: a record field (JSON text) is sent as an object", typeof object === "object" && object.inner.on === true && object.tags[0] === "a", object);
   check("live: an empty Option(record) field is null", internals.wireValue(wire.option, "") === null, null);

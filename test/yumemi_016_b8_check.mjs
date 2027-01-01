@@ -1,27 +1,25 @@
-// yumemi-016-b8(0.16.0 B8)── 人の確かめ(`challenge` と要件 `Challenged`)と、P0001 の業務の失敗の status。
-// `yumemi_016_b8_test_ffi.mjs` が `node test/yumemi_016_b8_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。
-// siteverify は global の `fetch` を偽に替えて受ける(子の node なので他の test を汚さない)。
-// `pass`:両方の業者で、通る・通らない・action 違い・hostname 違い(reCAPTCHA は score も)。
-// `testkey`:試験用の秘密は vars `YUMEMI_CHALLENGE_TEST=1` の指し先でだけ認める(無ければ 503 `key`)。通したら log の 1 行。
-// `order`:同じ `Idempotency-Key` の送り直しは siteverify を呼ばずに記録した応答。1 本目が 400 なら新しい token の 2 本目が通る。
-// `closed`:不通・timeout・status・読めない応え・鍵の誤りの code・秘密が無い・業者の名が無い/知らない名は 503 と log の 1 行。
-// `token`:token は Service の Args・`rawArgs`・`s`・log に届かない。token の無い・長すぎる要求は 400(siteverify を呼ばない)。
-// `switch`:同じ spec で env の値を替えると送り先の業者が替わる。
-// `plain`:`Challenged` の無い Service・`challenge` の無い spec は本文の欄を触らず siteverify を呼ばない。数える口は満たさない。
-// `p0001`:RAISE(P0001)の業務の失敗の status は `failures` の表 → ★ `failure_status` → 422。先に付いた status が先。
+// Tests human verification (`challenge` and `Challenged` requirement) and P0001 business-failure status codes.
+// Invoked by `yumemi_016_b8_test_ffi.mjs` as `node test/yumemi_016_b8_check.mjs <which>`, printing one ok / NG line per check.
+// Mocks global `fetch` for siteverify (runs in a child Node process so other tests are unaffected).
+// `pass`: pass, fail, wrong action, and wrong hostname for both providers (plus score for reCAPTCHA).
+// `testkey`: test secrets are allowed only when `YUMEMI_CHALLENGE_TEST=1` (otherwise 503 `key`); emits a log line when used.
+// `order`: idempotent replays return the stored response without calling siteverify; after a 400, a fresh token succeeds.
+// `closed`: unreachable, timeout, 5xx, unreadable response, bad key error codes, missing secret, and unknown provider return 503 with one log line.
+// `token`: token never reaches Service Args, `rawArgs`, `s`, or logs; missing/oversized tokens return 400 without calling siteverify.
+// `switch`: changing the provider env var switches the target provider using the same spec.
+// `plain`: Services without `Challenged` and specs without `challenge` leave the field untouched; pageview endpoints do not satisfy it.
+// `p0001`: RAISE (P0001) status precedence is `failures` table -> app `failure_status` hook -> 422 (an existing status wins).
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
+const { Requirement$Challenged } = await import("../build/dev/javascript/yumemi/yumemi/require.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { target } = await import("../build/dev/javascript/yumemi/yumemi/server/target.mjs");
 
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
-class Fail { constructor(value) { this[0] = value; } }
-class Accepted {}
-class Args { constructor(...fields) { this.fields = fields; } }
+const Args$Args = (...fields) => ({ fields });
 const c = {
-  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), None: class {}, Some: class {}, toList: (items) => items,
+  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), toList: (items) => items,
   checked: (value) => value, scalar: {}, parse: (_scalar, value) => value, encode: (value) => value ?? null,
 };
 const TOKEN = "tok-0123456789-secret-token-value";
@@ -32,9 +30,9 @@ const challenge = { field: "challenge", secret: "CHALLENGE_SECRET", provider: "C
 const allow = [{ who: { tag: "anyone" }, at: { tag: "any_phase" }, owner: { tag: "no_owner" } }];
 const record = (name, requires = []) => ({
   name, method: "POST", path: "/api/" + name, args: [["title", ["text"]]],
-  module: { Args, effect: { tag: "write" }, service: { allow }, requires },
+  module: { Args$Args, effect: { tag: "write" }, service: { allow }, requires },
 });
-const guarded = record("note_create", [{ tag: "challenged", action: "note_create" }]);
+const guarded = record("note_create", [Requirement$Challenged("note_create")]);
 const open = record("note_edit");
 const entry = { name: "api", prefix: "/api", credential: null };
 
@@ -47,18 +45,17 @@ const targetWith = (provider = "turnstile", secrets = { CHALLENGE_SECRET: SECRET
 
 function build(extra = {}, seen = []) {
   const runtime = {
-    step: { Fail, Accepted },
     run: async () => [],
     invoke: async (s) => { seen.push(s); return [{ done: true }]; },
     resolveSession: async () => null,
   };
   return http({
-    c, registry: [guarded, open], attached: [], Ok, Error: Er, hosts: { api: "API_HOST" }, runtime, roles: {}, ports: {},
+    c, registry: [guarded, open], attached: [], hosts: { api: "API_HOST" }, runtime, roles: {}, ports: {},
     accepted: {}, args: {}, modules: {}, phaseGates: {}, challenge, ...extra,
   });
 }
 
-// siteverify の偽。`answer` は (url, form) -> Response か投げる関数。呼ばれた送りを `calls` に積む
+// Fake siteverify stub. `answer` is (url, form) -> Response or throws. Records calls in `calls`.
 let calls = [];
 function siteverify(answer) {
   calls = [];
@@ -81,7 +78,7 @@ async function logged(fn) {
   try { return { value: await fn(), logs }; } finally { console.error = before; console.log = beforeLog; }
 }
 
-// 要求を検査 8〜10 に通す(decode → judge → execute)。応答と、Service に届いた s と log
+// Runs a request through decode -> judge -> execute, returning response, state passed to the Service, and captured logs.
 async function send(h, { rec = guarded, body = { title: "t", challenge: TOKEN }, provider = "turnstile", secrets, vars, headers = {}, more = {} } = {}, seen) {
   const request = new Request("https://api.app.test" + rec.path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   const s = { request, url: new URL(request.url), target: targetWith(provider, secrets, vars), trace: [], setCookies: [], pathArgs: {}, entry, record: rec,
@@ -89,7 +86,7 @@ async function send(h, { rec = guarded, body = { title: "t", challenge: TOKEN },
   const { value, logs } = await logged(async () => {
     for (const stage of [h.decode, h.judge]) {
       const passed = await stage(s);
-      if (passed instanceof Er) return passed[0];
+      if (!Result$isOk(passed)) return Result$Error$0(passed);
     }
     return h.execute(s);
   });
@@ -138,7 +135,7 @@ async function pass() {
   check("turnstile: no score is fine", got.status === 200, got);
 }
 
-// 試験用の秘密:印(vars `YUMEMI_CHALLENGE_TEST=1`)のある指し先でだけ、hostname を見ず、action が無くても通す(action が違えば断る)
+// Test secrets: allowed only when `YUMEMI_CHALLENGE_TEST=1`, skipping hostname and optional action checks (mismatched action still fails).
 async function testkey() {
   const seen = [];
   const h = build({}, seen);
@@ -172,7 +169,7 @@ async function testkey() {
   siteverify(() => json({ success: false, "error-codes": ["invalid-input-response"] }));
   got = await send(h, { provider: "turnstile", secrets: { CHALLENGE_SECRET: "2x0000000000000000000000000000000AA" }, vars: mark }, seen);
   check("turnstile always-fails test secret with the mark: 400", got.status === 400 && got.logs.length === 1 && got.logs[0].reason === "token", got);
-  // 印は本物の秘密の確かめを緩めない
+  // The test marker does not relax verification for real secrets.
   siteverify(passing({ hostname: "evil.test" }));
   got = await send(h, { provider: "turnstile", vars: mark }, seen);
   check("a real secret with the mark still checks the hostname", got.status === 400 && got.logs.length === 1 && got.logs[0].reason === "hostname", got);
@@ -184,18 +181,17 @@ async function testkey() {
   check("a real secret with the mark: no test_key line", got.status === 200 && got.logs.length === 0, got);
 }
 
-// 順:冪等の記録の引き → 人の確かめ → Service。記録の DB は Map の偽(`framework/idempotency_find`・`_repair`)
+// Order: idempotency lookup -> human verification -> Service. Uses an in-memory Map for `framework/idempotency_find`/`_repair`.
 async function order() {
   const records = new Map();
   const seen = [];
   const runtime = {
-    step: { Fail, Accepted },
     run: async (_db, name, params) => {
       if (name === "framework/idempotency_find") { const row = records.get(params[0] + "\n" + params[1]); return row ? [row] : []; }
       if (name === "framework/idempotency_repair") { records.get(params[0] + "\n" + params[1]).result = params[2]; return []; }
       return [];
     },
-    // 書きと同じ transaction で記録を置く形。`recorded` を空にして、応答の字は repair で埋める
+    // Simulates recording inside the write transaction, leaving `recorded` empty for repair to populate.
     invoke: async (s) => {
       seen.push(s);
       if (s.idempotency) { records.set(s.idempotency.party + "\n" + s.idempotency.key, { request_hash: s.idempotency.hash, result: null }); s.idempotency.recorded = {}; }
@@ -288,7 +284,7 @@ async function token() {
   check("a token that is not a string: 400", r.status === 400 && calls.length === 0, r);
   r = await send(h, { body: { title: "t", challenge: "x".repeat(2049) } }, []);
   check("a token over 2048: 400", r.status === 400 && calls.length === 0, r);
-  // MCP:arguments の欄も外す
+  // MCP: also strips the challenge token from tool arguments.
   const mcpSeen = [];
   const m = build({}, mcpSeen);
   siteverify(passing());

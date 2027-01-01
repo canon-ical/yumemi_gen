@@ -1,7 +1,7 @@
-//// 面 package の front model。
+//// Frontend package model.
 ////
-//// back の `reader.gleam` と出入口を分ける。ここでは面の const / type / function
-//// から、次段の emit が使う構造だけを拾う。まだ file は出さない。
+//// Kept separate from the backend's `reader.gleam`. Extracts only the declarations that downstream
+//// emitters need from frontend consts, types, and functions; does not emit files.
 
 import glance
 import gleam/float
@@ -28,9 +28,9 @@ pub type Front {
     layout: Layout,
     shell: Shell,
     pages: List(Page),
-    /// 面の失敗の頁(0.14.3、`src/failure.gleam` の `pub const page`)。route を持たず、route 表・門の表に入らない。
+    /// Error page for the face (`pub const page` in `src/failure.gleam`). Has no route and is excluded from route/gate tables.
     failure: Option(Page),
-    /// `src/failure.gleam` はあるが `pub const page: Page(..)` が読めない(第 45 条)。
+    /// `src/failure.gleam` exists, but `pub const page: Page(..)` could not be parsed (article 45).
     failure_unreadable: Bool,
     blocks: List(Block),
     components: List(Component),
@@ -40,9 +40,9 @@ pub type Front {
     page_service_args: List(PageServiceArgs),
     violations: List(Violation),
     overlay_calls: List(OverlayCall),
-    /// 記述面と Css の条文(第 1〜3・7・8・23〜25・31・44 条)の停止。
+    /// Diagnostics from surface and CSS rules (articles 1–3, 7, 8, 23–25, 31, and 44).
     surface_notes: List(stop.Note),
-    /// `el.static_sheet` の path(第 28〜30 条の file の検査と規則の数えは emit が持つ)。
+    /// Paths passed to `el.static_sheet` (file checks and rule counting for articles 28–30 happen in emit).
     static_sheets: List(#(String, String)),
   )
 }
@@ -61,8 +61,8 @@ pub type Shell {
   )
 }
 
-/// shell の任意の const(0.11.12)。在れば head(と client.mjs)に出す。無ければ 0.11.11 と同じ出力。
-/// `invalid` は在るのに空でない String の定数でない const の名(`title` と同じく宣言の不足で止める)。
+/// Optional shell constants emitted into `<head>` (and `client.mjs`) when present.
+/// `invalid` lists names of constants that exist but are not non-empty String literals.
 pub type ShellHead {
   ShellHead(
     manifest: Option(String),
@@ -70,7 +70,7 @@ pub type ShellHead {
     icon: Option(String),
     apple_touch_icon: Option(String),
     service_worker: Option(String),
-    /// 0.11.15:`<head>` に出す stylesheet の href(並びの順)。const が無ければ空。
+    /// Stylesheet `href`s emitted in `<head>`, in order (empty if undeclared).
     stylesheets: List(String),
     invalid: List(String),
   )
@@ -124,7 +124,7 @@ pub type From {
   Origin(String)
   AuthOrigin
   CurrentRoute
-  /// 失敗の種類(0.14.3)。失敗の頁にだけ置ける(第 45 条)。
+  /// Failure kind; allowed only on the failure page (article 45).
   Failure
   InvalidFrom(String)
 }
@@ -141,16 +141,15 @@ pub type Frame {
   )
 }
 
-/// `StyledFrame(style:)` ── 格子の要素(`data-yumemi-grid`)に掛ける Style。Area の
-/// style と同じく `style` の定数で書く。`Frame` と `style: []` は `NoFrameStyle`
-/// (出力は 0.11.9 と同じ)。
+/// `StyledFrame(style:)` — styles applied to the grid container (`data-yumemi-grid`), using
+/// `style` constants like Area styles. `Frame` and `style: []` map to `NoFrameStyle`.
 pub type FrameStyle {
   NoFrameStyle
-  /// `style: [style.a, style.b]`(各要素が `css.Style` の定数)。
+  /// `style: [style.a, style.b]` (each element is a `css.Style` constant).
   FrameStyleList(names: List(String))
-  /// `style: style.shell`(`List(css.Style)` の定数)。
+  /// `style: style.shell` (a `List(css.Style)` constant).
   FrameStyleConstant(name: String)
-  /// `style` の定数でない要素を含む(`frame_notes` が止める)。
+  /// Contains an element that is not a `style` constant (rejected by `frame_notes`).
   FrameStyleInvalid
 }
 
@@ -186,21 +185,21 @@ pub type GridTracks {
 pub type Length {
   RemLength(Float)
   PxLength(Float)
-  /// `css.Var(name)`。名の検査(`[a-z0-9-]`)は `length_notes` が止める。
+  /// `css.Var(name)`. Name validation (`[a-z0-9-]`) is enforced by `length_notes`.
   VarLength(String)
-  /// `css.Env(edge)`。辺は `top`・`right`・`bottom`・`left`。
+  /// `css.Env(edge)`. `edge` is one of `top`, `right`, `bottom`, `left`.
   EnvLength(String)
   DvhLength(Float)
 }
 
-/// `pin: css.AnchoredOverlay(side:, align:)` ── 開いた `el.opener` の下か上へ寄せる。
-/// side は `Below`・`Above`、align は `AlignStart`・`AlignEnd`。
+/// `pin: css.AnchoredOverlay(side:, align:)` — positions an overlay relative to its opener.
+/// `side` is `Below` / `Above`; `align` is `AlignStart` / `AlignEnd`.
 pub type OverlayAnchor {
   OverlayAnchor(side: String, align: String)
 }
 
-/// Area の `flow` のうち、生成する grid の CSS へ写すもの(`GridTracks` は
-/// `grid_tracks` が持つ)。gap は literal か `style` の定数を読んだ値。
+/// Area `flow` values emitted to generated grid CSS (`GridTracks` is stored in `grid_tracks`).
+/// `gap` is read from a literal or a `style` constant.
 pub type AreaFlow {
   StackFlow(gap: Length)
   RowFlow(gap: Length, wrap: Bool)
@@ -221,8 +220,8 @@ pub type Area {
 }
 
 pub type Placement {
-  /// `live` は ★ の `Live(.., edge:)`(0.14)の端の名(`Bottom`・`Top`・`Anywhere`)。`Fixed` は None。
-  /// 置き場と Block の読みは `Fixed` と同じなので、同じ構成子で持つ。
+  /// `live` holds the edge name (`Bottom` / `Top` / `Anywhere`) for `Live(.., edge:)`, or `None` for `Fixed`.
+  /// Shares placement and Block reading with `Fixed`, so both use the same constructor.
   Fixed(area: String, block: String, cell: Cell, live: Option(String))
   Widget(area: String, service: String, render: Render)
 }
@@ -288,42 +287,42 @@ pub type ResolvedArgSource {
   VariableSource(name: String, from: From)
 }
 
-/// interactive Component(0.12、51 v6「interactive Component」)。宣言は `calls`・`after_send`・任意の
-/// `reloads` と view だけ。検査(第 9〜22 条)は `component_notes` と、Service の model の要る分は
-/// emit の `interactive_notes` が持つ。
+/// Interactive component model. Declares `calls`, `after_send`, optional `reloads`, and `view`.
+/// Validation (articles 9–22) lives in `component_notes`, with checks requiring Service models in
+/// `interactive_notes` during emit.
 pub type Component {
   Component(
     name: String,
     module: String,
     calls: List(CallTarget),
-    /// `calls` が const の List で、どの要素も構成子の literal(第 10 条)
+    /// Whether `calls` is a const list whose elements are all constructor literals (article 10)
     calls_literal: Bool,
     reloads: Option(Reloads),
-    /// `reloads` の const があるが形が読めない(第 17 条)
+    /// `reloads` constant exists but could not be parsed (article 17)
     reloads_unreadable: Bool,
     has_view: Bool,
     after_send: List(AfterRow),
-    /// `after_send` の const があるが形が読めない(第 12 条)
+    /// `after_send` constant exists but could not be parsed (article 12)
     after_send_unreadable: Bool,
     nested_island: Bool,
-    /// `pub fn app` がある(第 9 条)
+    /// Whether `pub fn app` is defined (article 9)
     has_app: Bool,
-    /// view の引数(順に、型の module の道と型名、引数の名)
+    /// Parameters of `view` in order (type module path, type name, parameter name)
     view_params: List(ViewParam),
-    /// 同じ module の `pub type With` の欄(view が `with` を受けるとき)
+    /// Fields of same-module `pub type With` (when `view` accepts `with`)
     with_fields: Option(List(#(String, glance.Type))),
-    /// With の欄のうち、型に live の型・el.Element・el.Attribute・関数を含むもの(第 22 条。unqualified の
-    /// import・同じ module の型の欄・型の別名を辿る)
+    /// `With` fields whose types contain a live type, `el.Element`, `el.Attribute`, or function
+    /// (article 22; follows unqualified imports, same-module record fields, and type aliases)
     with_forbidden: List(String),
-    /// import した `gen/live/*` の module 名
+    /// Imported `gen/live/*` module names
     live_imports: List(String),
-    /// import の別名 → module の道(第 22 条で With の欄の型を解く)
+    /// Import alias -> module path (used by article 22 to resolve `With` field types)
     aliases: List(#(String, String)),
-    /// view の中の live の口の呼び出し
+    /// Calls to `live` helpers inside `view`
     live_calls: List(LiveCall),
-    /// 逃げ道(`gen/escapes`)の呼び出しの数
+    /// Number of escape-hatch (`gen/escapes`) calls
     escape_calls: Int,
-    /// 生成器が止める形(第 9・10・11・13・19・21・22 条)
+    /// Generator-rejected shapes (articles 9, 10, 11, 13, 19, 21, and 22)
     notes: List(String),
   )
 }
@@ -332,7 +331,7 @@ pub type ViewParam {
   ViewParam(name: String, module: Option(String), type_name: Option(String))
 }
 
-/// `#(service.X, live.After(ok: .., error: ..))` の 1 組。
+/// One entry of `#(service.X, live.After(ok: .., error: ..))`.
 pub type AfterRow {
   AfterRow(service: String, ok: Then, error: Then)
 }
@@ -347,7 +346,7 @@ pub type Reloads {
   Reloads(read: String, on: List(String))
 }
 
-/// `<live>.bind(..)` ほかの呼び出し。`field` は構成子の literal のときだけ。
+/// Call to `<live>.bind(..)` or another live helper. `field` is populated only for constructor literals.
 pub type LiveCall {
   LiveCall(live: String, function: String, field: Option(String))
 }
@@ -371,8 +370,8 @@ pub type OverlayCall {
   OverlayCall(module: String, function: String, literal: Option(String))
 }
 
-/// 面の source units を model にする。Service の variant と Args は back reader の
-/// model を受け取るが、back の読み方そのものは呼ばない。
+/// Parses frontend source units into a `Front` model. Accepts backend Service models for variant
+/// and `Args` lookups without invoking backend readers.
 pub fn read(
   face: String,
   units: List(Unit),
@@ -479,9 +478,9 @@ fn read_with_package_and_warning(
   ))
 }
 
-/// model に対する停止診断。検査はここに集め、emit は呼ばない。
+/// Stop diagnostics for the model. Validation is collected here without invoking emit.
 pub fn notes(front: Front, services: List(model.Service)) -> List(stop.Note) {
-  // 失敗の頁(0.14.3)も Page の検査(Frame・変数・Block の入力と引数・Service の引数・of)に通す
+  // Run standard page checks (frame, vars, block inputs/args, service args, `of`) on the failure page too.
   let checked = with_failure(front)
   list.flatten([
     shell_notes(front),
@@ -514,7 +513,7 @@ pub fn notes(front: Front, services: List(model.Service)) -> List(stop.Note) {
   ])
 }
 
-/// 検査と CSS・preview のために、失敗の頁を Page の並びの後ろに足した Front(route 表・門・shell の頁の表には使わない)。
+/// Appends the failure page to `pages` for validation, CSS, and preview (never used for routes, gates, or shell page lists).
 pub fn with_failure(front: Front) -> Front {
   case front.failure {
     Some(page) -> Front(..front, pages: list.append(front.pages, [page]))
@@ -522,11 +521,11 @@ pub fn with_failure(front: Front) -> Front {
   }
 }
 
-/// 第 45 条(0.14.3):失敗の頁の縛り。どの URL の失敗からでも API を読まずに中身を描けるよう、失敗の頁は
-/// `of: None`、placements は `Fixed`(`Live` でない)で Block は Service を読まない(`In = Nil`)、Page の Var は
-/// `Failure` と `CurrentRoute` だけ(`Origin`・`AuthOrigin` は Layout から受ける ── Page に置けないのは今の規則)。
-/// Layout は失敗の頁の外枠になるので、Layout の `Fixed` の Block も Service を読まない(Widget は読み、読めなければ
-/// その Widget を描かない。Layout の `Live` は今の規則が止める)。`Failure` は失敗の頁の外(Page・Layout)に置けない。
+/// Article 45: constraints on the failure page. It must render for any failing URL without calling
+/// the API: `of: None`, `Fixed` placements only (never `Live`) with `In = Nil` blocks, and only
+/// `Failure` / `CurrentRoute` page vars (`Origin` / `AuthOrigin` come from the Layout).
+/// Layout `Fixed` blocks must also avoid reading Services (Widgets may read and are skipped on error;
+/// Layout `Live` blocks are already forbidden). `Failure` cannot be used outside the failure page.
 fn failure_notes(front: Front) -> List(stop.Note) {
   let note = fn(context, detail, class) {
     stop.Note(
@@ -641,7 +640,7 @@ fn failure_notes(front: Front) -> List(stop.Note) {
         |> list.flat_map(fn(frame) { frame.placements })
         |> list.filter_map(fn(placement) {
           case placement {
-            // Layout の `Live` は今の規則が止める
+            // `Live` in a Layout is rejected by the existing rule.
             Fixed(live: Some(_), ..) -> Error(Nil)
             Fixed(block: name, ..) ->
               case reads_service(front.blocks, name) {
@@ -765,8 +764,8 @@ fn first_argument_literal(expression: glance.Expression) -> Option(String) {
   }
 }
 
-/// Area の flow の gap に書いた `css.Var(name)` の名が `[a-z0-9-]` でなければ止める
-/// (`;`・`}`・`)`・空白を生成の CSS に書かないため)。
+/// Rejects `css.Var(name)` names outside `[a-z0-9-]` in Area flow gaps (so `;`, `}`, `)`, or
+/// whitespace cannot be emitted into generated CSS).
 fn length_notes(front: Front) -> List(stop.Note) {
   let layout = #(
     "layout",
@@ -823,7 +822,7 @@ fn area_lengths(area: Area) -> List(Length) {
   }
 }
 
-/// `css.Var` の名が `[a-z0-9-]` だけで、空でないか(root の `sketch_css` と同じ規則)。
+/// Whether a `css.Var` name is non-empty and contains only `[a-z0-9-]`.
 pub fn valid_var_name(name: String) -> Bool {
   name != ""
   && list.all(string.to_utf_codepoints(name), fn(codepoint) {
@@ -1135,8 +1134,8 @@ fn shell_head(module: glance.Module) -> ShellHead {
   )
 }
 
-/// 任意の String の List の const(0.11.15)。`Error(False)` は無い、`Error(True)` は在るのに List の literal で
-/// ない・空でない String でない要素を持つ。
+/// Optional `List(String)` shell constant. `Error(False)` means absent; `Error(True)` means present
+/// but not a list literal of non-empty string literals.
 fn optional_shell_strings(
   module: glance.Module,
   name: String,
@@ -1157,8 +1156,8 @@ fn optional_shell_strings(
   }
 }
 
-/// 任意の String の const。`Error(False)` は無い(出さない)、`Error(True)` は在るのに
-/// 空でない String の定数でない(型違い・空文字)。
+/// Optional `String` shell constant. `Error(False)` means absent; `Error(True)` means present
+/// but not a non-empty string literal.
 fn optional_shell_string(
   module: glance.Module,
   name: String,
@@ -1178,8 +1177,8 @@ fn constant_string(module: glance.Module, name: String) -> Option(String) {
   |> option.then(fn(constant) { g.string_value(constant.value) })
 }
 
-/// Shell の `theme` の色。欄があって文字列の literal でなければ、第 26 条で止まる印の字(`#` で始まらない)
-/// を返す(0.12 段 C、Y2 柏木 P1-9:欄の不足(exit 3)ではなく literal でない(exit 4))。
+/// Reads a shell `theme` color. When the field is present but not a string literal, returns a
+/// sentinel value not starting with `#` so article 26 rejects it as exit 4 rather than exit 3.
 fn theme_string(
   theme: Option(glance.Constant),
   label: String,
@@ -1196,8 +1195,8 @@ fn theme_string(
   }
 }
 
-/// Shell の `theme.background_image`。`theme.Defaults` の `None` / `Some("<priv/static の path>")`
-/// を ""(無い)/ path にする。0.11 の形の文字列(`"none"` は無い)も読む。
+/// Reads `theme.background_image`: maps `None` / `Some("<priv/static path>")` to `""` / path.
+/// Also accepts the legacy string form where `"none"` means absent.
 fn theme_image(theme: Option(glance.Constant)) -> Option(String) {
   case
     theme
@@ -1404,8 +1403,8 @@ fn parse_from(expression: glance.Expression) -> From {
   }
 }
 
-/// 構成子の named field は名前で読み、positional field は未指定の field
-/// の宣言順へ割り当てる。混在した呼び出しでも named field は位置を消費しない。
+/// Reads constructor fields by name when labelled and assigns positional arguments to the
+/// remaining fields in declaration order. Mixed calls do not consume positional slots for named fields.
 fn constructor_field(
   expression: glance.Expression,
   name: String,
@@ -1751,7 +1750,7 @@ fn parse_component(unit: Unit) -> Result(Component, Nil) {
   ))
 }
 
-/// `after_send` の組。const が無ければ空、読めない組があれば unreadable。
+/// Parses `after_send` rows; returns empty if absent and marks `unreadable` if any row fails to parse.
 fn after_send_rows(module: glance.Module) -> #(List(AfterRow), Bool) {
   case public_named_constant(module, "after_send") {
     None -> #([], False)
@@ -1812,7 +1811,7 @@ fn then_of(expression: glance.Expression) -> Option(Then) {
   }
 }
 
-/// `notice: Some("..")` / `None`。読めなければ None(外側の Option)。
+/// Parses `notice: Some("..")` / `None`. Returns outer `None` if unreadable.
 fn notice_of(
   expression: glance.Expression,
   position: Int,
@@ -1872,8 +1871,8 @@ fn reloads_of(module: glance.Module) -> #(Option(Reloads), Bool) {
   }
 }
 
-/// view と module の関数の中の `<gen/live/x>.<口>(..)` の呼び出し。pipe(`v |> x.bind(F)`)の左は
-/// 第 1 引数に入るので、Field は残りの最初の引数で見る ── どちらでも Field の位置は同じ。
+/// Finds `<gen/live/x>.<op>(..)` calls across `view` and module functions. The LHS of a pipe
+/// (`v |> x.bind(F)`) becomes argument 1, so the `Field` sits in the same position either way.
 fn component_live_calls(module: glance.Module) -> List(LiveCall) {
   call_sites(module)
   |> list.filter_map(fn(call) {
@@ -1917,7 +1916,7 @@ fn is_upper_name(name: String) -> Bool {
   }
 }
 
-/// module だけで決まる形の検査(第 9・10・13・21 条)。
+/// Module-local shape checks for interactive components (articles 9, 10, 13, and 21).
 fn component_shape_notes(
   module: glance.Module,
   has_app: Bool,
@@ -1942,7 +1941,7 @@ fn component_shape_notes(
       <> " (article 10)",
     ]
   }
-  // 第 13 条:1 つの要素の属性の列に bind が 2 つ
+  // Article 13: two `bind` attributes on the same element.
   let double_bind =
     unit_expressions(module)
     |> list.flat_map(all_expressions)
@@ -1973,8 +1972,7 @@ fn component_shape_notes(
       }
     })
     |> list.unique
-  // 第 21 条:out を textarea / select / option の中に置く(直に・pipe で・変数や同じ module の関数を
-  // 通して)
+  // Article 21: `out` placed inside `textarea` / `select` / `option` (directly, via pipe, var, or local helper).
   let out_in_control = out_in_control(module)
   let out_note = case out_in_control {
     True -> [
@@ -1985,9 +1983,9 @@ fn component_shape_notes(
   list.flatten([app, calls_note, double_bind, out_note])
 }
 
-/// 第 21 条:`html.option` / `select` / `textarea`(と `_` 付き)の呼び出し・capture・pipe の中に、
-/// live の `out` の参照、`out` を含む値を束ねた変数、`out` に届く同じ module の関数が現れる。
-/// 変数は関数ごとに `let`・`use`・`case` の束ねを辿る(入れ子の Block と fn も)。
+/// Article 21: checks whether `html.option` / `select` / `textarea` (and `_` variants) contain a
+/// live `out` reference, a variable bound to one, or a local function reaching one (following
+/// `let`, `use`, `case`, nested blocks, and closures).
 fn out_in_control(module: glance.Module) -> Bool {
   let is_out = fn(expression) {
     case resolve_callee(expression, module.imports) {
@@ -2008,14 +2006,14 @@ fn out_in_control(module: glance.Module) -> Bool {
   placed_inside(module, is_out, is_control)
 }
 
-/// 第 44 条:★ の `html.form` / `form_` の中に interactive Component(`gen/interactive.<名>(..)`)を置く。HTML の
-/// parser は form の中の form を捨てるので、Component の欄は ★ の form に属し、runtime は送りを取れず ★ の form の
-/// method で送られる(GET なら本文が URL に載る)。この入れ子は 0.12.0 でも動いていない。直に・pipe で・変数で
-/// 置くのも、Component に届く関数(他の module の関数も、呼び合いを不動点まで)を通して置くのも辿る。
+/// Article 44: rejects interactive Components (`gen/interactive.<name>(..)`) placed inside app
+/// `html.form` / `form_`. HTML parsers drop nested `<form>` elements, which attaches component
+/// inputs to the outer form and breaks runtime submission (even leaking bodies into URLs on GET).
+/// Traces direct calls, pipes, variables, and cross-module functions to a fixed point.
 fn component_in_form_notes(face: String, units: List(Unit)) -> List(stop.Note) {
   let modules =
     list.map(units, fn(unit) { #(unit.path, g.in_order(unit.module)) })
-  // Component に届く関数の `<module の道>.<関数名>`
+  // `<module_path>.<fn_name>` of functions that reach a Component.
   let places = fn(module: glance.Module, reaching: List(String)) {
     fn(expression) {
       case resolve_callee(expression, module.imports) {
@@ -2058,7 +2056,7 @@ fn component_in_form_notes(face: String, units: List(Unit)) -> List(stop.Note) {
   })
 }
 
-/// `is_target` の式に届く同じ module の関数の名(呼び合いを不動点まで)。
+/// Same-module function names that reach `is_target` (computed to a fixed point over calls).
 fn reaching_functions(
   module: glance.Module,
   is_target: fn(glance.Expression) -> Bool,
@@ -2083,7 +2081,7 @@ fn reaching_functions(
   })
 }
 
-/// 式の中に `is_target` の式か、`names` の変数が現れる。
+/// Whether an expression contains `is_target` or references a variable in `names`.
 fn reaches(
   expression: glance.Expression,
   is_target: fn(glance.Expression) -> Bool,
@@ -2099,8 +2097,8 @@ fn reaches(
   })
 }
 
-/// `is_container` の呼び出し・capture・pipe の中に、`is_target` の式、それを含む値を束ねた変数、それに届く
-/// 同じ module の関数が現れる。変数は関数ごとに `let`・`use`・`case` の束ねを辿る(入れ子の Block と fn も)。
+/// Checks whether `is_container` calls/captures/pipes contain `is_target`, a variable bound to it,
+/// or a local function reaching it (tracking `let`, `use`, `case`, nested blocks, and closures).
 fn placed_inside(
   module: glance.Module,
   is_target: fn(glance.Expression) -> Bool,
@@ -2177,7 +2175,7 @@ fn placed_inside(
   })
 }
 
-/// 名の集まりを、足すものが無くなるまで広げる。
+/// Expands a set of names using `step` until no new names are added.
 fn fixpoint(names: List(String), step: fn(List(String)) -> List(String)) {
   let next = list.unique(list.append(names, step(names)))
   case list.length(next) == list.length(names) {
@@ -2186,7 +2184,7 @@ fn fixpoint(names: List(String), step: fn(List(String)) -> List(String)) {
   }
 }
 
-/// 関数の本体の文と、その中の Block・fn の文(入れ子まで)。
+/// Statements in a function body, recursively including nested blocks and anonymous functions.
 fn nested_statements(body: List(glance.Statement)) -> List(glance.Statement) {
   list.append(
     body,
@@ -2202,7 +2200,7 @@ fn nested_statements(body: List(glance.Statement)) -> List(glance.Statement) {
   )
 }
 
-/// pattern が束ねる変数の名。
+/// Variable names bound by a pattern.
 fn pattern_names(pattern: glance.Pattern) -> List(String) {
   case pattern {
     glance.PatternVariable(name: name, ..) -> [name]
@@ -2398,8 +2396,8 @@ fn parse_area(
   }
 }
 
-/// 寄せた Overlay の向き。側と揃えが構成子のリテラルでなければ None(中央に開く
-/// 今の Overlay のまま)。
+/// Orientation of an anchored overlay; returns `None` if side/align are not constructor literals
+/// (falling back to a centred overlay).
 fn parse_overlay_anchor(
   expression: glance.Expression,
 ) -> Option(OverlayAnchor) {
@@ -2572,8 +2570,8 @@ fn parse_grid_tracks(expression: glance.Expression) -> Option(GridTracks) {
   }
 }
 
-/// Area の `flow` を読む。`GridTracks` は `parse_grid_tracks` の側。gap が literal
-/// でも `style` の定数でもなく読めないときは None ── grid の CSS に flow の行を出さない。
+/// Parses Area `flow` (`GridTracks` is handled by `parse_grid_tracks`). Returns `None` if `gap` is
+/// neither a literal nor a `style` constant, omitting the flow row from generated grid CSS.
 fn parse_area_flow(
   expression: glance.Expression,
   lengths: List(#(String, Length)),
@@ -2607,7 +2605,7 @@ fn parse_bool(expression: glance.Expression) -> Option(Bool) {
   }
 }
 
-/// 長さの literal(`css.Px(8.0)`)か、`style` の定数(`style.s2`)。
+/// Length literal (`css.Px(8.0)`) or reference to a `style` constant (`style.s2`).
 fn parse_length_ref(
   expression: glance.Expression,
   lengths: List(#(String, Length)),
@@ -2625,7 +2623,7 @@ fn parse_length_ref(
   }
 }
 
-/// `style` の定数のうち長さになるもの。同じ module の別の定数を指すものも辿る。
+/// Length-valued constants in `style`, following aliases to other constants in the same module.
 fn style_lengths(unit: Unit) -> List(#(String, Length)) {
   let constants =
     g.in_order(unit.module).constants
@@ -2968,8 +2966,8 @@ fn variable_notes(
         duplicate_var_notes(front.face, page.module, page.vars, layout_scope),
         path_notes(front.face, page),
         origin_notes(front, page.module, page.vars),
-        // Layout の置き場(Widget)も Page の Var を受ける(resolve_page_service_args と同じ)。0.12 段 C:
-        // Layout の Block の Component の reloads の一覧が Page の `Query` を読むため、Layout の分も使った数に入れる
+        // Layout placements (Widgets) also receive page vars (same as `resolve_page_service_args`),
+        // and Layout Block Component reloads may read page `Query` vars, so count Layout usage too.
         unused_var_notes(
           front,
           page.module,
@@ -4004,8 +4002,8 @@ fn unit_violations(unit: Unit, components: List(Component)) -> List(Violation) {
     module.imports
     |> list.filter_map(fn(definition) {
       let imported = definition.definition.module
-      // 0.11.15 の lustre の禁則(`lustre/internals` の import と `attribute.class`・
-      // `attribute.style`・`element.element` の直呼び)は 0.12 で第 1 条に吸収した。
+      // Legacy Lustre restrictions (importing `lustre/internals` and direct `attribute.class` /
+      // `attribute.style` / `element.element` calls) are subsumed by article 1.
       let _ = imported
       Error(Nil)
     })
@@ -4283,8 +4281,7 @@ fn page_url(path: String) -> String {
   }
 }
 
-/// Page の route 表だけが使う URL。back の HTTP route は `{name}`、面の
-/// browser route は `:name` と表記が違うため、同じ page path からここで分ける。
+/// URL pattern used exclusively by frontend page route tables (`:name` params, vs `{name}` on backend HTTP routes).
 pub fn route_path(path: List(String)) -> String {
   case path {
     [] -> "/"
@@ -4429,8 +4426,8 @@ fn imported_module(
   }
 }
 
-/// unqualified に import した値の module の道と元の名。別名(`import m.{f as g}` の `g`)は元の名 `f` に
-/// 戻す ── 別名のまま返すと第 3 条ほかの名の照合を `{raw_text as rt}` の形で抜ける。
+/// Resolves an unqualified value import to `#(module_path, original_name)`. Unwraps aliases
+/// (`import m.{f as g}`) back to `f` so rule checks (e.g. article 3) cannot be bypassed via renaming.
 fn unqualified_value(
   imports: List(glance.Definition(glance.Import)),
   name: String,
@@ -4562,9 +4559,9 @@ fn clause_expressions(clause: glance.Clause) -> List(glance.Expression) {
   [body, ..option_to_list(guard)]
 }
 
-// ── 記述面と Css の条文(0.12 段 B、51 v6「生成器が止めるもの」)──────────────
+// ── Surface and CSS rules ─────────────────────────────────────────────────
 
-/// ★ の module の中の関数呼び出しと構成子の呼び出し(module は import から解いた道)。
+/// Function or constructor call inside app source (`module` is the resolved import path).
 type CallSite {
   CallSite(module: String, name: String, arguments: List(glance.Expression))
 }
@@ -4597,7 +4594,7 @@ fn call_sites(module: glance.Module) -> List(CallSite) {
   |> list.flat_map(all_expressions)
   |> list.filter_map(fn(expression) {
     case expression {
-      // pipe の右が関数の参照なら、左を第 1 引数にした呼び出し(`x |> el.static_sheet`)
+      // Pipe RHS referencing a function counts as a call with LHS as arg 1 (`x |> el.static_sheet`).
       glance.BinaryOperator(name: glance.Pipe, left: left, right: right, ..) ->
         case right {
           glance.Call(..) -> Error(Nil)
@@ -4610,8 +4607,8 @@ fn call_sites(module: glance.Module) -> List(CallSite) {
   })
 }
 
-/// 呼び出しでない参照(`list.map(xs, el.element)` のような関数の値)も第 3 条に掛ける。
-/// record update(`css.SentOk(..i, service: "x")`)の構成子は glance が字で持つので、ここで別に引く。
+/// Non-call references (e.g. `list.map(xs, el.element)`) are also checked under article 3.
+/// Record-update constructors (`css.SentOk(..i, service: "x")`) are stored as text by glance, so handle them separately.
 fn references(module: glance.Module) -> List(#(String, String)) {
   unit_expressions(module)
   |> list.flat_map(all_expressions)
@@ -4652,7 +4649,7 @@ fn is_lustre_module(path: String) -> Bool {
   || string.starts_with(path, "sketch/lustre/")
 }
 
-/// yumemi の `@internal` の口(生成物と yumemi の html / attr だけが呼ぶ)。
+/// Internal `yumemi` entry points restricted to generated output and `yumemi`'s own html/attr modules.
 fn is_internal_reference(path: String, name: String) -> Bool {
   case path, name {
     "yumemi/front/el", "element"
@@ -4707,13 +4704,13 @@ fn is_internal_reference(path: String, name: String) -> Bool {
   }
 }
 
-/// kit の module に ★ の記述面の条文(第 1・3・4・7・8・23〜25 条)を当てる(0.16.0)。`kit` は kit の名。
+/// Applies app surface rules (articles 1, 3, 4, 7, 8, and 23–25) to a kit module.
 pub fn kit_unit_notes(kit: String, unit: Unit) -> List(stop.Note) {
   surface_unit_notes(kit, unit)
 }
 
-/// 第 49 条(kit の形)の Gleam の側:kit の module が `el.static_src`・`el.static_sheet` を使う、
-/// または `css.Token` を字の literal で書く(アプリの CSS の変数の名を知ることになる)。
+/// Gleam-side checks for article 49 (kit shape): kits must not use `el.static_src`,
+/// `el.static_sheet`, or literal `css.Token` references (which assume app CSS variable names).
 pub fn kit_form_uses(unit: Unit) -> List(String) {
   let module = g.in_order(unit.module)
   let statics =
@@ -4746,8 +4743,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
   let conflict = fn(text) {
     stop.Note(class: stop.Conflict, text: where <> ": " <> text)
   }
-  // 第 1 条:lustre を import しない(0.12 段 C で例外は無くなった。面の `src/gen/` に手で置いた
-  // file も ★ として読む ── `source.load` が生成の印の無い `gen/` の file を残す)
+  // Article 1: forbid importing `lustre` (hand-written files in `src/gen/` without the generated header are also checked).
   let lustre =
     module.imports
     |> list.filter(fn(definition) {
@@ -4760,7 +4756,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
         <> " (article 1) — write ★ with el, html and attr of yumemi/front",
       )
     })
-  // 第 4 条:`@external` を書かない(FFI は `src/escapes/<name>.mjs` の名前付きの逃げ道だけ)
+  // Article 4: forbid `@external` (FFI must go through named escapes in `src/escapes/<name>.mjs`).
   let external =
     list.append(
       list.flat_map(module.functions, fn(definition) {
@@ -4789,7 +4785,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
         <> "; writing it in a dependency package stops too (article 46) (article 48)",
       )
     })
-  // 第 3 条:yumemi の @internal を呼ばない
+  // Article 3: forbid calling `yumemi` `@internal` helpers.
   let internal =
     references(module)
     |> list.unique
@@ -4809,7 +4805,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
   let literal_notes =
     list.flat_map(calls, fn(call) {
       case call.module, call.name, call.arguments {
-        // 第 7 条
+        // Article 7
         "yumemi/front/attr", "data", [name, ..]
         | "yumemi/front/attr", "aria", [name, ..]
         ->
@@ -4840,7 +4836,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
               }
             None -> []
           }
-        // 第 23 条
+        // Article 23
         "yumemi/front/css", "Hex", [value] ->
           case g.string_value(value) {
             Some(literal) ->
@@ -4858,7 +4854,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
               conflict("the css.Hex value is not a string literal (article 23)"),
             ]
           }
-        // 第 24 条
+        // Article 24
         "yumemi/front/css", "Token", [value] ->
           case g.string_value(value) {
             Some(literal) ->
@@ -4874,7 +4870,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
               }
             None -> []
           }
-        // 第 25 条
+        // Article 25
         "yumemi/front/css", "Mix", [_, _, percent] ->
           case int_literal(percent) {
             Some(value) if value < 0 || value > 100 -> [
@@ -4889,7 +4885,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
         _, _, _ -> []
       }
     })
-  // 第 8 条:1 つの要素の属性の列に同じ名の属性が静的に 2 つ
+  // Article 8: duplicate static attribute name on a single element.
   let duplicate_notes =
     unit_expressions(module)
     |> list.flat_map(all_expressions)
@@ -4913,7 +4909,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
         _ -> Error(Nil)
       }
     })
-  // 第 31・43 条:pipe・関数参照の static_sheet / static_src は literal の path として読めない
+  // Articles 31 and 43: piped or referenced `static_sheet` / `static_src` cannot be read as literal paths.
   let refs = references(module)
   let reference_notes =
     [#("static_sheet", "(article 31)"), #("static_src", "(article 43)")]
@@ -4952,7 +4948,7 @@ fn surface_unit_notes(face: String, unit: Unit) -> List(stop.Note) {
   ])
 }
 
-/// 属性の列の要素が `attr.<名>(..)` なら、出る属性の名(`data` / `aria` は literal の名から)。
+/// Returns the emitted attribute name for `attr.<name>(..)` (`data` / `aria` read their literal name).
 fn static_attribute_name(
   expression: glance.Expression,
   imports: List(glance.Definition(glance.Import)),
@@ -4995,7 +4991,7 @@ fn int_literal(expression: glance.Expression) -> Option(Int) {
   }
 }
 
-/// `[a-z][a-z0-9-]*`。
+/// `[a-z][a-z0-9-]*`.
 pub fn is_attribute_name(name: String) -> Bool {
   case string.to_graphemes(name) {
     [first, ..rest] ->
@@ -5007,7 +5003,7 @@ pub fn is_attribute_name(name: String) -> Bool {
   }
 }
 
-/// `[a-z0-9-]+`。
+/// `[a-z0-9-]+`.
 fn is_token_name(name: String) -> Bool {
   name != ""
   && list.all(string.to_graphemes(name), fn(char) {
@@ -5015,7 +5011,7 @@ fn is_token_name(name: String) -> Bool {
   })
 }
 
-/// `#` と 16 進 6 桁。
+/// `#` followed by 6 hex digits.
 pub fn is_hex_color(value: String) -> Bool {
   case string.to_graphemes(value) {
     ["#", ..digits] ->
@@ -5027,7 +5023,7 @@ pub fn is_hex_color(value: String) -> Bool {
   }
 }
 
-/// `el.static_sheet("..")` の literal の path(#(module, path))。
+/// Literal paths passed to `el.static_sheet("..")` as `#(module, path)`.
 fn static_sheet_paths(unit: Unit) -> List(#(String, String)) {
   call_sites(g.in_order(unit.module))
   |> list.filter_map(fn(call) {
@@ -5042,20 +5038,20 @@ fn static_sheet_paths(unit: Unit) -> List(#(String, String)) {
   })
 }
 
-// ── interactive Component の条文(0.12 段 C、51 v6 第 9〜22 条のうち面の source だけで決まるもの)──
+// ── Interactive component rules (articles 9–22 decidable from frontend source) ──
 
-/// Component の Service(`calls` の要素)の live module の名。
+/// Live module name for a component's `calls` target Service.
 pub fn live_module(target: CallTarget) -> String {
   naming.snake(call_target_name(target))
 }
 
-/// Component のタグ名(module 名の `_` を `-`)。
+/// HTML tag name for a component (`_` replaced with `-`).
 pub fn component_tag(component: Component) -> String {
   string.replace(naming.snake(last_segment(component.module)), "_", "-")
 }
 
-/// view が `calls` の順の Args(と任意の末尾の `with: With`)を受ける(第 11 条)。生成器はこの形の Component に
-/// だけ置く関数と表を出す。
+/// Whether `view` takes `Args` in `calls` order plus optional trailing `with: With` (article 11).
+/// Only components passing this shape receive generated placement functions and tables.
 pub fn view_ok(component: Component) -> Bool {
   let lives = list.map(component.calls, live_module)
   let params = case component.with_fields {
@@ -5092,7 +5088,7 @@ fn component_notes(front: Front) -> List(stop.Note) {
   let per_component =
     list.flat_map(front.components, fn(component) {
       let lives = list.map(component.calls, live_module)
-      // 第 11 条:view は calls の順の Args と、任意の末尾の `with: With`
+      // Article 11: `view` takes `Args` in `calls` order plus optional trailing `with: With`.
       let view_ok = view_ok(component)
       let view = case view_ok || component.calls == [] {
         True -> []
@@ -5102,7 +5098,7 @@ fn component_notes(front: Front) -> List(stop.Note) {
           <> " (article 11)",
         ]
       }
-      // 第 19 条:calls に無い Service の live を import しない
+      // Article 19: forbid importing `live` modules for Services not listed in `calls`.
       let foreign =
         component.live_imports
         |> list.filter(fn(live) { !list.contains(lives, live) })
@@ -5111,7 +5107,7 @@ fn component_notes(front: Front) -> List(stop.Note) {
           <> live
           <> " of a Service not in calls (article 19) — it would chain calls on the client"
         })
-      // 第 13・14 条:bind の Field は構成子の literal、List でない Field の 2 回目は emit が見る
+      // Articles 13 and 14: `bind` `Field` must be a constructor literal; duplicate non-List fields are checked in emit.
       let non_literal =
         component.live_calls
         |> list.filter(fn(call) {
@@ -5126,7 +5122,7 @@ fn component_notes(front: Front) -> List(stop.Note) {
           <> ": the Field is not a constructor literal (article 13)"
         })
         |> list.unique
-      // 第 22 条:With の欄に live の型・el.Element・el.Attribute・関数を入れない
+      // Article 22: forbid live types, `el.Element`, `el.Attribute`, and functions inside `With` fields.
       let with = case component.with_fields {
         Some(fields) ->
           fields
@@ -5188,7 +5184,7 @@ fn component_notes(front: Front) -> List(stop.Note) {
       ])
       |> list.map(note(component, _))
     })
-  // 第 18 条:2 つの Component のタグ名が重なる
+  // Article 18: duplicate HTML tag names across two Components.
   let tags = list.map(front.components, component_tag)
   let collisions =
     duplicated(tags)
@@ -5201,7 +5197,7 @@ fn component_notes(front: Front) -> List(stop.Note) {
           <> " (article 18)",
       )
     })
-  // 第 16 条:notice を書いた Component があるのに Layout の Block に el.notice が無い
+  // Article 16: a Component uses `notice`, but no Layout Block renders `el.notice`.
   let uses_notice =
     list.any(front.components, fn(component) {
       list.any(component.after_send, fn(row) {
@@ -5254,9 +5250,9 @@ fn el_is_custom_element_name(tag: String) -> Bool {
   )
 }
 
-/// With の欄の型(List・Option ほかの型引数を辿る)。同じ module の import(unqualified の型も)で解き、
-/// 同じ module の custom type の欄と型の別名は中まで辿る。別 module の record の中までは辿らない
-/// (51 v6 確認できなかったこと 16)。
+/// Inspects a `With` field type (recursing through `List`, `Option`, and other type args).
+/// Resolves imports (including unqualified types) and expands same-module custom type fields and
+/// type aliases; does not recurse into record definitions in other modules.
 fn forbidden_with_type(
   module: glance.Module,
   seen: List(String),
@@ -5280,7 +5276,7 @@ fn forbidden_with_type(
           }
         None -> False
       }
-      // 同じ module の型(record の欄・型の別名)は中まで辿る
+      // Recurse into same-module record fields and type aliases.
       let local = case alias, list.contains(seen, name) {
         None, False -> {
           let seen = [name, ..seen]
@@ -5311,7 +5307,7 @@ fn forbidden_with_type(
   }
 }
 
-/// unqualified に import した型(`import a/b.{type T}`・`{type T as U}`)の #(module の道, 元の名)。
+/// Resolves an unqualified type import (`import a/b.{type T}` or `{type T as U}`) to `#(module_path, original_name)`.
 fn unqualified_type(
   imports: List(glance.Definition(glance.Import)),
   name: String,
@@ -5329,13 +5325,13 @@ fn unqualified_type(
   |> option.from_result
 }
 
-/// unit の中の関数・構成子の参照の module の道(逃げ道の呼び出しの数え)。
+/// Module paths referenced by function/constructor expressions in `unit` (for counting escape-hatch calls).
 pub fn module_references(unit: Unit) -> List(String) {
   references(g.in_order(unit.module))
   |> list.map(fn(found) { found.0 })
 }
 
-/// `el.static_src("..")` の literal の path(#(module, path))。
+/// Literal paths passed to `el.static_src("..")` as `#(module, path)`.
 pub fn static_src_paths(unit: Unit) -> List(#(String, String)) {
   call_sites(g.in_order(unit.module))
   |> list.filter_map(fn(call) {
@@ -5350,7 +5346,7 @@ pub fn static_src_paths(unit: Unit) -> List(#(String, String)) {
   })
 }
 
-/// Component を置く Block(`gen/interactive.<名>(..)` を呼ぶ Block)。第 17 条の一覧の読みの検査に使う。
+/// Blocks that place `component` (via `gen/interactive.<name>(..)`), used for article 17 list-read checks.
 pub fn placing_blocks(front: Front, component: Component) -> List(Block) {
   let name = naming.snake(last_segment(component.module))
   front.blocks
@@ -5362,7 +5358,7 @@ pub fn placing_blocks(front: Front, component: Component) -> List(Block) {
   })
 }
 
-/// Block を載せる Page と、その Page の Var(Layout の Block なら全 Page、Var は Layout の分も)。
+/// Pages hosting `block` paired with their visible `Var`s (Layout blocks cover all pages and include Layout vars).
 pub fn block_pages(front: Front, block: Block) -> List(#(Page, List(Var))) {
   let in_layout =
     list.contains(

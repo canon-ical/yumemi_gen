@@ -1,8 +1,8 @@
-// yumemi-016-i1 ── workerd の前に置く縁の Worker(Cloudflare の縁の代わり)。fixture の wrangler.jsonc 2 本の `routes` を env `ROUTES`
-// (JSON、`[{pattern, worker}]`)で受け、要求の host と path に当たる route の Worker(`APP` か `FACE`)へ渡す。面の Worker に当たった
-// GET・HEAD は wrangler の `assets`(既定の worker より先に配る)と同じく、先に静的な file の置き場(`ASSETS`、disk の service)を引く。
-// 当たる route の無い要求は 404 `no route`(Cloudflare の zone の外)。
-// host `edge.test` の `/__i1/scheduled?cron=<式>&at=<ms>` は app の Worker の `scheduled`(service binding の `scheduled()`)を起こす。
+// Edge Worker placed in front of workerd (simulating Cloudflare edge routing). Receives `routes` from
+// the two fixture `wrangler.jsonc` files via `ROUTES` (`[{pattern, worker}]`) and forwards to `APP` or `FACE`.
+// GET/HEAD hits to the face Worker first check static assets (`ASSETS`, disk service), matching wrangler `assets` precedence.
+// Requests matching no route return 404 `no route`.
+// Requests to host `edge.test` at `/__i1/scheduled?cron=<expr>&at=<ms>` invoke the app Worker's `scheduled()` binding.
 import { pickRoute } from './yumemi_016_i1_routes.mjs';
 
 export default {

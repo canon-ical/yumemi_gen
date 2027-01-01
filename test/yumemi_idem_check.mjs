@@ -1,8 +1,8 @@
-// yumemi-idem(0.13)── 冪等キーを子の node で回す。`yumemi_idem_test_ffi.mjs` が `node test/yumemi_idem_check.mjs <which>`
-// で走らせ、1 行 1 件の ok / NG を出す。
-// `server`:入口(http の execute)と runtime を、取引の付いた偽の DB(一意の制約・commit の後に応答を捨てる形・並んだ 2 本)で回す。
-// `client`:interactive の送りを偽の DOM で回す(キーを作る・保つ・捨てる、503 で失敗の After に移らない、file の欄は上げ直さない)。
-// `purge`:cron の古い行の消し(保持期間の既定と env)。
+// Tests idempotency keys in a child Node process. Invoked by `yumemi_idem_test_ffi.mjs` as
+// `node test/yumemi_idem_check.mjs <which>`, printing one ok / NG line per check.
+// `server`: runs http execute and runtime with a transactional mock DB (unique constraint, drop-after-commit, concurrent race).
+// `client`: runs interactive form submission with a fake DOM (key generation/retention/reset, keeping inputs on 503, reusing uploaded files).
+// `purge`: checks cron retention defaults and env override.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
@@ -13,10 +13,10 @@ async function server() {
   const step = await import("../build/dev/javascript/yumemi/yumemi/step.mjs");
   const verb = await import("../build/dev/javascript/yumemi/yumemi/verb.mjs");
 
-  // 偽の DB。transaction は写しに当てて全部通れば入れ替える(1 文でも落ちれば何も残らない)
+  // Mock DB: transactions apply to a snapshot and commit atomically (any error rolls everything back).
   const data = { notes: [], rejects: [], idem: new Map(), audit: 0 };
   const log = [];
-  // verb/create_flaky の transaction を業務の一意の制約で落とす回数(★ の db_error が走らせ直す形)
+  // Number of times `verb/create_flaky` throws a unique constraint error (simulating retry via `db_error` hook).
   let flaky = 0;
   const clone = (d) => ({ notes: [...d.notes], rejects: [...d.rejects], idem: new Map(d.idem), audit: d.audit });
   const unique = () => Object.assign(new Error('duplicate key value violates unique constraint "idempotency_pkey"'), { code: "23505", constraint: "idempotency_pkey" });
@@ -24,7 +24,7 @@ async function server() {
     switch (key) {
       case "framework/idempotency_find": {
         const row = d.idem.get(params[0] + "\u0000" + params[1]);
-        // jsonb は driver が値に読む
+        // Drivers decode jsonb columns into JS values.
         return row ? [{ request_hash: row.request_hash, result: JSON.parse(row.result) }] : [];
       }
       case "framework/idempotency_record":
@@ -45,7 +45,7 @@ async function server() {
         d.notes.push({ id: params[0], title: params[1], order });
         return [{ id: params[0], title: params[1], order }];
       }
-      // 生成の `create_<entity>_idempotency_order` と同じ:記録の本文の印($3)を作った行の order の字に替える
+      // Mirrors generated `create_<entity>_idempotency_order`: replaces placeholder ($3) in the recorded body with the row's order.
       case "verb/create_ordered_idempotency_order": {
         const row = d.idem.get(params[0] + "\u0000" + params[1]);
         const note = d.notes.find((x) => x.id === params[3]);
@@ -58,8 +58,8 @@ async function server() {
     throw new Error("unknown key " + key);
   }
   const outage = () => Object.assign(new Error("Server error (HTTP status 503): dleam: database unavailable"), { connector: "neon", status: 503 });
-  // mode.drop:transaction は commit してから応答を捨て(DB に届かない 503)、その要求の後の文も届かない
-  // mode.hold:最初の transaction を、次の transaction が commit するまで待たせる(並んだ 2 本)
+  // mode.drop: commits the transaction then drops the response (503) and fails subsequent queries on that request.
+  // mode.hold: delays the first transaction until the second transaction commits (simulating two concurrent requests).
   function database(mode = {}) {
     let down = false;
     return {
@@ -83,9 +83,9 @@ async function server() {
     };
   }
 
-  class NoteCreated { constructor(id, title, order) { this.id = id; this.title = title; if (order !== undefined) this.order = order; } }
-  class Root { constructor(at, seed) { this.at = at; this.seed = seed; } }
-  class Args { constructor(title) { this.title = title; } }
+  const NoteCreated$NoteCreated = (id, title, order) => (order !== undefined ? { id, title, order } : { id, title });
+  const Root$Root = (at, seed) => ({ at, seed });
+  const Args$Args = (title) => ({ title });
   const tagged = (tag) => ({ tag });
   const c = {
     tag: (value) => value?.tag,
@@ -101,7 +101,7 @@ async function server() {
     if (args.title === "reject") return step.reject(stage("reject_note", { title: args.title }), tagged("rejected"));
     return step.apply(stage(verbName, { title: args.title }), (created) => step.done(created));
   };
-  const service = (name, effect, verbName) => ({ name, module: { effect: tagged(effect), service: { allow: [] }, Args, logic: logic(verbName) }, root: { Root } });
+  const service = (name, effect, verbName) => ({ name, module: { effect: tagged(effect), service: { allow: [] }, Args$Args, logic: logic(verbName) }, root: { Root$Root } });
   const records = {
     note_create: service("note_create", "write", "create_note"),
     note_ordered: service("note_ordered", "write", "create_ordered"),
@@ -113,20 +113,18 @@ async function server() {
     boundaries: new Set(), relationDecoders: {}, phaseModules: {}, encoders: {}, carried: {}, reads: {}, subjects: [],
     verbs: { create_note: create("note", "verb/create_note"), create_flaky: create("note", "verb/create_flaky"), create_ordered: create("ordered", "verb/create_ordered"),
       reject_note: { key: "verb/reject_note", params: [["f", "title", null]] } },
-    drafts: { note: { NoteCreated } },
+    drafts: { note: { NoteCreated$NoteCreated } },
   });
-  class Ok { constructor(value) { this[0] = value; } }
-  class Er { constructor(value) { this[0] = value; } }
-  // ★ の db_error:業務の一意の制約で落ちた書きを、同じ要求の中で走らせ直す(取り合いに負けた側の受け)
+  // App `db_error` hook: retries a write that lost a race on a business unique constraint within the same request.
   const hooks = {
     async db_error(s, error, x) {
       if (error.constraint !== "note_title_key") return undefined;
       return x.outcomeResponse(s, await x.invoke({ ...s, trace: [...s.trace] }));
     },
   };
-  const h = http({ c, registry: [], attached: [], Ok, Error: Er, hosts: {}, runtime: rt, roles: {}, ports: {}, accepted: {}, args: {}, hooks });
+  const h = http({ c, registry: [], attached: [], hosts: {}, runtime: rt, roles: {}, ports: {}, accepted: {}, args: {}, hooks });
 
-  // request_hash の鍵(0.13.2)。既定の env は今の鍵だけ
+  // `request_hash` HMAC keys. Default env holds only the current key.
   const KEY_A = "test-hash-key-A-0123456789abcdef0123456789";
   const KEY_B = "test-hash-key-B-fedcba9876543210fedcba9876";
   const keyed = { IDEMPOTENCY_HASH_KEY: KEY_A };
@@ -139,7 +137,7 @@ async function server() {
     if (key !== undefined) headers.set("idempotency-key", key);
     const request = new Request("https://api.test/api/notes", { method: "POST", headers, body: JSON.stringify({ title }) });
     const record = records[service];
-    const s = { request, env, db, trace: [], setCookies: [], record, args: new Args(title), rawArgs: { title },
+    const s = { request, env, db, trace: [], setCookies: [], record, args: Args$Args(title), rawArgs: { title },
       resolved: party ? { party } : null, clauses: [], at: "2026-10-13T00:00:00.000Z", seed: "seed-" + ++seeds };
     const response = await h.execute(s);
     return { status: response.status, body: await response.text(), replayed: response.headers.get("idempotency-replayed") === "true" };
@@ -147,7 +145,7 @@ async function server() {
   const rows = () => data.notes.length;
   const reset = () => { data.notes.length = 0; data.rejects.length = 0; data.idem.clear(); data.audit = 0; log.length = 0; };
 
-  // (a) 同じキー・同じ本文の 2 回:行が 1 つ、応答が同じ
+  // (a) Same key, same body twice: one row created, identical replayed response.
   const first = await post({ title: "hello", key: "k-1" });
   const tx = log.find((x) => x.startsWith("tx:"));
   check("a: the record goes first in the write's transaction", tx?.startsWith("tx:framework/idempotency_record,verb/create_note,"), tx);
@@ -160,19 +158,19 @@ async function server() {
   const stored = JSON.parse([...data.idem.values()][0].result);
   check("a: the record holds the response's status and body only", JSON.stringify(Object.keys(stored).sort()) === '["body","status","type"]' && stored.body === first.body, stored);
 
-  // (b) 同じキー・違う本文は 409、行は増えない
+  // (b) Same key, different body: 409 conflict, no new row.
   const other = await post({ title: "changed", key: "k-1" });
   check("b: same key, other body: 409 idempotency_conflict", other.status === 409 && JSON.parse(other.body).code === "idempotency_conflict", other);
   check("b: no new row", rows() === 1, data.notes);
 
-  // (c) キー無しは今のまま:2 回で 2 行、引きも記録も無い
+  // (c) Without a key: unchanged behavior (two rows, no idempotency reads/writes).
   reset();
   await post({ title: "plain" });
   await post({ title: "plain" });
   check("c: without a key two posts make two rows", rows() === 2, data.notes);
   check("c: without a key nothing reads or writes the idempotency table", !log.some((x) => x.includes("idempotency")), log);
 
-  // (d) commit の後に応答を捨てた(DB に届かない 503)要求の再投稿は 1 件
+  // (d) Dropped response after commit (503): retry returns the single committed row.
   reset();
   const lost = await post({ title: "lost", key: "k-lost", db: database({ drop: true }) });
   check("d: the lost response is 503 upstream_unavailable", lost.status === 503 && JSON.parse(lost.body).code === "upstream_unavailable", lost);
@@ -181,7 +179,7 @@ async function server() {
   check("d: the retry answers 200 with the committed note", retry.status === 200 && JSON.parse(retry.body).id === data.notes[0].id && retry.replayed, retry);
   check("d: still one row", rows() === 1, data.notes);
 
-  // 並んで来た 2 本:1 本目の transaction を 2 本目の commit まで待たせる。1 本目は一意の制約で落ち、2 本目の応答を返す
+  // Two concurrent requests: hold the first transaction until the second commits; the first hits the unique constraint and replays.
   reset();
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -194,13 +192,13 @@ async function server() {
   check("race: one row", rows() === 1, data.notes);
   check("race: both answer 200 with the same body", fast.status === 200 && late.status === 200 && late.body === fast.body && late.replayed, [fast, late]);
 
-  // party で引く:同じキーを別の party が送っても他人の記録は返らない
+  // Scoped by party: another party sending the same key does not receive the first party's record.
   reset();
   const mine = await post({ title: "mine", key: "k-shared", party: "party-a" });
   const theirs = await post({ title: "mine", key: "k-shared", party: "party-b" });
   check("party: another party with the same key gets its own write", !theirs.replayed && theirs.status === 200 && JSON.parse(theirs.body).id !== JSON.parse(mine.body).id && rows() === 2, [mine, theirs]);
 
-  // 業務の失敗(書き無し)は記録しない。断り(断りの verb を書く)は断りの応答を記録し、再投稿で断りの行は増えない
+  // Business failures without a write are not recorded. Rejections (writing a reject verb) record their 422 response without duplicating rows on retry.
   reset();
   const empty = await post({ title: "", key: "k-empty" });
   check("fail: a business failure without a write answers 422 and records nothing", empty.status === 422 && data.idem.size === 0, [empty, data.idem.size]);
@@ -209,7 +207,7 @@ async function server() {
   check("reject: the refusal is recorded in its own transaction", log.some((x) => x === "tx:framework/idempotency_record,verb/reject_note,framework/audit,framework/audit,framework/audit,framework/audit,framework/audit,framework/audit"), log.filter((x) => x.startsWith("tx:")));
   check("reject: the retry answers the same 422 and writes no second refusal", refused.status === 422 && refusedAgain.body === refused.body && refusedAgain.replayed && data.rejects.length === 1, [refused, refusedAgain, data.rejects]);
 
-  // DB が RETURNING で埋めた欄(並びの order)は、作る文の後の 1 文が同じ transaction で記録に埋める(r2)
+  // Fields populated by DB RETURNING (e.g. `order`) are patched into the recorded body inside the same transaction.
   reset();
   await post({ title: "x" });
   const ordered = await post({ service: "note_ordered", title: "ordered", key: "k-order" });
@@ -218,7 +216,7 @@ async function server() {
   check("order: the answer carries the database's order", JSON.parse(ordered.body).order === 2, ordered);
   check("order: the record's order is filled in the write's transaction, after the create", orderedTx?.startsWith("tx:framework/idempotency_record,verb/create_ordered,verb/create_ordered_idempotency_order,"), orderedTx);
   check("order: the record equals the answer at commit, so nothing repairs it after", !log.includes("framework/idempotency_repair") && orderedAgain.replayed && orderedAgain.body === ordered.body, [log, orderedAgain]);
-  // commit の後に応答を失った(同じ要求の引き直しも届かない)形:再投稿は DB の order を返す
+  // Response lost after commit (in-request lookup also fails): retry returns the DB-assigned order.
   reset();
   await post({ title: "x" });
   await post({ title: "y" });
@@ -226,27 +224,27 @@ async function server() {
   const orderRetry = await post({ service: "note_ordered", title: "ordered lost", key: "k-order-lost" });
   check("order: after a lost response the retry replays the database's order", orderLost.status === 503 && orderRetry.replayed && JSON.parse(orderRetry.body).order === 3 && data.notes.filter((x) => x.title === "ordered lost").length === 1, [orderLost, orderRetry, data.notes]);
 
-  // 読みの Service はキーを見ない、形の外れたキーは 400
+  // Read Services ignore the key; malformed keys return 400.
   reset();
   await post({ service: "note_peek", title: "peek", key: "k-read" });
   check("read: a read Service ignores the key", !log.some((x) => x.includes("idempotency")), log);
   const bad = await post({ title: "bad", key: "x".repeat(256) });
   check("key: a malformed key is 400 on idempotency_key", bad.status === 400 && JSON.parse(bad.body).field === "idempotency_key" && rows() === 1, bad);
 
-  // 匿名(party も browser も無い)は 1 つの枠で引く
+  // Anonymous callers (no party or browser mark) share a single bucket.
   reset();
   const anon = await post({ title: "anon", key: "k-anon", party: null });
   const anonAgain = await post({ title: "anon", key: "k-anon", party: null });
   check("anonymous: replays within the anonymous party", anonAgain.replayed && anonAgain.body === anon.body && [...data.idem.keys()][0] === "anonymous\u0000k-anon", [...data.idem.keys()]);
 
-  // ★ の db_error が落ちた書きを走らせ直す:取り消された 1 本目の記録の代わりに、走らせ直した書きの transaction が記録を持つ
+  // App `db_error` retry: the retried transaction records the key in place of the rolled-back first attempt.
   reset();
   flaky = 1;
   const rerun = await post({ service: "note_flaky", title: "rerun", key: "k-rerun" });
   const rerunAgain = await post({ service: "note_flaky", title: "rerun", key: "k-rerun" });
   check("rerun: the hook's second run records in its own transaction, the retry is replayed", rerun.status === 200 && data.idem.has("party-a\u0000k-rerun") && rerunAgain.replayed && rerunAgain.body === rerun.body && rows() === 1, [rerun, rerunAgain, log.filter((x) => x.startsWith("tx:"))]);
 
-  // ── 鍵付きの request_hash(0.13.2)──────────────────────────────────────
+  // ── Keyed request_hash ───────────────────────────────────────────────────
   const hex = (bytes) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
   const enc = new TextEncoder();
   const sha = async (text) => hex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
@@ -254,11 +252,11 @@ async function server() {
     const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
     return "h1:" + hex(await crypto.subtle.sign("HMAC", key, enc.encode(text)));
   };
-  // canonical な欄の JSON(欄が 1 つなら JSON.stringify と同じ)
+  // Canonical JSON of args (identical to JSON.stringify for a single field).
   const input = (service, title) => service + "\n" + JSON.stringify({ title });
   const hashOf = (key) => data.idem.get("party-a\u0000" + key)?.request_hash;
 
-  // (c) 記録の値は鍵の HMAC に印 h1:。鍵の無い SHA-256 と一致しない。鍵を替えると値が替わる。binding と素の字は同じ値
+  // (c) Stored value is HMAC prefixed with `h1:` (differs from plain SHA-256, changes with key, matches Secret Store binding).
   reset();
   await post({ title: "secret 090-1234-5678", key: "k-h1" });
   await post({ title: "secret 090-1234-5678", key: "k-h2", env: { IDEMPOTENCY_HASH_KEY: KEY_B } });
@@ -272,7 +270,7 @@ async function server() {
   const record = JSON.stringify([...data.idem.values()]);
   check("hmac: no record holds the key or the body's value in the hash", !record.includes(KEY_A) && !record.includes(KEY_B) && ![...data.idem.values()].some((x) => x.request_hash.includes("090")), record);
 
-  // (a)(b) 鍵付きでも同じ本文は replay、違う本文は 409
+  // (a)(b) Keyed hashing still replays identical bodies and rejects mismatched bodies with 409.
   reset();
   const keyedFirst = await post({ title: "same", key: "k-same" });
   const keyedAgain = await post({ title: "same", key: "k-same", env: { IDEMPOTENCY_HASH_KEY: { get: async () => KEY_A } } });
@@ -280,7 +278,7 @@ async function server() {
   check("hmac a: same key, same body replays", keyedAgain.replayed && keyedAgain.body === keyedFirst.body && rows() === 1, [keyedFirst, keyedAgain]);
   check("hmac b: same key, other body is 409", keyedOther.status === 409 && JSON.parse(keyedOther.body).code === "idempotency_conflict" && rows() === 1, keyedOther);
 
-  // (d) 鍵の無い env:キーを持つ書きは 503 unavailable で何も書かない。キーの無い書き・読みは通る。log は binding の名だけ
+  // (d) Missing key: keyed writes return 503 unavailable without writing; unkeyed writes and reads still run; log names binding only.
   for (const [label, env] of [["no key", {}], ["empty", { IDEMPOTENCY_HASH_KEY: "" }], ["short", { IDEMPOTENCY_HASH_KEY: "short-key" }],
     ["store returns null", { IDEMPOTENCY_HASH_KEY: { get: async () => null } }], ["store throws", { IDEMPOTENCY_HASH_KEY: { get: async () => { throw new Error("secret not found"); } } }],
     ["only the previous key", { IDEMPOTENCY_HASH_KEY_PREVIOUS: KEY_A }]]) {
@@ -296,7 +294,7 @@ async function server() {
     check(`missing key (${label}): a write without a key and a read with one still run`, plain.status === 200 && peek.status === 200 && rows() === 2 && data.idem.size === 0, [plain, peek]);
   }
 
-  // (e) 鍵の差し替え:前の鍵で記録した行に、新しい鍵 + PREVIOUS で replay・違う本文は 409。PREVIOUS が無ければ 409(2 件目の書きにならない)
+  // (e) Key rotation: records written under the previous key replay with current + PREVIOUS and conflict with 409 if PREVIOUS is absent.
   reset();
   logged.length = 0;
   const oldKeyed = await post({ title: "rotate", key: "k-rotate" });
@@ -314,7 +312,7 @@ async function server() {
   const shortPrevious = await post({ title: "rotate", key: "k-rotate", env: { IDEMPOTENCY_HASH_KEY: KEY_B, IDEMPOTENCY_HASH_KEY_PREVIOUS: "short" } });
   check("rotate: a short previous key is not used and is logged by name", shortPrevious.status === 409 && rows() === 2 && logged.some((x) => x.includes('"binding":"IDEMPOTENCY_HASH_KEY_PREVIOUS"') && x.includes('"reason":"short"')), [shortPrevious, logged]);
 
-  // (f) 0.13.1 の形の行(印の無い SHA-256)への再投稿:同じ本文は replay、違う本文は 409。どちらも 2 件目の書きにならない
+  // (f) Legacy unprefixed SHA-256 rows replay on matching body and return 409 on mismatch without creating duplicate writes.
   reset();
   const legacyResult = { status: 200, type: "application/json", body: JSON.stringify({ id: "legacy-1", title: "legacy" }) };
   data.notes.push({ id: "legacy-1", title: "legacy" });
@@ -419,7 +417,7 @@ async function client() {
   await submit("note_list");
   check("a read send carries no key", sent.length === before + 1 && sent[before].key === null, sent[before]);
 
-  // file の欄がある書き:上げた File の key を保ち、再送では上げ直さない(上げ口は上げるたびに新しい key を返す)
+  // Write with a file field: retains uploaded File key so retries do not re-upload (the mock upload endpoint mints a new key per call).
   let blobs = 0;
   const upload = () => replies.push({ status: 200, value: { key: `blob/${++blobs}` } });
   Component.yumemiSpec.services.note_create.args.push({ name: "image", wire: "text", blob: true });

@@ -1,4 +1,4 @@
-// yumemi-012-y5 ── runtime(`yumemi/server/http.mjs`)と送り手(`yumemi/front/pageview.mjs`)を node で起こす。
+// Exercises the HTTP runtime (`yumemi/server/http.mjs`) and pageview sender (`yumemi/front/pageview.mjs`) in Node.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -14,36 +14,34 @@ function node(code) {
 
 const built = (file) => JSON.stringify(path.resolve("build/dev/javascript/yumemi/yumemi", file));
 
-// 申告(2 種)・同意(3 種)・session の読み・期間の切れた申告・要件と役の 403 の本文・数える口の受け口
+// Declarations (2 kinds), consents (3 kinds), session reads, expired declarations, 403 bodies for requirements and roles, and the pageview receiver.
 export function runtime_checks() {
   return node(`
 import { http } from ${built("server/http.mjs")};
-import { Declared, Consented, ConsentedFor } from ${built("require.mjs")};
+import { Result$isOk, Result$Ok$0, Result$Error$0 } from ${built("../gleam.mjs")};
+import { Option$isNone, Option$isSome, Option$Some$0 } from ${built("../../gleam_stdlib/gleam/option.mjs")};
+import { Requirement$Declared, Requirement$Consented, Requirement$ConsentedFor } from ${built("require.mjs")};
 const snake = (name) => name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 const tag = (v) => v?.__tag ?? snake(v.constructor.name);
 const list = (items) => items;
 const t = (name) => ({ __tag: name });
-class Ok { constructor(v) { this[0] = v; } }
-class Err { constructor(v) { this[0] = v; } }
-class Fail {}
-class Accepted {}
 const runs = [];
 const anyone = [{ who: t("anyone"), at: t("any_phase"), owner: t("no_owner") }];
 const service = (name, requires, args = []) => ({
   name, method: "GET", path: "/api/" + name,
-  module: { effect: t("read"), service: { allow: anyone }, requires: list(requires), Args: class { constructor(...v) { this.values = v; } } },
+  module: { effect: t("read"), service: { allow: anyone }, requires: list(requires), Args$Args: (...v) => ({ values: v }) },
   args,
 });
 const invoked = [];
 const registry = [
   { name: "pv_record", method: "POST", path: "/api/pv_record",
     module: { effect: t("write"), service: { allow: [{ who: t("anyone"), at: t("any_phase"), owner: t("no_owner") }] }, requires: [],
-      Args: class { constructor(...v) { this.values = v; } } } },
-  service("adult_only", [new Declared("adult")]),
-  service("terms_only", [new Consented("terms")]),
-  service("handling_only", [new Consented("handling")]),
-  service("identity_x", [new ConsentedFor("identity", () => "x")]),
-  service("identity_y", [new ConsentedFor("identity", () => "y")]),
+      Args$Args: (...v) => ({ values: v }) } },
+  service("adult_only", [Requirement$Declared("adult")]),
+  service("terms_only", [Requirement$Consented("terms")]),
+  service("handling_only", [Requirement$Consented("handling")]),
+  service("identity_x", [Requirement$ConsentedFor("identity", () => "x")]),
+  service("identity_y", [Requirement$ConsentedFor("identity", () => "y")]),
 ];
 const attached = [
   { name: "declare_adult", method: "POST", path: "/api/declare/adult", who: "anyone" },
@@ -56,14 +54,12 @@ const sessions = {
     consents: [{ kind: "use" }, { kind: "handling" }, { kind: "identity", subject: "x" }] },
 };
 const h = http({
-  Ok, Error: Err, registry, attached,
-  c: { tag, encode: (x) => x, toList: (x) => x, text: (x) => String(x), scalar: {}, parse: (_k, v) => v,
-    None: class { constructor() { this.none = true; } }, Some: class { constructor(v) { this[0] = v; } } },
+  registry, attached,
+  c: { tag, encode: (x) => x, toList: (x) => x, text: (x) => String(x), scalar: {}, parse: (_k, v) => v },
   runtime: {
     resolveSession: async (_db, cookie) => sessions[cookie] ?? null,
     invoke: async (s) => { invoked.push({ name: s.record.name, args: s.args, browser: s.browser?.id ?? null, clauses: s.clauses }); return [{ ok: true }]; },
     run: async (_db, key, params) => { runs.push([key, params]); return []; },
-    step: { Fail, Accepted },
   },
   entryCredential: () => t("session"),
   hosts: { www: "WWW_HOST", plain: "PLAIN_HOST", svc: "SVC_HOST" },
@@ -96,10 +92,10 @@ async function call(method, p, { cookie, body, headers = {}, at, host = "www.exa
     headers: { origin: "https://" + host, ...(cookie ? { cookie } : {}), ...headers } });
   let r = await h.host({ request, env, db: {}, at }, entries);
   for (const stage of [h.route, h.origin, h.browser, h.admit, h.resolve, h.subject, h.decode, h.judge]) {
-    if (!(r instanceof Ok)) break;
-    r = await stage(r[0]);
+    if (!Result$isOk(r)) break;
+    r = await stage(Result$Ok$0(r));
   }
-  const response = r instanceof Ok ? await h.execute(r[0]) : r[0];
+  const response = Result$isOk(r) ? await h.execute(Result$Ok$0(r)) : Result$Error$0(r);
   const text = await response.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
@@ -175,7 +171,7 @@ r = await call("POST", "/s/_yumemi/pageviews", { host: "svc.example", cookie: ad
 const got = invoked.at(-1);
 check("to_service invokes the Service with Args from the fields", r.status === 202 && got?.name === "pv_record"
   && got.args.values[0] === sent.id && got.args.values[1] === "initial" && got.args.values[3] === "/article/a"
-  && got.args.values[4].none === true && got.args.values[5][0] === "ig_1"
+  && Option$isNone(got.args.values[4]) && Option$isSome(got.args.values[5]) && Option$Some$0(got.args.values[5]) === "ig_1"
   && /^[0-9a-f]{32}$/.test(got.browser) && got.clauses.length === 1, got);
 const calls = invoked.length;
 r = await call("POST", "/s/_yumemi/pageviews", { host: "svc.example", body: event(), headers: { "content-type": "application/json", "user-agent": "Googlebot" } });
@@ -184,7 +180,7 @@ check("declaration adds to the same mark", runs.at(-1)[1][0] === markId && same(
 `);
 }
 
-// 送り手:偽の window で、頁の読み込みで 1 回・reload・prerender・client の遷移(navigatesuccess)・fragment
+// Sender: using a fake window, verifies initial load, reload, prerender, client navigation (`navigatesuccess`), and fragment changes.
 export function sender_checks() {
   return node(`
 const sent = [];
@@ -276,8 +272,8 @@ check("prerender waits for activation", waited && sent.length === 1 && sent[0].b
 `);
 }
 
-// framework・runtime・生成器・README に adult の綴りが残っていないか(fixture と test の app の値は除く)。
-// 段 B の Y4 の持ち場(`yumemi/front/navigate.mjs` と README の「Client navigation」の節)は Y4 が書き換えるので見ない
+// Check that no hardcoded `adult` spellings remain in the framework, runtime, generator, or README (excluding fixtures and test apps).
+// Client navigation (`yumemi/front/navigate.mjs` and the README "Client navigation" section) is skipped here.
 export function adult_spellings() {
   const hits = [];
   const walk = (dir) => {
@@ -299,13 +295,19 @@ export function adult_spellings() {
   return hits.join("\n");
 }
 
-// 門(fixture cms の生成 `gate.mjs`):宣言した任意の同意・申告・条件つきの redirect・CSP・印・失敗の文言
+// Gate (generated `gate.mjs` from the cms fixture): declared consents, declarations, conditional redirects, CSP, mark meta tag, and error responses.
 export function gate_checks() {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "yumemi-y5-gate-"));
-  fs.copyFileSync("gen/fixtures/cms/public/src/gen/gate.mjs", path.join(dir, "gate.mjs"));
-  fs.writeFileSync(path.join(dir, "route.mjs"), 'export const routes = [{path: "/article/:slug"}, {path: "/status"}];\n');
+  const genDir = path.join(dir, "gen");
+  fs.mkdirSync(genDir, { recursive: true });
+  fs.copyFileSync(path.resolve("build/dev/javascript/prelude.mjs"), path.join(dir, "gleam.mjs"));
+  fs.copyFileSync("gen/fixtures/cms/public/src/gen/gate.mjs", path.join(genDir, "gate.mjs"));
+  fs.writeFileSync(
+    path.join(genDir, "route.mjs"),
+    'import { List$Empty, List$NonEmpty } from "../gleam.mjs";\nexport const routes = [{path: "/article/:slug"}, {path: "/status"}].reduceRight((acc, item) => List$NonEmpty(item, acc), List$Empty());\n',
+  );
   const out = node(`
-import { serve } from ${JSON.stringify(path.join(dir, "gate.mjs"))};
+import { serve } from ${JSON.stringify(path.join(genDir, "gate.mjs"))};
 const html = "<!doctype html><html><head><title>t</title></head><body>x</body></html>";
 const app = serve(async () => new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }));
 const env = (session, status = 200) => ({ APP: { fetch: async () => new Response(JSON.stringify(session), { status }) } });

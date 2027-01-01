@@ -1,5 +1,5 @@
-// 0.12 段 C(Y3、柏木 ゲート 2)── interactive.mjs の送りの file の上げ方を、偽の DOM と fetch で回す。
-// `yumemi_012_y3_test_ffi.mjs` が子の node で走らせ(globals を汚さない)、1 行 1 件の ok / NG を出す。
+// Verify how `interactive.mjs` uploads files on submit, using a fake DOM and fetch.
+// Run in a child Node process by `yumemi_012_y3_test_ffi.mjs` (without polluting globals); emits one ok / NG line per check.
 const out = [];
 const check = (name, ok) => out.push((ok ? "ok " : "NG ") + name);
 const sent = [];
@@ -43,21 +43,21 @@ const submit = async (tag, service, initial, controls) => {
 const control = (name, type, value) => ({ name, type, value, files: type === "file" ? value : undefined, disabled: false, checkValidity: () => true });
 const file = new File(["abc"], "a.png", { type: "image/png" });
 
-// 上げ口:file は送りの本文で 1 回だけ上がる(先に /api/blobs へ上げない)
+// Upload endpoint: file is uploaded once in the submit body (never pre-uploaded to /api/blobs)
 await submit("article-blob-copy", "blob_copy", { file: "", from: "" }, [control("blob_copy.file", "file", [file]), control("blob_copy.from", "text", "")]);
 check("upload entry posts the file once", sent.length === 1 && sent[0].url === "/api/blobs" && sent[0].body === file);
 
-// 上げ口:file が無ければ {from} を JSON で 1 回
+// Upload endpoint: without a file, sends `{from}` as JSON once
 sent.length = 0;
 await submit("article-blob-copy", "blob_copy", { file: "", from: "" }, [control("blob_copy.file", "file", []), control("blob_copy.from", "text", "https://a.example/x.png")]);
 check("upload entry copies from without a file", sent.length === 1 && sent[0].body === JSON.stringify({ from: "https://a.example/x.png" }));
 
-// Service の Blob の欄:file を /api/blobs へ上げ、戻りの key を Args に入れて Service を 1 回
+// Service Blob field: uploads file to /api/blobs, puts returned key into Args, and calls Service once
 sent.length = 0;
 await submit("blob-save", "article_blob_save", { slug: "s", blob: "old" }, [control("article_blob_save.blob", "file", [file])]);
 check("service blob field uploads then sends the key", sent.length === 2 && sent[0].url === "/api/blobs" && sent[1].url === "/api/articles/s/blob_save" && JSON.parse(sent[1].body).blob === "k1");
 
-// Service の Blob の欄:file を選ばなければ初期値の key のまま
+// Service Blob field: without a selected file, keeps the initial key value
 sent.length = 0;
 await submit("blob-save", "article_blob_save", { slug: "s", blob: "old" }, [control("article_blob_save.blob", "file", [])]);
 check("service blob field keeps the initial key", sent.length === 1 && JSON.parse(sent[0].body).blob === "old");

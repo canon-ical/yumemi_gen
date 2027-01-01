@@ -1,7 +1,7 @@
-//// 0.16.0 B1a ── 行の写しを生成器が書く読み(`server.reads` の `Read`、returns が Entity)、第 68 条(型から写す読み)、
-//// Entity でない returns の B1b の待ちの行。生成・build・偽の要求は `yumemi_016_b1a_check.mjs`(1 行 1 件の ok / NG)。
-//// 止めは `gen/fixtures/typed_read` を `build/b1a/<case>/` に写して宣言・SQL を 1 か所ずつ替え、生成器の notes を見る。
-//// 基点との全 fixture の 1 字比べは便の results。
+//// 0.16.0 generated row decoders for typed reads (`server.reads` `Read` returning an Entity) and rule 68.
+//// Generation, build, and fake requests run in `yumemi_016_b1a_check.mjs` (one ok / NG per line).
+//// Validation tests copy `gen/fixtures/typed_read` to `build/b1a/<case>/`, tweak declarations/SQL, and inspect notes.
+//// Full byte-for-byte comparison against baseline fixtures is verified separately.
 
 import gleam/list
 import gleam/string
@@ -45,7 +45,7 @@ pub fn single_row_and_missing_columns_fail_test() {
   all_ok(lines_with("single: ") |> list.append(lines_with("columns: ")), 2)
 }
 
-/// Option でない Property の列の NULL は列を名指して 503(B1c、B1b のゲート 2 の P1-1)
+/// NULL in a non-Option Property column fails with 503 naming the column.
 pub fn nulls_fail_naming_the_column_test() {
   all_ok(lines_with("null: "), 1)
 }
@@ -54,7 +54,7 @@ pub fn undeclared_apps_unchanged_test() {
   all_ok(lines_with("unchanged: "), 3)
 }
 
-// ── 第 68 条・B1b ─────────────────────────────────────────────────────────────
+// ── Rule 68 and pending cases ────────────────────────────────────────────────
 
 const base = "build/b1a"
 
@@ -72,7 +72,7 @@ fn put(path: String, text: String) -> Nil {
   Nil
 }
 
-/// `gen/fixtures/typed_read` の写しに `files`(道, 中身)を置いて生成し、notes を返す
+/// Copy `gen/fixtures/typed_read`, write `files` (path, content), generate, and return notes.
 fn generate(name: String, files: List(#(String, String))) -> List(Note) {
   let dir = base <> "/" <> name
   let _ = simplifile.delete(dir)
@@ -133,7 +133,7 @@ pub fn fixture_passes_test() {
   stop.worst(notes) |> should.equal(0)
 }
 
-/// 組の returns は便 B1c で入った ── 待ちの行も第 68 条の行も出ない(組の写しは `yumemi_016_b1c_test`)
+/// Tuple returns are supported directly (no rule 68 or pending diagnostic; covered in `yumemi_016_b1c_test`).
 pub fn tuple_returns_generate_test() {
   let notes =
     generate("record", [
@@ -148,8 +148,8 @@ pub fn tuple_returns_generate_test() {
   clause(notes, "68") |> should.equal([])
 }
 
-/// SELECT の列と Entity の欄の列(`Column` の写像の後)の食い違い。欠けた欄と余った列を別の行で名指し、ManualRead に戻す
-/// 1 行の書き替えを添える
+/// Mismatch between SELECT columns and Entity fields (after `Column` mapping): report missing and extra columns
+/// on separate lines and suggest a one-line fallback to `ManualRead`.
 pub fn columns_differ_from_the_entity_test() {
   let notes =
     generate("columns", [
@@ -172,8 +172,8 @@ pub fn columns_differ_from_the_entity_test() {
   stop.worst(notes) |> should.equal(4)
 }
 
-/// 戻す 1 行は写しの表の Gleam の綴り(`yumemi.Datetime` は `Datetime`)で、生成の口が入れていた import(args の型・
-/// `Option(e.E)` の `Option`)を足し、同じ module(returns の `entity/note` と `Key(Note)` の `Note`)を 1 行に束ねる
+/// The suggested fallback line uses Gleam spelling (`Datetime`, not `yumemi.Datetime`), adds generated imports
+/// (arg types, `Option` for `Option(e.E)`), and merges duplicate module imports into a single line.
 pub fn back_line_carries_gleam_types_and_imports_test() {
   let notes =
     generate("back", [
@@ -215,8 +215,8 @@ pub fn unnamed_expression_test() {
   ])
 }
 
-/// 列の名が分かる形:`AS`(引用の名も)、`t.列::型`、`DISTINCT ON (…)`、WITH の中・注記・字の中の SELECT と FROM は見ない。
-/// UNION の後ろの SELECT は列の名を持たない
+/// Column-name parsing: handles `AS` (including quoted names), `t.col::type`, `DISTINCT ON (...)`, ignores CTEs/comments/strings;
+/// trailing UNION SELECT branches carry no column names.
 pub fn named_forms_pass_test() {
   let notes =
     generate("forms", [
@@ -228,7 +228,7 @@ pub fn named_forms_pass_test() {
   clause(notes, "68") |> should.equal([])
 }
 
-/// `SELECT *`・`t.*` は生成では見ない(runtime が行の列を見る、check の `columns:`)
+/// `SELECT *` and `t.*` are not checked at generation time (the runtime checks row columns instead).
 pub fn star_is_left_to_the_runtime_test() {
   let notes =
     generate("star", [

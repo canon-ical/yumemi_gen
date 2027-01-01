@@ -1,14 +1,15 @@
-//// 面の門 `src/gen/gate.mjs` ── 生成 shell の entry lifecycle hook。
+//// Frontend gate `src/gen/gate.mjs` — entry lifecycle hook for the generated shell.
 ////
-//// - `before_route(request, env)` ── route 表(literal-first)で Page を引き、URL の段の `-` をフォルダの `_` に
-////   戻し、門(sign-in・主体・同意・既定の admit)と条件つきの redirect を当てる。
-////   返り値は `{response}`(門で止めた)か `{request, route, session}`(通した。route は外れなら null)
-//// - `after_response(request, env, response)` ── Page ごとの CSP の header と、数える印 `<meta name="yumemi-pageview">`
-////   を足す(0.12)。印は頁の読み込みでも client 遷移の fetch でも同じ meta だけで、inline の script は出さない
-////   ── 送るのは client.mjs の送り手(`yumemi/front/pageview.mjs`)1 つ
-//// - `serve(dispatch)` ── 上の 2 本で dispatch を挟んだ Worker の `fetch`。生成 shell の export default
+//// - `before_route(request, env)` — matches the Page against the literal-first route table,
+////   normalizes `-` path segments back to `_` folder names, applies gate checks (sign-in, subject,
+////   consent, default admit) and conditional redirects. Returns either `{response}` (blocked) or
+////   `{request, route, session}` (`route` is null on miss).
+//// - `after_response(request, env, response)` — attaches per-Page CSP headers and the pageview
+////   tracking `<meta name="yumemi-pageview">` tag. Both full loads and client-side navigation
+////   fetches use only this meta tag (no inline scripts); `yumemi/front/pageview.mjs` handles sending.
+//// - `serve(dispatch)` — wraps `dispatch` with the two hooks above as the generated shell's `fetch` export.
 ////
-//// 値の運び(route の値・session・query を読みへ渡すこと)はここに無い。
+//// Passing route parameters, sessions, and queries into reads is handled outside this module.
 
 import gleam/int
 import gleam/list
@@ -21,10 +22,10 @@ import yumemi_gen/internal/reader/gate.{
   reads_session,
 }
 
-/// Page の route の CSP の header の値(0.12)。`csp` の宣言のうち route に当たるものの指令を宣言順に足し合わせ、
-/// 同じ指令の host は 1 つにまとめる。各指令の先頭に `'self'` を 1 つ自動で足す(framework の受け口・遷移の取得・
-/// media は同じ origin にある。外す口は持たない)。当たる宣言が無ければ None。client 遷移の route 表(`emit/front` の
-/// `navigation`)も同じ値を Page ごとに持つ。
+/// Computes the CSP header value for a Page route. Merges directives from matching `csp`
+/// declarations in declaration order, deduplicates hosts per directive, and always prepends
+/// `'self'` (framework endpoints, navigation fetches, and media share the origin). Returns `None`
+/// if no declaration matches. The client navigation route table (`emit/front`) uses the same values.
 pub fn csp_for(gate: Gate, path: String) -> option.Option(String) {
   gate.csp
   |> list.filter(fn(csp) {
@@ -33,8 +34,8 @@ pub fn csp_for(gate: Gate, path: String) -> option.Option(String) {
   |> csp_value
 }
 
-/// route に当たらない path の CSP(0.14.3 r2、失敗の頁を宣言した面の門だけが使う)。`Every` を含む `csp` の宣言の
-/// 指令を、route の CSP と同じ規則で足し合わせる。無ければ None。
+/// Computes the CSP for unmatched paths (used only by gates of frontends declaring a failure page).
+/// Merges directives from `csp` declarations containing `Every` using the same rules as `csp_for`.
 pub fn csp_unmatched(gate: Gate) -> option.Option(String) {
   gate.csp
   |> list.filter(fn(csp) {
@@ -72,7 +73,7 @@ fn csp_value(csps: List(gate.Csp)) -> option.Option(String) {
   }
 }
 
-/// route ごとの CSP(CSP を持つ route だけ)。
+/// Per-route CSP values (only routes that have a CSP).
 pub fn csp_routes(
   gate: Gate,
   route_paths: List(String),
@@ -89,8 +90,9 @@ pub fn text(header: String, gate: Gate, route_paths: List(String)) -> String {
   text_live(header, gate, route_paths, False)
 }
 
-/// `live`(0.14、面に断片の口がある ── 0.14.1 から `Live` に限らず Page の sp に `Fixed` の Block があれば):断片の口の
-/// 要求(header `x-yumemi-block`)には数える印を差さない。門の判定(成人の申告・同意・session)は頁と同じに掛かる。
+/// Emits a gate for frontends exposing fragment endpoints (any Page whose spec includes a `Fixed`
+/// Block, not only `Live`). Fragment requests (`x-yumemi-block` header) omit the pageview meta tag,
+/// while gate checks (age declaration, consent, session) apply identically to full pages.
 pub fn text_live(
   header: String,
   gate: Gate,
@@ -100,9 +102,10 @@ pub fn text_live(
   text_failure(header, gate, route_paths, live, False)
 }
 
-/// `failure`(0.14.3、面が `src/failure.gleam` で失敗の頁を宣言した):門の平文の失敗(403・404・503・`Deny`)を
-/// `serve` の 2 つ目の引数(生成の shell の失敗の頁)へ渡し、route に当たらない path の頁を求める要求にも `Every` の
-/// 規則を掛ける。shell と共に使う `plain`・`isPlain`・`wantsPage` を export する。False の出力は 0.14.2 と同じ字。
+/// Emits a gate with `failure` enabled (frontend declares `src/failure.gleam`): forwards plain
+/// gate failures (403, 404, 503, `Deny`) to the second argument of `serve` (the shell's failure
+/// page handler), applies `Every` rules to page requests on unmatched paths, and exports `plain`,
+/// `isPlain`, and `wantsPage`. Output when `failure` is `False` matches the non-failure variant.
 pub fn text_failure(
   header: String,
   gate: Gate,
@@ -113,10 +116,12 @@ pub fn text_failure(
   text_cookies(header, gate, route_paths, live, failure, None)
 }
 
-/// `browser_cookie`(016-f2、app が `ConsentDeclaration` を宣言した browser の cookie の名):session の読み(門と shell)の
-/// 応答の `Set-Cookie` のうちその名の行だけを、その要求の応答(頁・門の redirect と失敗・失敗の頁)へ `serve` が足す。
-/// 他の名(session の cookie など)は通さない。行を足した応答の `cache-control` は `private, no-store`。None の出力は
-/// `text_failure` と同じ字。`failure` の True は `FailurePage`、False は `PlainFailure`(0.18 の字)。
+/// Emits a gate passing through `browser_cookie` (the browser cookie declared by
+/// `ConsentDeclaration`): forwards only `Set-Cookie` lines matching that name from session reads
+/// onto the outgoing response (page, gate redirect/failure, failure page) inside `serve`, stripping
+/// other cookies (such as session cookies). Responses carrying forwarded cookies get
+/// `cache-control: private, no-store`. Output with `None` matches `text_failure`; `failure` maps
+/// `True` to `FailurePage` and `False` to `PlainFailure`.
 pub fn text_cookies(
   header: String,
   gate: Gate,
@@ -138,29 +143,28 @@ pub fn text_cookies(
   )
 }
 
-/// 門の失敗の扱い(0.19.0)。
+/// Failure rendering mode for gate errors.
 pub type Failure {
-  /// 0.18 の字:門の失敗はいつも字(`text/plain`)。生成器はもう作らない(`text`・`text_live`・`text_failure` の False と
-  /// test の照らしだけ)
+  /// Always responds with `text/plain`. Retained for `text`/`text_live`/`text_failure(..., False)` and tests.
   PlainFailure
-  /// 0.19.0 の標準の失敗のページ(`src/failure.gleam` の無い面):門の字の失敗(403・404・503・`Deny`)を、`serve` の
-  /// 2 つ目の引数(生成の shell の標準のページ)へ渡す。shell と共に使う `plain`・`isPlain`・`wantsPage` を export する。
-  /// route に当たらない path には規則を掛けない(0.18 のまま)、CSP も付け直さない(標準のページが自分の CSP を持つ)
+  /// Default failure page for frontends without `src/failure.gleam`: forwards gate failures
+  /// (403, 404, 503, `Deny`) to the second argument of `serve` and exports `plain`, `isPlain`,
+  /// and `wantsPage`. Does not apply rules to unmatched paths or rewrite CSP (the default page carries its own).
   StandardFailure
-  /// 0.14.3 の失敗の頁(`src/failure.gleam` を宣言した面)。字は 0.18 と同じ
+  /// Custom failure page for frontends declaring `src/failure.gleam`.
   FailurePage
 }
 
-/// 認証付きアプリ (`app.server.auth == Some(auth)`) で、手書き `src/gate.gleam` が無い
-/// `Session` / `SessionMcp` 入口を持つ面に対して既定の門を導出する。
-/// - `auth == None`、`gate.declared == True`、または対象入口が `AuthenticatedAdmit` な
-///   `Session` / `SessionMcp` でない場合は元の `gate` と `None` を返す。
-/// - `OwnHost(env)` または `SharedHost(shared_entry)` で別面の場合、
-///   `ToSignIn(302, True)` と `sign_in_host_env = Some(...)` を返す。
-/// - `SharedHost(shared_entry)` で同一面の場合、
-///   `RedirectBack("/auth/sign-in", "return")` と `sign_in_host_env = None` を返す。
-/// - `no_subject == SendToNoSubject(path)` かつ `path` が `route_paths` に含まれ、
-///   検査対象の主体種別が空でない場合は、`path` を `SubjectKind` 検査の `except` に含める。
+/// Derives a default gate for authenticated apps (`app.server.auth == Some(auth)`) on frontends
+/// without a handwritten `src/gate.gleam` serving a `Session` / `SessionMcp` entry.
+/// - Returns the original `gate` and `None` when `auth == None`, `gate.declared == True`, or the
+///   entry is not an `AuthenticatedAdmit` `Session` / `SessionMcp` entry.
+/// - For `OwnHost(env)` or `SharedHost(shared_entry)` on a different frontend, returns
+///   `ToSignIn(302, True)` with `sign_in_host_env = Some(...)`.
+/// - For `SharedHost(shared_entry)` on the same frontend, returns
+///   `RedirectBack("/auth/sign-in", "return")` with `sign_in_host_env = None`.
+/// - When `no_subject == SendToNoSubject(path)`, `path` is in `route_paths`, and checked subject
+///   kinds are non-empty, adds `path` to `except` on the `SubjectKind` check.
 pub fn auth_default_gate(
   gate: Gate,
   auth: option.Option(model.Auth),
@@ -254,8 +258,8 @@ fn fallback_subject_rules(
   }
 }
 
-/// `app.server.auth` を受けて既定門の導出と `gate.mjs` 出力をまとめて行う。
-/// `auth == None` または手書き `src/gate.gleam` がある面の出力は `text_with` と 1 バイトも変わらない。
+/// Derives the default auth gate (if applicable) and emits `gate.mjs`.
+/// Output matches `text_with` byte-for-byte when `auth == None` or a handwritten `src/gate.gleam` exists.
 pub fn text_with_auth(
   header: String,
   gate: Gate,
@@ -288,7 +292,7 @@ pub fn text_with_auth(
   )
 }
 
-/// `text_cookies` の失敗の扱いを 3 つの値で選ぶ形(0.19.0)。生成器は `FailurePage` か `StandardFailure` を渡す。
+/// Variant of `text_cookies` accepting an explicit `Failure` mode (`FailurePage` or `StandardFailure`).
 pub fn text_with(
   header: String,
   gate: Gate,
@@ -300,7 +304,7 @@ pub fn text_with(
   text_with_host(header, gate, route_paths, live, failure, browser_cookie, None)
 }
 
-/// `text_with` に `sign_in_host_env` を足した形。`None` の出力は `text_with` と 1 バイトも変わらない。
+/// Variant of `text_with` accepting `sign_in_host_env`. Output matches `text_with` byte-for-byte when `None`.
 pub fn text_with_host(
   header: String,
   gate: Gate,
@@ -338,6 +342,7 @@ pub fn text_with_host(
   }
   header
   <> "\n\n"
+  <> "import { List$NonEmpty$first, List$NonEmpty$rest, List$isNonEmpty } from \"../gleam.mjs\";\n"
   <> "import * as route from \"./route.mjs\";\n\n"
   <> "const signIn = {path: "
   <> quoted(gate.sign_in_path)
@@ -395,13 +400,13 @@ pub fn text_with_host(
   |> with_cookies(browser_cookie, failure)
 }
 
-/// 016-f2:browser の cookie の行を通す runtime(`text_cookies`)。読みの応答の行を要求ごとに預け、`serve` を包んで足す。
+/// Runtime wrapper forwarding the browser cookie header per request around `serve`.
 fn with_cookies(
   runtime: String,
   browser_cookie: option.Option(String),
   failure: Failure,
 ) -> String {
-  // `serve` が 2 つ目の引数(失敗の頁・標準のページ)を受けるか
+  // Whether `serve` accepts a second argument (failure page or standard failure page)
   let failure = failure != PlainFailure
   case browser_cookie {
     None -> runtime
@@ -506,7 +511,7 @@ fn when_js(when: model.GateWhen) -> String {
   }
 }
 
-/// 0.11.5 の語(`RedirectBack` / `FixedKeep`)を使う門だけ runtime に足す。使わない門の `gate.mjs` は 0.11.4 と同じ字。
+/// Emits `RedirectBack` / `FixedKeep` runtime helpers only for gates that use them.
 fn runtime_for(gate: Gate, failure: Failure) -> String {
   let back =
     list.any(gate.rules, fn(rule) {
@@ -884,7 +889,8 @@ function literalMatches(segment, value) {
 
 function matchRoute(pathname) {
   const actual = pathname.split(\"/\");
-  for (const pageRoute of route.routes) {
+  for (let current = route.routes; List$isNonEmpty(current); current = List$NonEmpty$rest(current)) {
+    const pageRoute = List$NonEmpty$first(current);
     const expected = pageRoute.path.split(\"/\");
     if (expected.length !== actual.length) continue;
     const params = {};

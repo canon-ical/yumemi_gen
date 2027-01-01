@@ -32,4 +32,4 @@ export const live = {
   note_edit: ['note', 'id'],
 };
 
-for (const record of registry) if(record.module) validateWho([...record.module.service.allow]);
+for (const record of registry) if(record.module) validateWho(record.module.service.allow);

@@ -1,9 +1,9 @@
-// 0.16.0 Y0 ── 生成器の 2 つの直しと、lock・toml の読み(`locked_packages`)。
-// (a) `file://` の git 依存の kit を持つ面、(b) 絶対 path の path 依存を持つ面(lock は Gleam が相対に書く)、
-// (c) 相対 path の path 依存で lock の無い面 ── の 3 つで、article の fixture の写しに `yumemi/gen`(compile 済みの
-// `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`)を走らせ、exit 0 を見る(直す前は (a) が EACCES、(b)(c) が canonicalise で exit 1)。
-// 続けて `locked_packages` の形(source・path・repo・commit・`[yumemi]` の表)と、元の面の file が書き換わらないことを見る。
-// 1 行 1 件の ok / NG。写しは `build/y0-fx`(git の外)。
+// Checks two generator fixes and lockfile/TOML reading (`locked_packages`).
+// Runs `yumemi/gen` (compiled `build/dev/javascript/yumemi_gen/yumemi_gen.mjs`) on copies of the `article` fixture:
+// (a) a face with a `file://` git kit dependency, (b) a face with an absolute path dependency (written relative in the lockfile),
+// and (c) a face with a relative path dependency and no lockfile — all must exit 0.
+// Also checks `locked_packages` output shape (source, path, repo, commit, `[yumemi]`) and that source files stay untouched.
+// Emits one ok / NG per line. Work dir: `build/y0-fx`.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -17,7 +17,7 @@ const ffi = await import(pathToFileURL(path.join(root, "build/dev/javascript/yum
 const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${detail}`}`);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-// 0.16.0 K1a:`locked_packages` は requirements・dependencies・yumemiRequirement も返す。Y0 の比べは期待の key だけを見る
+// `locked_packages` also returns `requirements`, `dependencies`, and `yumemiRequirement`; compare only expected keys here.
 const pick = (a, b) => (a === undefined || a === null ? a : Object.fromEntries(Object.keys(b).map((key) => [key, a[key]])));
 const samePicked = (a, b) => Array.isArray(b) ? Array.isArray(a) && a.length === b.length && b.every((item, index) => same(pick(a[index], item), item)) : same(pick(a, b), b);
 
@@ -28,7 +28,7 @@ function run(command, args, cwd, log) {
   return { status: result.status, text };
 }
 
-// git の操作は hook に止められないよう、hook 無し・署名無し・名前つきの素の git で行う(作業木の commit の `git-as` とは別)。
+// Plain git (no hooks, unsigned, explicit identity) for temporary fixture repos.
 function git(cwd, ...args) {
   const result = spawnSync(
     "git",
@@ -39,7 +39,7 @@ function git(cwd, ...args) {
   return result.stdout.trim();
 }
 
-/** `[yumemi]` の表と、使われない 1 つの関数だけの kit(Gleam の package)を `dir` に置く。 */
+/** Creates a minimal kit package with a `[yumemi]` table and a single unused function in `dir`. */
 function writeKit(dir, name, table) {
   fs.mkdirSync(path.join(dir, "src"), { recursive: true });
   fs.writeFileSync(
@@ -49,7 +49,7 @@ function writeKit(dir, name, table) {
   fs.writeFileSync(path.join(dir, "src", `${name}.gleam`), "pub fn hello() -> String {\n  \"hello\"\n}\n");
 }
 
-/** article の fixture の写し(面の yumemi は root の絶対 path、面に esbuild)。`case` の dir に app を置く。 */
+/** Copies the `article` fixture (face yumemi at repo root, esbuild enabled) into `case` dir. */
 function copyArticle(caseDir) {
   const app = path.join(caseDir, "article");
   fs.cpSync(path.join(root, "gen/fixtures/article"), app, { recursive: true });
@@ -70,7 +70,7 @@ function addDependency(app, line) {
   fs.writeFileSync(toml, fs.readFileSync(toml, "utf8").replace("[dependencies]\n", `[dependencies]\n${line}\n`));
 }
 
-// Hex の API は続けて叩くと rate limit で落ちる(poc-4points の 1)。lock の版は fixture の manifest.toml を残して新しい依存だけを解き、落ちたら間を置いてやり直す。
+// Reuse the fixture `manifest.toml` to resolve only new deps and back off on Hex rate limits.
 function lockFace(face, log) {
   let result = run("gleam", ["deps", "download"], face, log);
   for (let attempt = 0; attempt < 5 && result.status !== 0 && result.text.includes("rate limit"); attempt += 1) {
@@ -80,7 +80,7 @@ function lockFace(face, log) {
   return result;
 }
 
-/** dir の下の全 file の相対 path と中身をつなげた字(2 回の生成の同じさを見る)。 */
+/** Concatenates relative paths and contents of all files under `dir` to check deterministic output. */
 function treeText(dir) {
   const lines = [];
   const walk = (current) => {
@@ -103,7 +103,7 @@ fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href)};\nmain();\n`);
 
-// ── (a) git 依存の kit(`file://`)────────────────────────────────────────────────
+// ── (a) Git kit dependency (`file://`) ───────────────────────────────────────
 {
   const dir = path.join(work, "a");
   fs.mkdirSync(dir, { recursive: true });
@@ -124,7 +124,7 @@ fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(pa
   const firstTree = treeText(path.join(dir, "out"));
   const execFileSame = (outDir) => treeText(outDir) === firstTree;
   check("(a) git dependency: yumemi/gen exits 0 (no EACCES on the read-only .git files)", gen.status === 0 && gen.text.includes("runtime build and esbuild PASS"), `exit ${gen.status}: ${gen.text.slice(-800)}`);
-  // 2 回目は cache(`.git` の無い package)から復元して build する
+  // Second run restores from cache (package without `.git`) and builds.
   const again = generate(app, "a-gen2.txt");
   check("(a) git dependency: a second yumemi/gen restores the cache (no .git) and exits 0 with the same files", again.status === 0 && again.text.includes("runtime build and esbuild PASS") && execFileSame(path.join(dir, "out")), `exit ${again.status}: ${again.text.slice(-800)}`);
   check("(a) git dependency: the source face's gleam.toml and manifest.toml are not rewritten", fs.readFileSync(path.join(face, "gleam.toml"), "utf8") === before && fs.readFileSync(path.join(face, "manifest.toml"), "utf8") === manifestBefore);
@@ -144,7 +144,7 @@ fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(pa
   check("(a) the dependency cache holds the git package without .git", cached.some((dirPath) => fs.existsSync(path.join(dirPath, "gleam.toml")) && !fs.existsSync(path.join(dirPath, ".git"))), JSON.stringify(cached));
 }
 
-// ── (b) 絶対 path の path 依存(lock は Gleam が相対に書く)────────────────────────
+// ── (b) Absolute path dependency (written relative in lockfile) ──────────────
 {
   const dir = path.join(work, "b");
   fs.mkdirSync(dir, { recursive: true });
@@ -164,7 +164,7 @@ fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(pa
   check("(b) locked_packages: the path kit is source local with the absolute path and its [yumemi] table", kitLocked !== undefined && samePicked(kitLocked, { name: "kit_local", version: "0.1.0", source: "local", path: kit, yumemi: { kit: true } }), JSON.stringify(kitLocked));
 }
 
-// ── (c) 相対 path の path 依存で lock の無い面 ───────────────────────────────────
+// ── (c) Relative path dependency without lockfile ────────────────────────────
 {
   const dir = path.join(work, "c");
   fs.mkdirSync(dir, { recursive: true });
@@ -172,7 +172,7 @@ fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(pa
   writeKit(kit, "kit_rel", "kit = true");
   const app = copyArticle(dir);
   fs.rmSync(path.join(app, "public/manifest.toml"), { force: true });
-  // 面は `<dir>/article/public`、kit は `<dir>/kit_rel`
+  // Face is `<dir>/article/public`; kit is `<dir>/kit_rel`.
   addDependency(app, 'kit_rel = { path = "../../kit_rel" }');
   const face = path.join(app, "public");
   const before = fs.readFileSync(path.join(face, "gleam.toml"), "utf8");
@@ -181,7 +181,7 @@ fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(pa
   check("(c) relative path dependency: the source face's gleam.toml is not rewritten and no manifest.toml appears", fs.readFileSync(path.join(face, "gleam.toml"), "utf8") === before && !fs.existsSync(path.join(face, "manifest.toml")));
 }
 
-// ── prepareTemporaryPackage:相対の local を絶対にする(元の面は触らない)─────────────
+// ── prepareTemporaryPackage: absolutize relative local paths without mutating source ─
 {
   const dir = path.join(work, "p");
   const face = path.join(dir, "faces/public");
@@ -215,7 +215,7 @@ fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(pa
   check("temp build: the source face's files are not rewritten", fs.readFileSync(path.join(face, "gleam.toml"), "utf8") === tomlBefore && fs.readFileSync(path.join(face, "manifest.toml"), "utf8") === manifest);
 }
 
-// ── locked_packages の形(Gleam を使わない手書きの lock)─────────────────────────────
+// ── locked_packages shape (handwritten lockfiles without running Gleam) ──────
 {
   const dir = path.join(work, "l");
   fs.mkdirSync(path.join(dir, "build/packages/hex_gear"), { recursive: true });
@@ -237,7 +237,7 @@ fs.writeFileSync(runner, `import { main } from ${JSON.stringify(pathToFileURL(pa
     { name: "hex_gear", version: "1.2.3", source: "hex", yumemi: { gear: true } },
     { name: "git_gear", version: "2.0.0", source: "git", repo: "https://example.com/a,b.git", commit: "deadbeef", yumemi: { gear: true, targets: ["workers", "lambda"] } },
     { name: "local_gear", version: "0.0.1", source: "local", path: path.resolve(dir, "../local_gear"), yumemi: { gear: true, kit: false, targets: [], from: "ssh://x@y/z.git@0123" } },
-    // 0.16.0 K1a:`gleam.toml` の無い package は `yumemi: {}` に落とさず、読めない理由を持つ(柏木 P1-3)
+    // Missing `gleam.toml` must not fall back to `yumemi: {}`; report the read error instead.
     { name: "plain", version: "1.0.0", source: "local", path: "/nowhere/plain", yumemi: {}, unreadable: "/nowhere/plain/gleam.toml is missing" },
   ];
   check("locked_packages: every package of a hand-written lock in lock order with source, path, repo, commit and the [yumemi] table (kit, gear, from, targets)", samePicked(locked, expected), JSON.stringify(locked));

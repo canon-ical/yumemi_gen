@@ -1,7 +1,7 @@
-//// yumemi-016-c10(0.16.0 の便 C10)── アプリの間の呼びのやり直しを断る nonce の表、service binding だけを呼ぶ止め、`checks` の
-//// 名の `conflict` の止め、`conflict` が続く受けの log。生成の形(nonce の表と SQL を出す app・出さない app)と第 63 条をここで、
-//// 署名の v2・やり直しの断り・掃除の境・binding の判定・受けの log は `yumemi_016_c10_check.mjs`(子の node)で見る。宣言しない
-//// fixture の生成物が基点と 1 字も変わらないことは便の results(`build/c10-golden-diff.txt`)。
+//// Cross-app call nonce replay protection, service-binding-only RPC checks, banning `conflict` as a `checks` name,
+//// and repeated-conflict receiver logs. Tests codegen output (nonce table/SQL emission) and article 63 here;
+//// signature v2, replay rejection, pruning boundary, binding detection, and receiver logs run in `yumemi_016_c10_check.mjs`.
+//// Fixtures without these declarations produce unchanged generated output.
 
 import gleam/list
 import gleam/string
@@ -23,7 +23,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_c10_test_ffi.mjs", "c10_check")
 fn c10_check() -> String
 
-/// 主体が入口そのもの(allow は System の句だけ)の読みの Service(`yumemi_016_c9_test` と同じ)
+/// Read Service restricted to system-entrypoint callers only (`allow` contains only `System`).
 const digest_service =
   "import yumemi/effect.{type Effect, Read}
 import yumemi/step.{type Start, type Step}
@@ -61,7 +61,7 @@ pub const systems: List(server.System) = [
 ]
 "
 
-/// `fixture` の写しに `edits`(道, 前, 後)を当て、`with_systems` なら入口を足して生成した (file, notes の行)
+/// Copies `fixture`, applies `edits` (path, old, new), optionally adds a system entrypoint, and runs codegen.
 fn generated(
   fixture: String,
   with_systems: Bool,
@@ -113,7 +113,7 @@ fn has(files: List(#(String, String)), path: String) -> Bool {
 
 const take = "\"framework/system_nonce_take\": "
 
-/// 署名・やり直し・掃除の境・binding・受けの log の計 29 件が全部 ok(r2 で呼ぶ先の host の 4 件を足した)
+/// Verifies all 29 checks (signature, replay, pruning boundary, binding, receiver logs) pass.
 pub fn nonce_binding_and_conflict_paths_test() {
   let out = c10_check()
   string.split(out, "\n")
@@ -122,8 +122,8 @@ pub fn nonce_binding_and_conflict_paths_test() {
   string.split(out, "\n") |> list.length |> should.equal(29)
 }
 
-/// `Lambda` を宣言した app(commit した lambda_target):nonce の表の DDL と SQL の既定が出て、両方の殻の `systemHttp` が
-/// `database`・`observe`・`run` を受ける
+/// Apps declaring `Lambda` (`lambda_target`) emit nonce table DDL/SQL defaults and pass
+/// `database`, `observe`, and `run` to `systemHttp` in both shells.
 pub fn lambda_app_writes_nonce_table_test() {
   let #(files, _) = generated("gen/fixtures/lambda_target", False, [], [])
   text_of(files, "db/framework/system_nonce.sql")
@@ -154,8 +154,8 @@ pub fn lambda_app_writes_nonce_table_test() {
   |> should.be_true
 }
 
-/// `systems` だけを宣言した app(`Lambda` を外した lambda_target の写し):Workers の殻の `systemHttp` も nonce の表を引き、
-/// DDL と SQL の既定が出る
+/// Apps declaring only `systems` (`lambda_target` without `Lambda`) also wire the nonce table in Workers `systemHttp`
+/// and emit the DDL and SQL defaults.
 pub fn systems_only_app_writes_nonce_table_test() {
   let #(files, notes) =
     generated(
@@ -167,7 +167,7 @@ pub fn systems_only_app_writes_nonce_table_test() {
   list.filter(notes, fn(line) { string.contains(line, "(article 69)") })
   |> should.equal([])
   has(files, "src/gen/shell.lambda.mjs") |> should.be_false
-  // Lambda の無い app は起床の鍵の表を出さない(nonce の表は入口から出る)
+  // Apps without Lambda omit the cron lease table (the nonce table comes from `systems`).
   has(files, "db/framework/cron_lease.sql") |> should.be_false
   text_of(files, "db/framework/system_nonce.sql")
   |> should.equal(system_nonce.ddl())
@@ -179,7 +179,7 @@ pub fn systems_only_app_writes_nonce_table_test() {
   |> should.be_true
 }
 
-/// `systems` も `Lambda` も無い app(manual_lock):nonce の表も SQL も出さない
+/// Apps with neither `systems` nor `Lambda` (`manual_lock`) emit no nonce table or SQL.
 pub fn undeclared_app_has_no_nonce_table_test() {
   let #(files, _) = generated("gen/fixtures/manual_lock", False, [], [])
   has(files, "db/framework/system_nonce.sql") |> should.be_false
@@ -189,7 +189,7 @@ pub fn undeclared_app_has_no_nonce_table_test() {
   |> should.be_false
 }
 
-/// 第 63 条:`checks` の名が `conflict`(verb の CAS の負けの符号と同じ字)。SQL を置いても止まる
+/// Article 63: a `checks` entry named `conflict` (matching verb CAS conflict code) is rejected even when SQL exists.
 pub fn checks_named_conflict_stops_test() {
   let #(_, notes) =
     generated(
@@ -215,7 +215,7 @@ pub fn checks_named_conflict_stops_test() {
   ])
 }
 
-/// 第 63 条:`conflict` に似た名(`conflicted`)は止めない
+/// Article 63: similar names like `conflicted` are allowed.
 pub fn checks_named_like_conflict_passes_test() {
   let #(_, notes) =
     generated(

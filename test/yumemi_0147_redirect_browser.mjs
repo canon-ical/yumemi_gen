@@ -1,12 +1,12 @@
-// 0.14.7 ── 実ブラウザで「redirect を返す GET が server に何回届くか」を数える台本。`gleam test` には繋がない
-// (Chromium が無い台で落とさないため)。偽の fetch は `mode` / `redirect` の挙動を持たないので、これで代えない。
+// Manual script to count how many times a GET returning a redirect hits the server in a real browser.
+// Kept outside `gleam test` (to avoid failing without Chromium). Fake fetch lacks `mode`/`redirect` semantics.
 //
-//   node test/yumemi_0147_redirect_browser.mjs [navigate.mjs の path] [playwright-core の path] [chromium の path]
+//   node test/yumemi_0147_redirect_browser.mjs [navigate.mjs path] [playwright-core path] [chromium path]
 //
-// 既定は src/yumemi/front/navigate.mjs、root の node_modules の playwright-core、~/.cache/ms-playwright の Chromium。
-// 直す前との比較は `git show <base>:src/yumemi/front/navigate.mjs > /tmp/old.mjs` を第 1 引数に渡す。
-// node の小さな server(`/` は 200 の頁、`/go` は 302 で `/`、`/out` は別の origin へ 302)を 2 つ起こし、
-// `navigate.mjs` を載せた頁で link を click して、`/go` と `/` と別の origin の受信数を出す。
+// Defaults to `src/yumemi/front/navigate.mjs`, root `node_modules/playwright-core`, and Chromium under `~/.cache/ms-playwright`.
+// To compare against a prior version, pass `git show <base>:src/yumemi/front/navigate.mjs > /tmp/old.mjs` as arg 1.
+// Starts two small Node servers (`/` -> 200 page, `/go` -> 302 to `/`, `/out` -> 302 to another origin),
+// clicks links on a page loading `navigate.mjs`, and prints hit counts for `/go`, `/`, and the other origin.
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -51,7 +51,7 @@ const run = async (name, selector, expectUrl) => {
   await tab.goto(origin + "/");
   await tab.waitForFunction(() => globalThis.navigation !== undefined);
   for (const key of Object.keys(counts)) delete counts[key];
-  // 直す前も後も最後は頁の読み込みになるので、その load を待つ(URL の一致は click の前の `/` や取った `/go` でも成り立つ)
+  // Both before and after end in a page load, so wait for `load` (URL matching could trigger early on `/` or `/go`)
   const loaded = tab.waitForEvent("load", { timeout: 5000 });
   await tab.click(selector);
   await loaded;

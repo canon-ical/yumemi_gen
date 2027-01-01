@@ -1,6 +1,6 @@
-//// yumemi-hw-1 ── back の宿題(逆向き矢印・無診断・allow 句・札の素通り・列の選択)。
-//// fixture の units に合成の ★ を足して読み、SQL 層と型の層を同じ入力で見る。
-//// `'draft'` 依存の直しの test は `yumemi_gen_test.gleam` の末尾(数える関数がそこに在る)。
+//// Backend generator tests: reverse arrows, diagnostics for malformed items, `allow` clauses in SQL,
+//// `manual_verbs`, and column selection (`q.Pick`). Synthesizes extra units on top of fixtures to verify
+//// both the SQL and type layers from the same input.
 
 import glance
 import gleam/list
@@ -23,14 +23,14 @@ const relation_fixture = "gen/fixtures/relation"
 
 const verb_fixture = "gen/fixtures/verb_features"
 
-// ── 下ごしらえ ──────────────────────────────────────────────────────────────
+// ── Helpers ─────────────────────────────────────────────────────────────────
 
 fn unit(path: String, text: String) -> source.Unit {
   let assert Ok(module) = glance.module(text)
   source.Unit(path: path, text: text, module: module)
 }
 
-/// fixture の units に合成の units を足す(同じ path は置き換える)。
+/// Add synthetic units to a fixture's units (replacing any with the same path).
 fn units_with(app_dir: String, extra: List(source.Unit)) -> List(source.Unit) {
   let assert Ok(units) = source.load(app_dir)
   let paths = list.map(extra, fn(item) { item.path })
@@ -88,7 +88,7 @@ fn no_note_with(out: Out, text: String) -> Nil {
   |> should.be_false
 }
 
-/// relation fixture の Service 1 本(Album / Photo を読む)。`body` は Select の const。
+/// Service unit for the relation fixture (reading Album / Photo) with the given `Select` constant body.
 fn photo_service(name: String, body: String) -> source.Unit {
   unit("service/" <> name, "import entity/photo
 import yumemi/effect.{type Effect, Read}
@@ -160,9 +160,9 @@ fn select_value(
 )"
 }
 
-// ── 1. 逆向き矢印 ────────────────────────────────────────────────────────────
+// ── 1. Reverse arrows ───────────────────────────────────────────────────────
 
-/// `with: [q.AlbumToPhotos]` の逆向きが型の層にも出る ── Arrow の末尾と、reads の組の末尾の List。
+/// Reverse arrows referenced via `with: [q.AlbumToPhotos]` also appear in the type layer (end of `Arrow` and trailing `List` in reads).
 pub fn reverse_arrow_reaches_the_type_layer_test() {
   let out = generate(units_with(relation_fixture, []))
   let found = file(out, "src/gen/query.gleam")
@@ -172,18 +172,18 @@ pub fn reverse_arrow_reaches_the_type_layer_test() {
     #(arrow.name, arrow.from_entity, arrow.prop, arrow.target_entity)
   })
   |> should.equal([#("AlbumToPhotos", "Album", "album", "Photo")])
-  // 順向きの矢印の列には混ぜない(join / Has / root の矢印 read は順向きだけ)。
+  // Keep reverse arrows out of the forward `arrows` list (used by join / Has / root arrow reads).
   model.arrow_by_name(out.app.arrows, "AlbumToPhotos") |> should.equal(None)
   let reads_text = file(out, "src/gen/reads/photo_filter.gleam")
   string.contains(reads_text, "List(#(album.Album, List(photo.Photo)))")
   |> should.be_true
-  // SQL 層の欄と同じ並び(Album の列のあとに photos)。
+  // Same column order as the SQL layer (Album columns followed by photos).
   let sql_text = file(out, "db/queries/photo_filter/album_photos.sql")
   string.contains(sql_text, "SELECT a.*,COALESCE((SELECT jsonb_agg")
   |> should.be_true
 }
 
-/// 名が規則(`<親>To<子の短い名の複数形>`)に合わない with は、SQL 層も型の層も出さず exit 4。
+/// A `with` arrow whose name does not follow `<Parent>To<PluralChild>` emits neither SQL nor type output and stops with exit 4.
 pub fn misnamed_reverse_arrow_is_exit_four_on_both_layers_test() {
   let out =
     generate(
@@ -208,7 +208,7 @@ pub fn misnamed_reverse_arrow_is_exit_four_on_both_layers_test() {
   has_file(out, "db/queries/album_pictures/pictures.sql") |> should.be_false
   string.contains(file(out, "src/gen/query.gleam"), "AlbumToPictures")
   |> should.be_false
-  // 以前は候補が 1 本なら名を見ずに通していた。
+  // Previously a single candidate was accepted without checking the name.
   string.contains(
     file(out, "src/gen/reads/album_pictures.gleam"),
     "List(photo.Photo)",
@@ -216,9 +216,9 @@ pub fn misnamed_reverse_arrow_is_exit_four_on_both_layers_test() {
   |> should.be_false
 }
 
-// ── 2. 無診断 ────────────────────────────────────────────────────────────────
+// ── 2. Diagnostics for malformed items ──────────────────────────────────────
 
-/// 構成子でない項(関数呼び出し・小文字の変数)は捨てずに exit 4 で名指しする。
+/// Non-constructor terms (function calls, lowercase variables) are reported with exit 4 instead of silently dropped.
 pub fn unreadable_join_and_with_items_are_exit_four_test() {
   let out =
     generate(
@@ -247,7 +247,7 @@ pub fn unreadable_join_and_with_items_are_exit_four_test() {
   has_file(out, "db/queries/photo_odd/odd.sql") |> should.be_false
 }
 
-/// join に逆向き・Multi の矢印を書くと、型の層だけ組が伸びる形にせず exit 4。
+/// Passing a reverse or `Multi` arrow to `join` stops with exit 4 without extending the type-layer tuple.
 pub fn join_of_reverse_or_multi_arrow_is_exit_four_test() {
   let out =
     generate(
@@ -288,14 +288,14 @@ pub fn join_of_reverse_or_multi_arrow_is_exit_four_test() {
     "the join arrow is Multi (it has no column): PhotoToLabels",
   )
   |> should.be_true
-  // 型の層も同じ規則で解くので、解けない join を組に足さない。
+  // The type layer applies the same rule and omits unresolvable joins from the tuple.
   let reads_text = file(out, "src/gen/reads/album_join.gleam")
   string.contains(reads_text, "Label") |> should.be_false
 }
 
-// ── 3. allow 句 ──────────────────────────────────────────────────────────────
+// ── 3. `allow` clauses ──────────────────────────────────────────────────────
 
-/// Article に Held、Staff(party が鍵)に Held を持つ合成の Entity。
+/// Synthetic entity holding references to `Article` and `Staff` (keyed by `party`).
 fn memo_entity() -> source.Unit {
   unit(
     "entity/memo",
@@ -389,8 +389,8 @@ pub fn logic(_by: Actor, _it: Root, _args: Args) -> Step(Out, Error, Start) {
 ")
 }
 
-/// root の無い Service の読みで、相と owner(`Via<Entity>Party`)を絞る allow 句が WHERE に入る。
-/// from に居ない Entity は順向きの矢印 1 本の入れ子の EXISTS で辿る。穴は読みの穴の後ろ。
+/// For rootless read services, `allow` clauses restricting phase or owner (`Via<Entity>Party`) are emitted into `WHERE`.
+/// Entities outside `from` are traversed via nested `EXISTS` over forward arrows. Parameters follow the query's own params.
 pub fn allow_clause_filters_phase_and_party_test() {
   let out =
     generate(
@@ -419,7 +419,7 @@ pub fn allow_clause_filters_phase_and_party_test() {
   no_note_with(out, "memo_list/")
 }
 
-/// Article fixture の root の無い読み ── Only([Published]) の相だけを絞る(party の穴は無い)。
+/// Rootless read in the article fixture filters only by `Only([Published])` phase (no party parameter).
 pub fn allow_clause_on_the_article_fixture_is_phase_only_test() {
   let out = generate(units_with(article_fixture, []))
   let found = file(out, "db/queries/article_list/items.sql")
@@ -432,7 +432,7 @@ pub fn allow_clause_on_the_article_fixture_is_phase_only_test() {
   string.contains(found, "party") |> should.be_false
 }
 
-/// 絞らない allow(AnyPhase / NoOwner だけ)には入れない。
+/// Unrestricted allow clauses (`AnyPhase` / `NoOwner` only) emit no filter.
 pub fn allow_without_restriction_adds_nothing_test() {
   let out =
     generate(
@@ -450,9 +450,8 @@ pub fn allow_without_restriction_adds_nothing_test() {
   string.contains(found, "jsonb_array_elements") |> should.be_false
 }
 
-/// 入れられない形は exit 4 ── Self の who が主体でない、Self の主体が allow の Entity と違い
-/// from / join から辿れない(WGy r4)、相の無い Entity を Only で絞る、party の列が無い Entity、
-/// from / join から辿れない Entity。どれも SQL を出さない。
+/// Unplaceable allow clauses stop with exit 4 and emit no SQL: `Self` on a non-subject or unreachable entity,
+/// `Only` on a phaseless entity, owner via an entity without a `party` column, or an unreachable entity.
 pub fn allow_clause_that_cannot_be_placed_is_exit_four_test() {
   let out =
     generate(
@@ -520,7 +519,7 @@ pub fn allow_clause_that_cannot_be_placed_is_exit_four_test() {
   })
 }
 
-/// root を持つ Service(article_read)には入れない ── 句は root の 1 文(本便の外)の持ち分。
+/// Rooted services (e.g. `article_read`) are skipped because their clauses belong to the root query.
 pub fn allow_clause_skips_rooted_services_test() {
   let out =
     generate(
@@ -586,7 +585,7 @@ pub fn logic(_by: Actor, _it: Root, _args: Args) -> Step(Out, Error, Start) {
   no_note_with(out, "memo_rooted/items")
 }
 
-// ── 4. 札の素通り(manual_verbs)─────────────────────────────────────────────
+// ── 4. `manual_verbs` ───────────────────────────────────────────────────────
 
 fn with_entity_constant(
   app_dir: String,
@@ -598,7 +597,7 @@ fn with_entity_constant(
   units_with(app_dir, [unit(path, found.text <> "\n" <> constant <> "\n")])
 }
 
-/// 生成候補を持たない手書き verb は manual_verbs に載せると警告が消え、ヘッダの `handwritten:` に載る。
+/// Hand-written verbs without a generated candidate are silenced via `manual_verbs` and listed in the generated header.
 pub fn manual_verbs_are_quiet_and_listed_in_the_header_test() {
   let units =
     with_entity_constant(
@@ -619,7 +618,7 @@ pub fn manual_verbs_are_quiet_and_listed_in_the_header_test() {
   |> should.be_true
 }
 
-/// ER の外の module の manual_verbs も同じ(ヘッダに載り、警告は出ない)。
+/// `manual_verbs` on non-entity modules behaves the same (listed in header, no warning).
 pub fn external_manual_verbs_are_quiet_test() {
   let units =
     with_entity_constant(
@@ -636,7 +635,7 @@ pub fn external_manual_verbs_are_quiet_test() {
   string.contains(generated.text, "rollup_ledger") |> should.be_true
 }
 
-/// manual_verbs の名が生成候補と一致したら exit 4(打ち間違いを黙って通さない)。
+/// A `manual_verbs` entry matching a generated verb stops with exit 4 to catch typos.
 pub fn manual_verb_matching_a_candidate_is_exit_four_test() {
   let units =
     with_entity_constant(
@@ -656,7 +655,7 @@ pub fn manual_verb_matching_a_candidate_is_exit_four_test() {
   |> should.be_true
 }
 
-/// handwritten_verbs の未一致の警告は残し、文言で manual_verbs を名指しする。
+/// Unmatched entries in `handwritten_verbs` still warn and direct the user to `manual_verbs`.
 pub fn handwritten_mismatch_warning_names_manual_verbs_test() {
   let units =
     with_entity_constant(
@@ -679,7 +678,7 @@ pub fn handwritten_mismatch_warning_names_manual_verbs_test() {
   string.contains(note.text, "in manual_verbs") |> should.be_true
 }
 
-// ── 6. 列の選択(q.Pick)─────────────────────────────────────────────────────
+// ── 5. Column selection (`q.Pick`) ──────────────────────────────────────────
 
 fn pick(name: String, columns: String, inner: String) -> String {
   "pub const "
@@ -691,7 +690,7 @@ fn pick(name: String, columns: String, inner: String) -> String {
   <> ")"
 }
 
-/// 選んだ列だけを返し、reads の戻りは選んだ列の record。欄の名は SQL の AS と同じ。
+/// Returns only the selected columns; the generated `reads` record fields match the SQL `AS` aliases.
 pub fn pick_returns_only_the_chosen_columns_test() {
   let out =
     generate(
@@ -731,7 +730,7 @@ pub fn pick_returns_only_the_chosen_columns_test() {
   no_note_with(out, "photo_pick/")
 }
 
-/// with と Pick ── 子の List は record の末尾の欄(SQL の AS と同じ名)。from の key は要る。
+/// `Pick` with `with`: child lists become trailing fields matching the SQL `AS` alias; `from`'s key column is required.
 pub fn pick_keeps_with_children_as_a_field_test() {
   let out =
     generate(
@@ -767,7 +766,7 @@ pub fn pick_keeps_with_children_as_a_field_test() {
   |> should.be_true
 }
 
-/// 選べない形は exit 4 で SQL を出さない。
+/// Invalid `Pick` selections stop with exit 4 and emit no SQL.
 pub fn pick_that_cannot_be_chosen_is_exit_four_test() {
   let out =
     generate(
@@ -849,8 +848,7 @@ pub fn pick_that_cannot_be_chosen_is_exit_four_test() {
   |> should.equal([])
 }
 
-/// 非破壊 ── Pick を使わない読みの SQL と reads は変わらない(`q.Select` の literal はそのまま)。
-/// 語彙の側は `Select` に `Pick` の構成子が 1 つ増えるだけ。
+/// Non-breaking: plain `q.Select` queries keep unchanged SQL and `reads` output; `Select` simply gains the `Pick` variant.
 pub fn pick_is_non_destructive_for_plain_selects_test() {
   let out = generate(units_with(relation_fixture, []))
   string.contains(
@@ -869,9 +867,9 @@ pub fn pick_is_non_destructive_for_plain_selects_test() {
   |> should.be_true
 }
 
-// ── r2 P0-1 allow 句を定数に包む・spread で書く ──────────────────────────────────
+// ── `allow` clauses wrapped in constants or spreads ─────────────────────────
 
-/// Service の module に const を足す(`pub const service` の直前)。
+/// Insert a constant declaration immediately before `pub const service`.
 fn with_prelude(found: source.Unit, prelude: String) -> source.Unit {
   unit(
     found.path,
@@ -886,8 +884,8 @@ fn with_prelude(found: source.Unit, prelude: String) -> source.Unit {
 const published_only =
   "allow.Clause(who: allow.Anyone, at: allow.Only([article.Published]), owner: allow.NoOwner)"
 
-/// 句を module の const に包むと、中身を読まずに「絞らない句」と取り違えていた
-/// (allow 句が SQL から消えて exit 0)。読めない句として exit 4 で名指しし、SQL を出さない。
+/// Wrapping a clause in a module constant must stop with exit 4 and emit no SQL
+/// instead of being silently misread as an unrestricted clause.
 pub fn allow_clause_wrapped_in_a_constant_is_exit_four_test() {
   let out =
     generate(
@@ -926,8 +924,7 @@ pub fn allow_clause_wrapped_in_a_constant_is_exit_four_test() {
   })
 }
 
-/// `allow: [allow.staff, ..public_clauses]` の spread の後ろは読めない ── exit 4、SQL を出さない。
-/// `Only([..])` の spread も同じ。
+/// Spreads in `allow` (`[allow.staff, ..public_clauses]`) or `Only([..])` stop with exit 4 and emit no SQL.
 pub fn allow_clause_spread_is_exit_four_test() {
   let out =
     generate(
@@ -958,7 +955,7 @@ pub fn allow_clause_spread_is_exit_four_test() {
   has_file(out, "db/queries/memo_phases/items.sql") |> should.be_false
 }
 
-/// 略記として読む形(大文字の構成子、allow の import の句)は今までどおり通る。
+/// Shorthand allow forms (uppercase constructors, imported allow constants) continue to be accepted.
 pub fn allow_shorthand_is_still_read_test() {
   let out =
     generate(
@@ -979,7 +976,7 @@ pub fn allow_shorthand_is_still_read_test() {
   |> should.be_true
 }
 
-// ── r2 P1-4 join / with / where が List の literal でない ─────────────────────
+// ── Non-literal `join` / `with` / `where` lists ─────────────────────────────
 
 fn photo_select(name: String, join: String, where: String, with: String) {
   "pub const " <> name <> ": q.Select(P) = q.Select(
@@ -996,8 +993,8 @@ fn photo_select(name: String, join: String, where: String, with: String) {
 )"
 }
 
-/// 定数の参照・spread・読めない条件は、読めた項だけで SQL を出すと絞りや欄が黙って消える。
-/// 両方の層で exit 4 にし、SQL を出さない。
+/// Constant references, spreads, and unreadable conditions in select lists stop with exit 4 and emit no SQL
+/// rather than silently dropping filters or fields.
 pub fn non_literal_select_lists_are_exit_four_test() {
   let named = "q.Eq(q.AlbumTitle, q.Param(Name))"
   let out =
@@ -1057,9 +1054,9 @@ pub fn non_literal_select_lists_are_exit_four_test() {
   })
 }
 
-// ── r2 3 framework の Select と生成の Select を 1 対 1 に戻す ─────────────────────
+// ── 1-to-1 parity between framework `Select` and generated `Select` ─────────
 
-/// 構成子の名とラベル(ラベルの無い欄は "_")。
+/// Return variant names and field labels (using `"_"` for unlabelled fields).
 fn variants_of(
   module: glance.Module,
   name: String,
@@ -1084,9 +1081,8 @@ fn variants_of(
 @external(javascript, "./yumemi_fixture_deps.mjs", "yumemiSource")
 fn yumemi_source(file: String) -> String
 
-/// yumemi/query.gleam の語彙と生成の gen/query.gleam の語彙は、構成子の名とラベルが
-/// 1 対 1(Operand は生成側が PhaseOf / KeyOf を足すので、framework の構成子を含むこと)。
-/// `Select` の `Pick` も framework に在る(decided 09-25)。
+/// Variant names and labels in `yumemi/query.gleam` match `src/gen/query.gleam` 1-to-1
+/// (for `Operand`, the generated module is a superset adding `PhaseOf` / `KeyOf`).
 pub fn framework_query_is_one_to_one_with_the_generated_query_test() {
   let framework_text = yumemi_source("src/yumemi/query.gleam")
   let assert Ok(framework) = glance.module(framework_text)
@@ -1113,10 +1109,10 @@ pub fn framework_query_is_one_to_one_with_the_generated_query_test() {
   |> should.be_true
 }
 
-// ── r2 4 Pick を with の子に届かせる ──────────────────────────────────────────
+// ── Applying `Pick` to `with` children ──────────────────────────────────────
 
-/// columns に with の子の列を混ぜると、子は `jsonb_build_object` で選んだ列だけを返し、
-/// reads の欄は子の record の List になる。子の列を選ばなければ従来どおり `to_jsonb`(全列)。
+/// Selecting columns from a `with` child emits `jsonb_build_object` for just those columns and a child row record in `reads`;
+/// omitting child columns keeps `to_jsonb` (all columns).
 pub fn pick_reaches_with_children_test() {
   let out =
     generate(
@@ -1158,8 +1154,7 @@ pub fn pick_reaches_with_children_test() {
   no_note_with(out, "album_thin/")
 }
 
-/// 子の列を選べない形は exit 4 ── 同じ Entity が行と子に居て列の持ち主が決まらない、
-/// from / join / with のどれにも無い列。どれも SQL を出さない。
+/// Invalid child column picks stop with exit 4 and emit no SQL (ambiguous ownership or column absent from from/join/with).
 pub fn pick_of_child_columns_that_cannot_be_chosen_is_exit_four_test() {
   let out =
     generate(
@@ -1204,9 +1199,8 @@ pub fn pick_of_child_columns_that_cannot_be_chosen_is_exit_four_test() {
   has_file(out, "db/queries/album_odd/twice.sql") |> should.be_false
 }
 
-/// owner `Self` で、句の `As<X>` の X が allow の Entity と違う形(WGy の裁定 4、r4)── 「その行の X が
-/// 自分」の意味なので主体の鍵の穴 `subject=$K` を足し、X の key の列と比べる。柏木の再現
-/// (`gen/allow/memo` × `AsStaff` × `Self`)と、allow が別の Entity の形(`gen/allow/article`)の 2 つ。
+/// When owner is `Self` and `As<X>` differs from the allow entity, add a `subject=$K` parameter
+/// and compare it against `X`'s key column. Covers both same-entity allow modules and other-entity allow modules.
 pub fn allow_clause_self_on_another_entity_uses_the_subject_key_hole_test() {
   let out =
     generate(
@@ -1234,8 +1228,8 @@ pub fn allow_clause_self_on_another_entity_uses_the_subject_key_hole_test() {
   })
 }
 
-/// owner `Self` で、どの句の `As<X>` も allow の Entity そのもの(主体の行 = allow の行)の形(WGy r3)──
-/// `Self` は主体(actor)を絞る句で、読みの行を絞らない(基点の SQL と同じ意味)。穴の契約も持たない。
+/// When owner is `Self` and `As<X>` matches the allow entity itself, `Self` restricts the actor rather than rows,
+/// so no row filter or parameter contract is added.
 pub fn allow_clause_self_on_the_subject_entity_leaves_rows_open_test() {
   let out =
     generate(

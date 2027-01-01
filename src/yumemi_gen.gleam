@@ -68,10 +68,10 @@ import yumemi_gen/internal/targets
 /// Runs the generator. Arguments: `<app dir> <out dir>`, or `--kit <kit dir>`.
 pub fn main() {
   case argv.load().arguments {
-    // 0.16.0:kit の段。kit に条文を当て、`src/<kit>/gen/escapes.gleam` を書き直す(k1b の `yumemi kit check` が呼ぶ)
+    // Kit check mode: apply kit rules and rewrite `src/<kit>/gen/escapes.gleam`.
     ["--kit", kit_dir] -> run_kit(absolute(kit_dir))
     [app_dir, out_dir] ->
-      // 面は app の隣の dir から探すので、`cd api && gleam run -m yumemi_gen -- . ..` の相対 path は先に絶対 path にする
+      // Resolve relative paths (e.g. `cd api && gleam run -m yumemi_gen -- . ..`) before discovering sibling faces.
       case run(absolute(app_dir), absolute(out_dir)) {
         Ok(#(count, [])) ->
           io.println(
@@ -102,7 +102,7 @@ pub fn main() {
   }
 }
 
-/// kit の段の入口。exit の意味は面の生成と同じ(0・3・4・5)。
+/// Entry point for `--kit`. Uses the same exit codes as app generation (0, 3, 4, 5).
 fn run_kit(kit_dir: String) -> Nil {
   case kit.run_kit(kit_dir) {
     Ok(done) -> {
@@ -149,9 +149,8 @@ fn locked_yumemi(dir: String) -> String
 @external(javascript, "./yumemi_gen/gen_ffi.mjs", "running_yumemi")
 fn running_yumemi() -> String
 
-/// 第 41 条:生成器が読み書きする package(app と面)の yumemi の lock が、走っている生成器の版と違えば名指して
-/// 止める。lock(manifest.toml)の無い package は照合しない。生成器の触らない package(認証だけの package の類)は
-/// 見ない(Y1 鷹野の裁き 2、段 D まで照合の外)。
+/// Article 41: stop if any package read or written by the generator (app and faces) locks a `yumemi`
+/// version that differs from the running generator. Packages without `manifest.toml` are skipped.
 @internal
 pub fn lock_notes(running: String, packages: List(String)) -> List(Note) {
   case running {
@@ -180,9 +179,8 @@ pub fn lock_notes(running: String, packages: List(String)) -> List(Note) {
 @external(javascript, "./yumemi_gen/gen_ffi.mjs", "direct_dependencies")
 fn direct_dependencies(dir: String) -> Result(List(String), Nil)
 
-/// 第 92 条:`src/server.gleam` に `auth()` か `auth_connectors()` があるのに、app の `gleam.toml` の `[dependencies]` に
-/// `yumemi_auth` が無ければ名指して止める(`yumemi_auth` は `yumemi` と別の package で、Auth の宣言の型と実行時はそこにある)。
-/// `gleam.toml` が読めない dir は照合しない。
+/// Article 92: stop if `src/server.gleam` declares `auth()` or `auth_connectors()` without listing
+/// `yumemi_auth` under `[dependencies]` in `gleam.toml`. Skipped if `gleam.toml` cannot be read.
 @internal
 pub fn auth_dependency_notes(app_dir: String, units: List(Unit)) -> List(Note) {
   let declared = case list.find(units, fn(unit) { unit.path == "server" }) {
@@ -216,7 +214,7 @@ pub fn auth_dependency_notes(app_dir: String, units: List(Unit)) -> List(Note) {
   }
 }
 
-/// 第 41 条の続き:`yumemi_gen` 1.x が組んだ yumemi は 1.x。lock した yumemi がほかの major なら止める(生成物の形が合わない)。
+/// Article 41 continued: `yumemi_gen` 1.x targets `yumemi` 1.x; reject any other locked major version.
 fn major_note(dir: String, locked: String) -> Result(Note, Nil) {
   case string.starts_with(locked, "1.") {
     True -> Error(Nil)
@@ -245,11 +243,11 @@ fn bundle_front(
   accepted: List(#(String, List(String))),
 ) -> List(String)
 
-/// `inner` が `outer` そのものかその下の dir か(実体の path で比べる)。
+/// Whether `inner` equals `outer` or lies underneath it (compared by resolved real path).
 @external(javascript, "./yumemi_gen/gen_ffi.mjs", "holds_dir")
 fn holds_dir(outer: String, inner: String) -> Bool
 
-/// `from` から `to` への相対 path(同じ dir なら "")。
+/// Relative path from `from` to `to` (`""` if same directory).
 @external(javascript, "./yumemi_gen/gen_ffi.mjs", "relative_dir")
 fn relative_dir(from: String, to: String) -> String
 
@@ -262,7 +260,7 @@ fn format_gleam(out_dir: String, files: List(String)) -> String
 @external(javascript, "./yumemi_gen/gen_ffi.mjs", "emit_auth_wasm")
 fn emit_auth_wasm(out_dir: String, app_dir: String) -> String
 
-/// 生成束と、止まる理由。理由が1つでもあれば呼び手は非 0 で終わる。
+/// Generated file bundle and diagnostics. Callers must exit non-zero if any note is present.
 @internal
 pub fn generate(
   app_dir: String,
@@ -271,7 +269,7 @@ pub fn generate(
   |> result.map(fn(made) { #(made.0, made.1) })
 }
 
-/// `generate` に、見つけた面の (名, package の path) を添える(`place` が面の置き場に使う)。
+/// Like `generate`, also returning discovered faces `#(name, package_path)` for placement.
 fn generate_with_faces(
   app_dir: String,
 ) -> Result(
@@ -279,9 +277,9 @@ fn generate_with_faces(
   Note,
 ) {
   use units <- result.try(source.load(app_dir) |> result.map_error(source_note))
-  // 0.17.0:Service と Entity を中身で見分け、置き場を移したものを内の鍵へ写す(旧い並びだけの app は何も替えない)
+  // Classify services and entities by contents and map relocated modules to internal keys.
   use #(units, placed) <- result.try(layout.classify(units))
-  // 0.17.0:ここから先の止め(Error の 1 行)と notes の文言は、移した module の鍵の道を本当の道へ戻して出す
+  // Remap internal key paths in returned errors back to the modules' actual paths.
   generate_placed(app_dir, units, placed)
   |> result.map_error(fn(note) { layout.relocate_note(note, placed.moved) })
 }
@@ -320,11 +318,11 @@ fn generate_placed(
       |> result.map_error(front_note)
     }),
   )
-  // 札を出す読み(0.14.1):どこかの面の Page で `Live` に置かれた Block の読みの Service だけ
+  // Read services used by `Live` blocks on any frontend page.
   let live_reads =
     list.flat_map(front_models, fn(item) { front_emit.live_reads(app, item.1) })
     |> list.unique
-  // 面の門の数える口を back の入口の表(`http_runtime.mjs` の `pageviews`)へ渡す(0.12)
+  // Pass frontend gate `pageview` declarations into the backend entry table (`http_runtime.mjs`).
   let app =
     model.App(
       ..app,
@@ -344,15 +342,15 @@ fn generate_placed(
           }
         }),
         live_reads: live_reads,
-        // 0.16.0 G3:殻が import する gear の指し先ごとの module。gear の無い app は []
+        // Per-target shell modules imported from locked gear packages (empty if none).
         gear_shells: gear.shell_modules(app, app_dir),
-        // 0.18.0:Workers の殻が export する gear の DO(gear の gleam.toml の durable_objects)。宣言の無い app は []
+        // Durable Objects declared by locked gear packages in `gleam.toml` (empty if none).
         gear_objects: gear.objects(app, app_dir),
       ),
     )
   let hashes = hash.of(units)
   let app_queries = sql_files(app_dir <> "/db/queries")
-  // 生成の key.gleam を書く Entity(第 63 条の `Key(<Entity>)`・第 64 条は同じ判定を引く、B2a のゲート 2 の P1-2)
+  // Entities that get a generated `key.gleam` (shared by article 63's `Key(<Entity>)` and article 64).
   let keyed = back.keyed_entities(app)
   let keyed_names = list.map(keyed, fn(item) { { item.0 }.type_name })
   let allow_usages = allow_reader.read(units)
@@ -377,10 +375,10 @@ fn generate_placed(
           front_emit.interactive_notes(app, units, package, model, hashes),
           front_emit.surface_notes(app, units, package, model),
           front_emit.live_notes(app, package, model),
-          // 0.16.0:kit の条文(第 46〜52 条)と、kit に当てる ★ の記述面の条文
+          // Kit rules (articles 46–52) and surface rules applied to kit sources.
           kit.face_notes(package),
         ])
-        // 止めの文言の案内の 2 段目を、この面の kit と置き場の kit の名で埋める
+        // Fill in the second diagnostic guidance line with kit names used by this face and its home directory.
         |> guide.fill(kit.face_kit_names(package), kit.home_kit_names(package))
       }),
     )
@@ -399,14 +397,14 @@ fn generate_placed(
     })
   let notes =
     list.flatten([
-      // 0.17.0:外で `pub const effect` を持つのに Service の印が無い module(exit 0)。当たらない app は 1 行も出さない
+      // Warning (exit 0) for modules outside standard layout that declare `pub const effect` without a Service marker.
       layout.unmarked_notes(units),
       front_notes,
       verb.notes(app),
       reader.missing_key_notes(units),
       reader.entry_notes(app),
       server_reader.notes(app),
-      // 0.16.0 B9:面が数える口の Service を呼ぶ形(第 67 条)
+      // Article 67: verify frontend calls to counted services.
       server_reader.counted_call_notes(
         app,
         list.map(front_models, fn(item) {
@@ -428,13 +426,12 @@ fn generate_placed(
           )
         }),
       ),
-      // 0.16.0:手書きの verb の口(第 63 条)と生成の key.gleam の名(第 64 条)。宣言の無い app は 1 行も出さない
+      // Manual verb ports (article 63) and generated `key.gleam` names (article 64).
       manual_verb.notes(app, app_queries, keyed_names),
-      // 0.16.0:型から写す読み(第 68 条)と、Entity でない returns の B1b の待ちの行。宣言の無い app は 1 行も出さない
+      // Typed SQL reads (article 68).
       typed_read.notes(app, units, app_queries, keyed_names),
       reader.key_name_notes(app, keyed),
-      // 0.16.0:アプリの間の読みの入口(第 69 条、yumemi-016-c9)。宣言の無い app は 1 行も出さない。名から作る env・
-      // binding の名は、他の宣言が読む名(`targets.declared_env_rows`)とも突き合わせる(r3)
+      // Inter-app system read endpoints (article 69); checked against env/binding names from other declarations.
       system_emit.notes(app, units, targets.declared_env_rows(app)),
       targets.notes(
         app,
@@ -443,9 +440,9 @@ fn generate_placed(
         }),
         fn(path) { simplifile.is_file(path) == Ok(True) },
       ),
-      // 0.20.0:DB の口の宣言(第 91 条)。`database` を宣言しない app は 1 行も出さない
+      // Database adapter validation (article 91).
       database.notes(app),
-      // F1:認証の宣言(第 92〜104 条)。`auth` 未宣言かつ AuthCall/AuthTask 無しの app は 1 行も出さない
+      // Authentication declaration validation (articles 92–104).
       auth_notes.notes(
         app,
         auth_notes.Context(
@@ -469,15 +466,15 @@ fn generate_placed(
           },
         ),
       ),
-      // 0.16.0:gear の条文(第 53〜57 条)。gear を使わない app は 1 行も出さない
+      // Gear package rules (articles 53–57).
       gear.notes(app, app_dir),
-      // 0.16.0:入口の前段(第 74・75 条、yumemi-016-b7)。`before` を宣言しない app は ★ を読まず 1 行も出さない
+      // Pre-entry hooks (articles 74–75).
       before_emit.notes(app, app_dir),
-      // 0.16.0 B12a:持ち主ごとの鍵(第 76・77 条)。`seals` も `OwnerKey` の欄も無い app は 1 行も出さない
+      // Per-owner encryption keys (articles 76–77).
       seals.notes(app),
-      // 0.16.0:行ごとの時刻の起床(第 79・80 条、yumemi-016-b5)。`wakes` を宣言しない app は 1 行も出さない
+      // Per-row scheduled wake-ups (articles 79–80).
       wake_emit.notes(app, app_queries),
-      // 0.16.0:cron の Args の窓(第 81・82 条、yumemi-016-b14)。`Windowed` を宣言しない app は 1 行も出さない
+      // Windowed cron `Args` (articles 81–82).
       window_emit.notes(app),
       cms.notes(app, units),
       collision_notes,
@@ -515,9 +512,9 @@ fn generate_placed(
       seals.files(app),
     ])
   let back_output = back.emit(app, units, hashes, app_queries, made)
-  // IdP の生成物(`auth` を宣言した app だけ)。Lambda の版の印へは「この回に生成器が書く道」として渡す ── 渡さないと、
-  // 前の回に書いた `src/gen/auth/*` が ★ に数えられ、続けて 2 回 gen すると印が替わる
-  // GateBrand のロゴ・CSS が読めないときは止める(Brand は従来どおり既定の見た目へ落とす)
+  // Generated IdP files (only when `auth` is declared). Passed into Lambda's version stamp as
+  // generator-owned paths so previous `src/gen/auth/*` outputs are not counted as app source.
+  // Stop if a `GateBrand` logo or CSS cannot be read (`Brand` falls back to default styling).
   use auth_ui_opt <- result.try(case app.server.auth {
     None -> Ok(None)
     Some(auth) ->
@@ -572,8 +569,7 @@ fn generate_placed(
       has_workers && auth_idp.has_password_method(auth)
     }
   }
-  // 0.16.0:`Lambda` を宣言した app だけ、Lambda の殻・deploy の表を足し、版の印の input を ★ まで含めた hash にする
-  // (yumemi-016-c4b)。宣言しない app は back の生成物をそのまま返す
+  // For `Lambda` apps, append the Lambda shell and deploy manifest and include app source in the version hash.
   let #(back_files, lambda_notes) =
     lambda_emit.emit(
       app,
@@ -587,10 +583,10 @@ fn generate_placed(
       lambda_faces(app, app_dir, discovered.packages),
     )
   let back_output = back.Output(files: back_files, notes: back_output.notes)
-  // 0.17.0:生成物の中の在処の字だけを、内の鍵から本当の道へ戻す(`_diagnostics.txt` には掛けない)
+  // Rewrite internal key paths in generated files back to actual module paths (skipping `_diagnostics.txt`).
   let written =
     layout.relocate(list.flatten([made, back_output.files, auth_files]), placed)
-  // 移した module の止めと警告の文言は本当の道で出す(`leftovers` は鍵の道そのものを名指すので戻さない)
+  // Rewrite relocated module paths in diagnostics back to actual paths (`leftovers` intentionally names the key path).
   let notes =
     list.flatten([
       layout.relocate_notes(
@@ -619,7 +615,7 @@ fn generate_placed(
   ))
 }
 
-/// ★ の JS(`Lambda` を宣言した app だけ読む ── 宣言しない app の生成は今までと同じ file しか読まない)
+/// App JS files (only read for `Lambda` apps so non-Lambda builds read the same files as before).
 fn lambda_stars(app: model.App, app_dir: String) -> List(#(String, String)) {
   case app.server.targets {
     Some(declared) ->
@@ -631,7 +627,7 @@ fn lambda_stars(app: model.App, app_dir: String) -> List(#(String, String)) {
   }
 }
 
-/// Lambda の 1 つの関数に入れる面(`Lambda` を宣言した app だけ面の `priv/static` を読む、yumemi-016-c8)
+/// Frontend faces bundled into a single Lambda function (reads `priv/static` only for `Lambda` apps).
 fn lambda_faces(
   app: model.App,
   app_dir: String,
@@ -655,7 +651,7 @@ fn lambda_faces(
   }
 }
 
-/// 警告の頭に出す app の名(app の dir を解いてから最後の名 ── `.` も `api` になる)
+/// App name prefix for warnings (resolved directory basename, e.g. `.` -> `api`).
 fn dir_name(dir: String) -> String {
   lambda_emit.app_label(dir)
 }
@@ -779,7 +775,7 @@ fn run(app_dir: String, out_dir: String) -> Result(#(Int, List(Note)), Note) {
         text: "gleam format failed: " <> detail,
       ))
   })
-  // 第 52 条:束ねたときの入力は、面自身と yumemi の側・kit・許しの表の build の中だけ
+  // Article 52: bundling inputs are restricted to the face itself, yumemi packages, kits, and allowlisted build outputs.
   let accepted =
     list.map(face_dirs, fn(face) { #(face.0, kit.bundle_accepted(face.1)) })
   let bundle_errors = bundle_front(out_dir, app_dir, faces, accepted)
@@ -837,14 +833,14 @@ fn value_source_bundle_error(error: String) -> Bool {
   }
 }
 
-/// 生成物の置き場。`app` は出力先から app への相対(別の dir に出すなら "")、`faces` は面の名から
-/// 面の package への相対(別の dir に出すなら空 ── 面は `<out>/<面>/..`)。
+/// Output placement. `app` is the relative path from `out_dir` to `app_dir` (`""` when writing to a
+/// separate directory); `faces` maps face name to relative path from `out_dir` (empty when separate).
 @internal
 pub type Placement {
   Placement(app: String, faces: List(#(String, String)))
 }
 
-/// 生成束の path(back は app からの相対、面は `<面>/..`)を、出力先からの相対に直す。
+/// Maps a bundle path (relative to the app, or `<face>/..` for faces) to a path relative to `out_dir`.
 @internal
 pub fn place(placement: Placement, path: String) -> String {
   case path {
@@ -882,10 +878,10 @@ fn first_segment(path: String) -> Result(String, Nil) {
   }
 }
 
-/// 出力先が app そのもののとき、`db/queries/**` へは既に在る file だけを書く(WGy r4、鷹野の裁定 1 (c))。
-/// 生成器だけが出す SQL は `src/gen/sql.mjs` に束ねてあるので、app の `db/queries` には増やさない。
-/// 既に在る file のうち上書きするのは `-- GENERATED` を名乗るもの(`generated` が真)だけで、★ の手書きは
-/// そのまま残す(`back` の `bundle` と同じ規則 ── app の SQL が勝つのは ★ だけ)。出力先が別の dir なら全部を書く。
+/// When writing in place into the app directory, only overwrite existing files under `db/queries/**`
+/// that start with `-- GENERATED`; leave hand-written SQL untouched and do not create new files
+/// there (generator-only SQL is bundled in `src/gen/sql.mjs`). When writing to a separate directory,
+/// emit every file.
 @internal
 pub fn into_app(
   files: List(types.File),

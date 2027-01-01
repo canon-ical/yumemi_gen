@@ -1,20 +1,20 @@
-// yumemi-020-d2 r2(0.20.0 の便 D2 の r2)── D3 の実機(Supabase と本物の Hyperdrive)で出た 2 つの穴の直しを、母艦の本物の
-// PostgreSQL で確かめる。出力は 1 行 1 件の `ok <名>` / `NG <名> ── <理由>`。`yumemi_020_d2_test.gleam` の
-// `hyperdrive_guard_and_auth_failures_test` が子の node で回す。
+// Tests two Hyperdrive / PostgreSQL fixes against a real local PostgreSQL.
+// Emits one `ok <name>` / `NG <name> ── <reason>` per line; run in a child Node process by `yumemi_020_d2_test.gleam`.
+// Entry point: `hyperdrive_guard_and_auth_failures_test`.
 //
-// 1. 読みのキャッシュの守り(`postgres.mjs` の `uncached`):Hyperdrive の binding(object の `connectionString`)で送る読みにだけ、
-//    使わない CTE `_yumemi_fresh as (select random())` が載る。字の接続文字列(`postgres`)と Lambda(`postgresPool`)は替えない。
-//    書き・`BEGIN`・`COMMIT` は替えない。中継が送りの frame(Parse 'P'・Query 'Q')の字を記録して見る
-// 2. 替えた文が、替える前と同じ行・同じ列(名と型)を返す(頭の注釈・空白、大文字、`WITH`、`WITH RECURSIVE`、データを書く CTE、
-//    `VALUES`、`TABLE`、穴、`FOR UPDATE`)。生成の fixture(`gen/fixtures/*/src/gen/sql.mjs`)の替わる文は全部、PostgreSQL の
-//    `PREPARE` で替える前と同じ結果(通るか、同じ SQLSTATE ── 表の無い fixture は 42P01 で、構文の段は通っている)になる
-// 3. つないだ後の ErrorResponse の `28P01`・`28000`・`3D000`(Hyperdrive が返す形)は接続の失敗:503・`connector: "postgres"`。
-//    中継が startup は本物の PostgreSQL に通し、その後の文に ErrorResponse を返して作る
-// 4. r3(D3 の 2 回目の実機):つないだ後の `58000`(origin が止まって名前が引けない時に Hyperdrive が返す)は接続の失敗。
-//    文の `08P01`(穴の数の書き損じ ── 本物の PostgreSQL が返す)は DB のエラーのまま投げ、読みをやり直さない。
-//    つなぐ途中の `08P01` は今どおり接続の失敗。class 58 の他(`58P01`)と class 08 の他は今どおり
-// - PostgreSQL は 18(無ければ在る中の一番新しい版)を空きの port で build の下に起こし、終わりに pid で止める(信号で落ちた時も)
-// - 合否は真か偽の性質だけ(送った字・行の値・code・status・connector)。ms・回数の線は置かない
+// 1. Read-cache guard (`postgres.mjs` `uncached`): prepends an unused CTE `_yumemi_fresh as (select random())` only
+//    for reads sent over a Hyperdrive binding (`connectionString` object). URL strings (`postgres`) and Lambda
+//    (`postgresPool`) are unchanged, as are writes, `BEGIN`, and `COMMIT`. Recorded via the TCP relay.
+// 2. Rewritten queries return identical rows and columns (names and types) across leading comments/whitespace,
+//    uppercase, `WITH`, `WITH RECURSIVE`, data-modifying CTEs, `VALUES`, `TABLE`, params, and `FOR UPDATE`.
+//    All rewritten queries from `gen/fixtures/*/src/gen/sql.mjs` produce the same `PREPARE` outcome (ok or same SQLSTATE).
+// 3. Post-connect ErrorResponse `28P01`, `28000`, `3D000` (as returned by Hyperdrive) are connection failures: 503,
+//    `connector: "postgres"`. Simulated by letting startup reach real PostgreSQL and injecting ErrorResponse afterward.
+// 4. Post-connect `58000` (Hyperdrive origin/DNS failure) is a connection failure. Statement `08P01` (wrong param count
+//    from real PostgreSQL) remains a DB error without read retry. Startup `08P01` remains a connection failure.
+//    Other class 58 (e.g. `58P01`) and class 08 codes keep existing behavior.
+// - Starts PostgreSQL 18 (or the newest installed version) on a free port under `build/` and stops it by PID on exit.
+// - Assertions check boolean/value properties only (sent SQL, rows, code, status, connector).
 import fs from "node:fs";
 import os from "node:os";
 import net from "node:net";
@@ -34,7 +34,7 @@ const lines = [];
 const check = (name, pass, why = "") => lines.push(pass ? `ok ${name}` : `NG ${name} ── ${why}`);
 const show = (value) => { try { return JSON.stringify(value); } catch { return String(value); } };
 
-// ── 子の process(PostgreSQL)は pid で止める ───────────────────────────────────────────
+// ── Stop child process (PostgreSQL) by PID ───────────────────────────────────
 const children = [];
 process.on("exit", () => { for (const child of children) { try { process.kill(child.pid, "SIGKILL"); } catch {} } });
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => process.exit(1));
@@ -68,11 +68,11 @@ await admin.query(`
 `);
 const count = async (sql, params = []) => (await admin.query(sql, params)).rows[0].n;
 
-// ── 中継 ────────────────────────────────────────────────────────────────────────
-// 送りの frame を読む(始めの 1 つは型の字の無い startup)。`fail` の無い中継は Parse('P')と簡易の Query('Q')の字を
-// `sent` に記録して DB へ通す。`fail` の在る中継は startup を DB に通し(認証は本物)、その後の文を DB へ渡さず、
-// Parse・Query に `fail` の SQLSTATE の ErrorResponse、Sync・Query に ReadyForQuery を返す(Hyperdrive がつないだ後に返す形)。
-// `startup` の在る中継は startup を DB に通さず、その SQLSTATE の ErrorResponse を返して閉じる(r3)
+// ── TCP relay ────────────────────────────────────────────────────────────────
+// Parses client frames (first frame is untyped startup). Without `fail`, records Parse ('P') and Query ('Q') text
+// in `sent` and forwards to DB. With `fail`, forwards startup to DB for real auth, then replies to subsequent
+// Parse/Query with the `fail` SQLSTATE ErrorResponse and ReadyForQuery (simulating post-connect Hyperdrive errors).
+// With `startup`, rejects startup directly with that SQLSTATE ErrorResponse and closes.
 const message = (type, body) => { const head = Buffer.alloc(5); head.write(type, 0, "latin1"); head.writeInt32BE(body.length + 4, 1); return Buffer.concat([head, body]); };
 const errorResponse = (code) => message("E", Buffer.concat([...["SERROR", "VERROR", `C${code}`, `M${code} from the relay`].map((field) => Buffer.from(field + "\0", "utf8")), Buffer.from([0])]));
 const ready = message("Z", Buffer.from("I", "latin1"));
@@ -92,7 +92,7 @@ async function relayOn({ fail = null, startup = null } = {}) {
           if (state.buffer.length < 4) return;
           const length = state.buffer.readInt32BE(0);
           if (state.buffer.length < length) return;
-          // `startup` の在る中継は startup に ErrorResponse を返して閉じる(つなぐ途中のサーバの断り)
+          // With `startup`, reply to startup with ErrorResponse and close (server rejecting connection during connect).
           if (startup) { client.end(errorResponse(startup)); return; }
           upstream.write(state.buffer.subarray(0, length));
           state.buffer = state.buffer.subarray(length); state.started = true; continue;
@@ -127,7 +127,7 @@ const fresh = "with _yumemi_fresh as (select random()) ";
 
 check("postgres.mjs exports uncached", typeof postgresModule.uncached === "function", Object.keys(postgresModule).join(","));
 
-// ── 1. どの口が替えるか ─────────────────────────────────────────────────────────────
+// ── 1. Which connectors rewrite queries ──────────────────────────────────────
 {
   const rec = await relay();
   const binding = postgres("HYPERDRIVE")({ HYPERDRIVE: { connectionString: rec.url } });
@@ -158,7 +158,7 @@ check("postgres.mjs exports uncached", typeof postgresModule.uncached === "funct
   check("no statement anywhere carries the old comment mark", !rec.sent.some((text) => text.includes("yumemi: random()")), show(rec.sent.filter((text) => text.includes("yumemi: random()"))));
 }
 
-// ── 2. 替えた文が同じ行・同じ列を返す(本物の PostgreSQL)──────────────────────────────────
+// ── 2. Rewritten queries return identical rows and columns (real PostgreSQL) ─
 {
   const shapes = [
     ["plain select", "select 1 as a, 'x'::text as b", []],
@@ -179,7 +179,7 @@ check("postgres.mjs exports uncached", typeof postgresModule.uncached === "funct
     const fields = (result) => result?.fields?.map((field) => [field.name, field.dataTypeID]);
     check(`PG ${version}: ${name} returns the same rows and columns after the call is added`, uncached(text) !== text && a.error === undefined && b.error === undefined && isDeepStrictEqual(a.value.rows, b.value.rows) && isDeepStrictEqual(fields(a.value), fields(b.value)), show({ text: uncached(text), a: a.error?.message ?? a.value?.rows, b: b.error?.message ?? b.value?.rows }));
   }
-  // データを書く CTE:transaction の中で走らせて戻す。書きは 1 回、返す行は同じ
+  // Data-modifying CTE: run in a transaction and roll back. Write executes once and returns identical rows.
   const writing = "with ins as (insert into d2r2_w(v) values ($1) returning v) select v from ins";
   const once = async (text) => {
     await admin.query("begin");
@@ -198,7 +198,7 @@ check("postgres.mjs exports uncached", typeof postgresModule.uncached === "funct
   const untouched = ["insert into d2r2_w(v) values ($1)", "update d2r2_w set v = $1", "delete from d2r2_w", "BEGIN", "COMMIT", "(select 1)", "/* c */ insert into d2r2_w(v) values ('x')", "withdraw()", "selection()"];
   check("statements that do not start with SELECT, WITH, VALUES or TABLE are not changed", untouched.every((text) => uncached(text) === text), show(untouched.map((text) => uncached(text))));
 
-  // 生成の fixture の読み:替わる文は全部、PREPARE で替える前と同じ結果
+  // Fixture reads: every rewritten statement produces the same `PREPARE` outcome as the original.
   const fixtures = fs.readdirSync(path.join(root, "gen/fixtures")).map((name) => path.join(root, "gen/fixtures", name, "src/gen/sql.mjs")).filter((file) => fs.existsSync(file));
   const outcome = async (text) => { try { await admin.query(`prepare d2r2_p as ${text}`); await admin.query("deallocate d2r2_p"); return "ok"; } catch (error) { return error.code ?? String(error.message); } };
   const differs = [];
@@ -216,7 +216,7 @@ check("postgres.mjs exports uncached", typeof postgresModule.uncached === "funct
   check("every generated fixture statement the guard changes parses on PostgreSQL as before (PREPARE gives the same result)", fixtures.length > 0 && changed > 0 && differs.length === 0, show({ fixtures: fixtures.length, changed, differs: differs.slice(0, 5) }));
 }
 
-// ── 3. つないだ後の 28P01・28000・3D000 は接続の失敗 ───────────────────────────────────────
+// ── 3. Post-connect `28P01`, `28000`, `3D000` are connection failures ──────────
 {
   check("28P01, 28000 and 3D000 are connection failures (dropping)", ["28P01", "28000", "3D000"].every((code) => dropping(code)), show(["28P01", "28000", "3D000"].map((code) => dropping(code))));
   for (const code of ["28P01", "28000", "3D000"]) {
@@ -235,7 +235,7 @@ check("postgres.mjs exports uncached", typeof postgresModule.uncached === "funct
   check("nothing reached the table through the failing relays", await count("select count(*)::int as n from d2r2_w where v = 'bad'") === 0);
 }
 
-// ── 4. r3:58000 は接続の失敗、文の 08P01 は DB のエラー ───────────────────────────────────
+// ── 4. `58000` is a connection failure; statement `08P01` is a DB error ────────
 {
   const shape = (error) => ({ status: error?.status, connector: error?.connector, code: error?.code, statement: statementError(error) });
   check("58000 is a connection failure, 58P01 is not (dropping)", dropping("58000") === true && dropping("58P01") === false, show({ "58000": dropping("58000"), "58P01": dropping("58P01") }));
@@ -252,7 +252,7 @@ check("postgres.mjs exports uncached", typeof postgresModule.uncached === "funct
     check("Lambda: 58000 answered after connecting is 503 with connector postgres", isDeepStrictEqual(shape(lambdaWrite.error), want), show(shape(lambdaWrite.error)));
   }
   {
-    // 本物の PostgreSQL:穴の無い文に値を 1 つ送る → Bind が 08P01。中継は通すだけで、届いた文の字を記録する
+    // Real PostgreSQL: send 1 param to a 0-param query -> Bind returns `08P01`. Relay forwards and records SQL.
     const rec = await relay();
     const want = { status: undefined, connector: undefined, code: "08P01", statement: true };
     const binding = postgres("HYPERDRIVE")({ HYPERDRIVE: { connectionString: rec.url } });
@@ -270,7 +270,7 @@ check("postgres.mjs exports uncached", typeof postgresModule.uncached === "funct
     check("Lambda: the next statement after that 08P01 answers on a new connection", isDeepStrictEqual(after.value, [{ two: 2 }]), show(after.error?.message));
   }
   {
-    // つなぐ途中の 08P01(startup への断り)は今どおり接続の失敗
+    // Startup `08P01` (rejected during connect) remains a connection failure.
     const refusing = await relay({ startup: "08P01" });
     const read = await caught(() => postgres("DATABASE_URL")({ DATABASE_URL: refusing.url }).query("select 1 as one", [], "r3/08p01_startup"));
     check("08P01 while connecting is still a connection failure (503, connector postgres)", isDeepStrictEqual(shape(read.error), { status: 503, connector: "postgres", code: "08P01", statement: false }), show(shape(read.error)));

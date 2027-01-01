@@ -1,31 +1,31 @@
-//// Lambda の殻と deploy の表(0.16.0、yumemi-016-c4b)── `server.targets` に `Lambda` を宣言した app にだけ、back の生成物の
-//// 後に次を書く。宣言しない app(`Lambda` の無い app)には何も足さず、back の生成物は 1 字も変わらない。設計の正典は tech
-//// `_drafts/yumemi-lambda/design.v0.md` の「生成器の出力」「契約の働き 1・2・4」「新しい条文」。
+//// Lambda shell and deployment manifest — emitted after backend artifacts only for apps declaring
+//// `Lambda` in `server.targets` (output for apps without it is completely unchanged).
 ////
-//// | file | 中身 |
+//// | File | Contents |
 //// |---|---|
-//// | `src/gen/shell.lambda.mjs` | `export const handler = lambda(app, {build, crons, secrets, count, sockets})`(`back.lambda_shell`)。面を持つ app は `faces`・`statics` も渡す(下) |
-//// | `db/framework/live_socket.sql` | 合図の接続の表の DDL(`emit/live_socket`、yumemi-016-c7。SQL の既定は back の `sql.mjs`) |
-//// | `src/gen/targets.json` | deploy の台本が読む表:関数の入口、env の名(字・秘密の別、framework か app の宣言か)、cron の式の組、SQS の受け、面の入口の module と静的な file の dir、CloudFront の割り |
-//// | `src/gen/build.mjs` | back が書いた版の印の `input` を、生成物と ★ の中身まで含めた hash(`deploy_hash`)に替えて書き直す |
+//// | `src/gen/shell.lambda.mjs` | `export const handler = lambda(app, {build, crons, secrets, count, sockets})` (`back.lambda_shell`), plus `faces` and `statics` when frontends are included |
+//// | `db/framework/live_socket.sql` | WebSocket connection table DDL (`emit/live_socket`; default SQL lives in `sql.mjs`) |
+//// | `src/gen/targets.json` | Deployment manifest: function entry, env vars/secrets (framework vs app), cron expressions, SQS consumer, frontend entry modules & static dirs, CloudFront routing |
+//// | `src/gen/build.mjs` | Rewrites the build stamp `input` hash to `deploy_hash` covering generated output and app source |
 ////
-//// 版の印の `input`(C2 のゲート 2 の P1-2 の裁定):宣言の字の hash(`back.back_hash`)だけでは、Service の ★ や ★ の JS を
-//// 替えた待機の側を見分けられない(障害 F4)。`deploy_hash` は yumemi の `release`、app の ★(`src/**/*.gleam`、`src/` の下の
-//// 生成の印の無い file を拡張子によらず全部、`db/queries/**/*.sql`)、`manifest.toml`(依存の版)と、この回の app の側の生成物
-//// (`src/` の下、`build.mjs`・`targets.json` を除く)を道の順に並べた sha256 の頭 12 桁。`back_hash` は生成物の頭の印にも
-//// 使うので替えず、この hash は health・`build.mjs`・`targets.json` の `input` にだけ使う。
+//// Build stamp `input` hash: hashing only declaration text (`back.back_hash`) cannot distinguish
+//// standby builds when Service code or app JS changes. `deploy_hash` takes the first 12 hex chars
+//// of SHA-256 over `release`, app sources (`src/**/*.gleam`, ungenerated files under `src/` of any
+//// extension, `db/queries/**/*.sql`), `manifest.toml`, and generated files under `src/` (excluding
+//// `build.mjs` and `targets.json`), sorted by path. `back_hash` stays untouched for file headers;
+//// `deploy_hash` is used solely for health, `build.mjs`, and `targets.json`.
 ////
-//// 面(yumemi-016-c8、design.v0「契約の働き 7」「契約の働き 9〜11」):app と全部の面を 1 つの関数に入れる。殻は host と path で
-//// 振り分ける(`<prefix>` と `media.path` で始まる path は app、それ以外は host の入口の面 ── `target/faces.mjs`)。面の入口は生成の
-//// `<面>/src/gen/shell.mjs`、`FaceEntry(face:, module:)` を宣言した面は ★ の `<面の dir>/<module>.mjs`。束の形:殻は app の build
-//// (`<app>/build/dev/javascript/<app>/gen/`)から面の build(`<面の dir>/build/dev/javascript/<面の package>/gen/shell.mjs`)か
-//// ★ の module を相対の道で import する ── 面ごとに `gleam build` してから殻を束ねれば、面の依存は面の build から引かれる。静的な file は
-//// 面の `priv/static` を関数の束の `static/<面>/` に置き(`targets.json` の `statics`)、殻は生成器が書く表(道 → content-type と
-//// hash)にある道だけを返す。束ねた後に書き替わる `_yumemi/client.mjs` の hash は空で、殻が byte から引く。面を持たない app の
-//// 殻は C4b のまま。
+//// Frontends: bundles the app and all frontends into a single Lambda function. The shell routes
+//// paths starting with `<prefix>` or `media.path` to the app, and everything else to the frontend
+//// matching the request host (`target/faces.mjs`). Each frontend enters at generated
+//// `<face>/src/gen/shell.mjs` (or app-provided `<face>/<module>.mjs` via `FaceEntry`). The shell
+//// imports frontend build outputs via relative paths so each frontend's dependencies resolve from
+//// its own `gleam build`. Static files from `<face>/priv/static` are copied to `static/<face>/`
+//// (`targets.json`'s `statics`) and served from a manifest table of path -> content-type & hash.
+//// `_yumemi/client.mjs` is rebundled post-emit, so its hash is left empty for runtime computation.
 ////
-//// ★ の警告(条でない、exit 0):★ の JS が Workers の部品に触れていれば 1 行(`gear.workers_parts` の走査)。★ は利用者の
-//// 責任なので止めない。
+//// App JS warning (non-fatal, exit 0): emits a one-line warning if app-provided JS references
+//// Workers-only APIs (`gear.workers_parts`). User-owned code is not blocked.
 
 import gleam/int
 import gleam/list
@@ -46,34 +46,35 @@ import yumemi_gen/internal/source.{type Unit}
 import yumemi_gen/internal/stop.{type Note, Note}
 import yumemi_gen/internal/targets
 
-/// ★ の file(app の dir からの道, 中身)。`src/` の下の生成の印の無い file(`.gleam` を除く、JS は字・ほかは
-/// `sha256:<hex>`)と `manifest.toml`。
+/// App source files as `(relative_path, content)`: ungenerated files under `src/` (excluding
+/// `.gleam`; text for JS, `sha256:<hex>` for others) and `manifest.toml`.
 @external(javascript, "./lambda_ffi.mjs", "star_scripts")
 pub fn star_scripts(app_dir: String) -> List(#(String, String))
 
-/// 警告の頭に出す app の名(道を解いてから最後の名)
+/// Short app label used as the prefix in warning messages (basename of resolved path).
 @external(javascript, "./lambda_ffi.mjs", "app_label")
 pub fn app_label(dir: String) -> String
 
 @external(javascript, "../../gen_ffi.mjs", "json_string")
 fn json_string(text: String) -> String
 
-/// 版の印(`build.mjs` の `yumemi`)と揃える
+/// Release version string; keep in sync with `yumemi` in `build.mjs`.
 const release = "0.16.0"
 
-/// CloudFront が origin へ付ける秘密の header と、その値の秘密の名(`target/lambda.mjs` と同じ)
+/// Secret header injected by CloudFront toward the origin and its secret env name (matches `target/lambda.mjs`).
 const origin_header = "x-yumemi-origin-secret"
 
 const origin_secret = "YUMEMI_ORIGIN_SECRET"
 
 const queue_url = "YUMEMI_OUTBOX_QUEUE_URL"
 
-/// 面の静的な file(`<面の dir>/priv/static` の下、`/` から始まる道, byte の sha256 の頭 12 桁)
+/// Static files under `<face_dir>/priv/static` as `(leading_slash_path, sha256_prefix_12)`.
 @external(javascript, "./lambda_ffi.mjs", "static_files")
 pub fn static_files(face_dir: String) -> List(#(String, String))
 
-/// Lambda の 1 つの関数に入れる面(yumemi-016-c8)。`name` は面(= 入口)の名、`dir` は app の dir から面の package への道、
-/// `package` は面の `gleam.toml` の名、`statics` はこの回の面の `priv/static` の file(`static_files`)
+/// A frontend bundled into the Lambda function: `name` is the entry/frontend name, `dir` is the
+/// relative path from the app dir, `package` is its `gleam.toml` name, and `statics` lists its
+/// `priv/static` files.
 pub type Face {
   Face(
     name: String,
@@ -83,11 +84,11 @@ pub type Face {
   )
 }
 
-/// 束ねた後に中身が替わる生成の静的な file(gen の `bundle_front` が esbuild の束で書き替える)。表の hash は空にする
+/// Generated static file rebundled by esbuild after emit; its hash in the table is left empty.
 const rebundled = "/_yumemi/client.mjs"
 
-/// viewer-request の CloudFront Function(`cloudfront-js-2.0`)。viewer の Host を `x-forwarded-host` に毎回上書きする
-/// (viewer が送った `x-forwarded-host` は捨てる)。PoC P5 で確かめた形
+/// CloudFront Function (`cloudfront-js-2.0`) for viewer-request: unconditionally overwrites
+/// `x-forwarded-host` with the viewer's `Host` header (discarding any client-supplied value).
 pub const viewer_request =
   "function handler(event) {
   var request = event.request;
@@ -98,9 +99,9 @@ pub const viewer_request =
 }
 "
 
-/// back の生成物(`back_files`)に Lambda の殻を足す。`Lambda` を宣言しない app は `back_files` をそのまま返す。
-/// `generated` はこの回の back の外の生成物(面のものも混じる ── `src/` の下だけを hash に入れる)、`stars` は ★ の file
-/// (`star_scripts`)、`label` は警告の頭に出す app の名(`app_label`)。
+/// Appends Lambda shell artifacts to `back_files` (returns `back_files` unchanged when `Lambda` is
+/// undeclared). `generated` holds other emitted files for this run (only paths under `src/` are
+/// hashed), `stars` holds app source files (`star_scripts`), and `label` prefixes warnings.
 pub fn emit(
   app: App,
   units: List(Unit),
@@ -160,10 +161,10 @@ pub fn emit(
   }
 }
 
-// ── 面(yumemi-016-c8)──────────────────────────────────────────────────────────
+// ── Frontends ────────────────────────────────────────────────────────────────
 
-/// 面ごとの静的な file に、この回の生成物(`<面>/priv/static/` の下)を重ねる。生成物の hash は字の sha256 の頭 12 桁で、
-/// 束ねた後に書き替わる `_yumemi/client.mjs` は空。道の順に並べる
+/// Overlays newly generated files under `<face>/priv/static/` onto each frontend's static list.
+/// Uses the first 12 hex chars of SHA-256 (empty for `_yumemi/client.mjs`), sorted by path.
 fn face_statics(faces: List(Face), generated: List(File)) -> List(Face) {
   list.map(faces, fn(face) {
     let head = face.name <> "/priv/static"
@@ -200,9 +201,9 @@ fn face_statics(faces: List(Face), generated: List(File)) -> List(Face) {
   })
 }
 
-/// 面の入口の module の、app の dir からの道(`targets.json` の `faces` の `module`)。`FaceEntry` を宣言した面は ★ の
-/// `<面の dir>/<module>.mjs`(面の dir からの道、`src/` の外 ── gleam の build に写らないので面の dir の file を指す)、無ければ
-/// 面の build の生成の shell
+/// Path from the app dir to a frontend's entry module (used as `faces[].module` in `targets.json`):
+/// `<face>/<module>.mjs` when `FaceEntry` is declared (outside `src/` so Gleam does not copy it to
+/// `build`), otherwise the frontend's generated shell under `build`.
 fn face_build_path(declared: List(model.Target), face: Face) -> String {
   let entry =
     list.flat_map(declared, fn(target) {
@@ -220,7 +221,7 @@ fn face_build_path(declared: List(model.Target), face: Face) -> String {
   }
 }
 
-/// 殻(`<app>/build/dev/javascript/<app>/gen/shell.lambda.mjs`)から面の入口の module への import の道
+/// Relative import path from `shell.lambda.mjs` in app build output to the frontend's entry module.
 fn face_import(declared: List(model.Target), face: Face) -> String {
   "../../../../../" <> face_build_path(declared, face)
 }
@@ -229,8 +230,8 @@ fn face_binding(face: Face) -> String {
   "face_" <> string.replace(face.name, "-", "_")
 }
 
-/// 面を持つ app の殻に、面の import と振り分けの表(`faces`)・静的な file の表(`statics`)を足し、`lambda` に渡す。面を
-/// 持たない app の殻は変えない
+/// Adds frontend imports, dispatch routes (`faces`), and static file manifests (`statics`) to the
+/// Lambda shell. Leaves shells without frontends unchanged.
 fn with_faces(
   shell: String,
   app: App,
@@ -250,7 +251,7 @@ fn with_faces(
         })
         |> string.concat
       let names = list.map(faces, fn(face) { face.name })
-      // 入口の宣言の順(app の `http.mjs` の host の照合と同じく、先に当たった入口を取る)
+      // Entry declaration order (first match wins, matching host lookup in `http.mjs`)
       let routes =
         list.map(app.entries, fn(entry) {
           "{host:"
@@ -326,7 +327,7 @@ fn quoted(text: String) -> String {
   <> "'"
 }
 
-/// 静的な file の content-type(拡張子から。知らない拡張子は `application/octet-stream`)。字の形には `charset=utf-8` を付ける
+/// Infers `content-type` from file extension (defaults to `application/octet-stream`); adds `charset=utf-8` for text types.
 pub fn content_type(path: String) -> String {
   let name = case list.last(string.split(path, "/")) {
     Ok(name) -> name
@@ -371,11 +372,13 @@ pub fn content_type(path: String) -> String {
   }
 }
 
-// ── 版の印の hash ─────────────────────────────────────────────────────────────
+// ── Build stamp hash ─────────────────────────────────────────────────────────
 
-/// health・`build.mjs`・`targets.json` の `input`。yumemi の `release`、★(Gleam・`src/` の下の生成の印の無い file・SQL)と
-/// `manifest.toml`、`src/` の下の生成物(`build.mjs`・`targets.json` を除く)を道の順に「印 道\n中身」で並べた sha256 の頭 12 桁。
-/// ★ の file のうち、この回に生成器が書く道(印の無い `targets.json` ほか)は ★ でなく生成物の側で数える。
+/// Computes the `input` hash for health, `build.mjs`, and `targets.json`: first 12 hex chars of
+/// SHA-256 over `release`, app sources (Gleam, ungenerated files under `src/`, SQL), `manifest.toml`,
+/// and generated files under `src/` (excluding `build.mjs` and `targets.json`), ordered by path as
+/// `"<tag> <path>\n<content>"`. Paths written by the generator in this run are counted as generated
+/// even if they lack a header marker.
 pub fn deploy_hash(
   units: List(Unit),
   stars: List(#(String, String)),
@@ -417,9 +420,10 @@ pub fn deploy_hash(
 
 // ── cron ─────────────────────────────────────────────────────────────────────
 
-/// (Workers の式, Scheduler の式, 出どころ)。`server.cron` の式(写せない式は第 59 条が止めるので外す)と、行ごとの時刻の
-/// 起床の毎分の式(`wakes` を宣言した app だけ、`* * * * *`、yumemi-016-b5)と、framework の数える口の集計の式(器 `Store` に
-/// 数える面のある app だけ、`0 1 * * *`)。同じ式は先の行だけを残す(`server.cron` に毎分の式があれば `wakes` の行を重ねない)。
+/// Returns `(workers_expr, scheduler_expr, source)` entries combining `server.cron` (skipping invalid
+/// expressions rejected by Article 59), the per-minute wake schedule when `wakes` is declared
+/// (`* * * * *`), and the daily pageview rollup cron when a frontend declares `Store` (`0 1 * * *`).
+/// Deduplicates identical expressions keeping the first entry.
 pub fn crons(app: App) -> List(#(String, String, String)) {
   let declared =
     app.server.cron
@@ -463,17 +467,17 @@ pub fn crons(app: App) -> List(#(String, String, String)) {
   }
 }
 
-// ── env の表 ──────────────────────────────────────────────────────────────────
+// ── Env table ────────────────────────────────────────────────────────────────
 
-/// 1 行:名、置き場(`vars` は Lambda の env の字、`secret` は Secrets Manager)、誰が読むか(`framework` か `app`)、出どころ、
-/// 注(無ければ "")。
+/// Single env manifest row: name, kind (`"vars"` for env var, `"secret"` for Secrets Manager),
+/// owner (`"framework"` or `"app"`), source description, and optional note (`""` if none).
 pub type EnvRow {
   EnvRow(name: String, kind: String, by: String, source: String, note: String)
 }
 
-/// framework の runtime が名を決め打ちで読む env(`server/*.mjs` の `t.vars`・`t.secret`・`env.<名>`)。app の宣言に依らず
-/// 全部を載せる(任意の名は出どころにそう書く)。Workers だけの binding(`YUMEMI_LIVE`・`OUTBOX`・`MEDIA` ほか)と、Lambda が
-/// 定義する名(`AWS_REGION` ほか)は載せない。
+/// Hardcoded env vars read by framework runtime (`server/*.mjs`). Always listed regardless of app
+/// declarations. Excludes Workers-only bindings (`YUMEMI_LIVE`, `OUTBOX`, `MEDIA`, etc.) and
+/// Lambda-provided vars (`AWS_REGION`, etc.).
 fn framework_env() -> List(EnvRow) {
   let row = fn(name, kind, source) {
     EnvRow(name, kind, "framework", source, "")
@@ -577,10 +581,9 @@ fn framework_env() -> List(EnvRow) {
   ]
 }
 
-/// `database: Postgres(env)` を宣言した app(0.20.0、D2):宣言した名の行(接続文字列、`postgres.mjs` の `postgresPool` が読む)を
-/// app の行の後に足し、framework の行から Neon の HTTP の口(`driver.mjs`)だけが読む `DATABASE_URL`・`DLEAM_SQL_ENDPOINT` を
-/// 落とす(Postgres を宣言した app の束に `driver.mjs` は入らない。名に `DATABASE_URL` を宣言したら、その名は宣言の行になる)。
-/// 宣言の無い app・`NeonHttp` は 0.19.0 と同じ表。
+/// For `database: Postgres(env)`, adds the declared connection-string env var and removes Neon
+/// HTTP-only vars (`DATABASE_URL`, `DLEAM_SQL_ENDPOINT`) from framework rows (if the app declares
+/// `DATABASE_URL` itself, it appears as an app row). Undeclared or `NeonHttp` apps are unchanged.
 fn database_env(app: App) -> #(List(EnvRow), List(String)) {
   case app.server.database {
     Some(model.PostgresDatabase(env: env)) -> #(
@@ -599,7 +602,7 @@ fn database_env(app: App) -> #(List(EnvRow), List(String)) {
   }
 }
 
-/// `auth` 宣言時に App 側の `targets.json` へ追加する framework env 行(`spec-01`)。
+/// Framework env rows added to app-side `targets.json` when `auth` is declared.
 fn auth_framework_env(app: App) -> List(EnvRow) {
   case app.server.auth {
     None -> []
@@ -622,7 +625,8 @@ fn auth_framework_env(app: App) -> List(EnvRow) {
   }
 }
 
-/// app の宣言が読む名(第 62 条と同じ表)と、framework が決め打ちで読む名。同じ名は先の行(app の宣言)を残す。
+/// Combines app-declared env vars (same table as Article 62) with framework env vars, keeping the
+/// app row on duplicates.
 pub fn env_table(app: App) -> List(EnvRow) {
   let #(database_rows, unused) = database_env(app)
   list.flatten([
@@ -652,7 +656,7 @@ pub fn env_table(app: App) -> List(EnvRow) {
   })
 }
 
-/// Secrets Manager から読む名(`env_table` の秘密)
+/// Names read from Secrets Manager (secret rows in `env_table`).
 pub fn secrets(app: App) -> List(String) {
   env_table(app)
   |> list.filter(fn(row) { row.kind == "secret" })
@@ -677,7 +681,7 @@ fn targets_json(
   crons: List(#(String, String, String)),
   faces: List(Face),
 ) -> String {
-  // 長い prefix から(`/api/admin` を `/api` より先に)
+  // Longest prefixes first (match `/api/admin` before `/api`)
   let prefixes =
     list.map(app.entries, fn(entry) { entry.prefix })
     |> list.unique
@@ -688,7 +692,7 @@ fn targets_json(
       }
     })
   let receives = back.queue_kinds(app, units) != []
-  // CloudFront の behavior は上から先に当たるので、狭い順:auth(SharedHost 時) → live → media → 長い prefix → *
+  // CloudFront behaviors match top-to-bottom, narrowest first: auth (SharedHost) -> live -> media -> longest prefix -> *
   let auth_paths = case app.server.auth {
     Some(auth) ->
       case auth.host {
@@ -749,7 +753,7 @@ fn targets_json(
           #("origin", Text("lambda")),
         ])
       }),
-      // 面を持つ app は残り全部(面の頁と静的な file)も同じ関数へ(yumemi-016-c8)。CloudFront の既定の behavior
+      // Apps with frontends route all remaining requests (pages and static files) to the same Lambda function (default behavior)
       case faces {
         [] -> []
         _ -> [
@@ -945,10 +949,10 @@ fn render(value: Json, indent: String) -> String {
   }
 }
 
-// ── ★ の警告 ─────────────────────────────────────────────────────────────────
+// ── App JS warnings ──────────────────────────────────────────────────────────
 
-/// ★ の JS(`src/` の下の `.mjs`・`.js`・`.cjs`)が Workers の部品に触れていれば 1 行(exit 0)。最初の 1 か所を
-/// 「字(`src/` からの道:行)」で名指し、残りを数える。
+/// Emits one warning line (exit 0) if app-provided JS (`src/**/*.{mjs,js,cjs}`) references
+/// Workers-only APIs, pointing to the first match (`<path>:<line>`) and counting the rest.
 pub fn star_notes(stars: List(#(String, String)), label: String) -> List(Note) {
   let found =
     stars
@@ -966,7 +970,7 @@ pub fn star_notes(stars: List(#(String, String)), label: String) -> List(Note) {
       gear.workers_parts(star.1)
       |> list.map(fn(part) {
         let place = star.0 <> ":" <> int.to_string(part.0) <> ")"
-        // 走査の字が `(` で終わる呼び(`env.MEDIA.get(`)は、その `(` を落として場所を括弧で添える(Y3 design §2.2 の 8 の形)
+        // Strip trailing `(` on call matches (e.g. `env.MEDIA.get(`) before appending the location in parentheses
         case string.ends_with(part.1, "(") {
           True -> string.drop_end(part.1, 1) <> " (" <> place
           False -> part.1 <> " (" <> place

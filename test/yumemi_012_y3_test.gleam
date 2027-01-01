@@ -1,5 +1,5 @@
-//// 0.12 段 C(便 yumemi-012-y3)── interactive Component の宣言と条文(51 v6 第 4〜6・9〜22・26・28〜31・41・43 条)、
-//// 逃げ道の数えの抜け道、lock の照合、queue の consumer の基、runtime の Args の送り方。
+//// Interactive component declarations and validation rules (rules 4-6, 9-22, 26, 28-31, 41, and 43),
+//// escape-hatch counting edge cases, lock verification, queue consumer base, and runtime Args encoding.
 
 import glance
 import gleam/list
@@ -41,7 +41,7 @@ fn replace(
   |> list.append(extra)
 }
 
-/// fixture の public に `extra` を足して読んだ、reader・interactive・面の条文の停止を全部。
+/// Add `extra` to the fixture's public surface and return all reader, interactive, and surface diagnostics.
 fn notes_at(package_path: String, extra: List(source.Unit)) -> List(stop.Note) {
   let assert Ok(back_units) = source.load(fixture)
   let assert Ok(app) = reader.read(back_units)
@@ -76,14 +76,14 @@ fn with(notes: List(stop.Note), text: String) -> List(stop.Note) {
   list.filter(notes, fn(note) { string.contains(note.text, text) })
 }
 
-/// 条文の印を持つ停止が 1 つ以上あり、停止コードが `code`。
+/// Assert at least one diagnostic carries the rule marker and the exit code equals `code`.
 fn stops(notes: List(stop.Note), clause: String, code: Int) -> Nil {
   let found = with(notes, clause)
   { found != [] } |> should.be_true
   stop.worst(found) |> should.equal(code)
 }
 
-/// body に出る live の別名だけを import する(余分な live の import は第 19 条に当たる)。
+/// Import only live aliases referenced in `body` (unused live imports trigger rule 19).
 fn live_imports(body: String) -> String {
   [
     #("publish", "article_publish"),
@@ -123,7 +123,7 @@ const publish_after =
 const publish_view =
   "pub fn view(_p: publish.Args) -> el.Element { publish.send(css.class([]), [el.text(\"x\")]) }\n"
 
-// ── 基準:正しい形の Component は止まらない ─────────────────────────────────
+// ── Baseline: valid components pass ──────────────────────────────────────────
 
 pub fn a_well_formed_component_does_not_stop_test() {
   let notes =
@@ -131,14 +131,14 @@ pub fn a_well_formed_component_does_not_stop_test() {
       component("probe_one", publish_calls <> publish_after <> publish_view),
     ])
   with(notes, "probe_one") |> should.equal([])
-  // fixture の Component 7 本も止まらない(entry を渡さない読みの [変数 2] は面の条文の外)
+  // All 7 fixture components also pass
   list.filter(notes, fn(note) {
     note.class != stop.Warning && string.contains(note.text, "components/")
   })
   |> should.equal([])
 }
 
-// ── interactive Component(第 9〜18 条)──────────────────────────────────────
+// ── Interactive components (rules 9-18) ──────────────────────────────────────
 
 pub fn article_9_pub_fn_app_stops_test() {
   notes_with([
@@ -179,7 +179,7 @@ pub fn article_11_view_takes_calls_args_in_order_test() {
     ),
   ])
   |> stops("(article 11)", 4)
-  // 末尾の with は `With` の型で、名は with
+  // Trailing `with` has type `With` and field name `with`
   notes_with([
     component(
       "probe_one",
@@ -193,10 +193,10 @@ pub fn article_11_view_takes_calls_args_in_order_test() {
 }
 
 pub fn article_12_after_send_rows_test() {
-  // 書きの Service の組が無い(3)
+  // Missing write Service pair (3)
   notes_with([component("probe_one", publish_calls <> publish_view)])
   |> stops("(article 12)", 3)
-  // 読みの Service の組(4)
+  // Read Service pair (4)
   notes_with([
     component(
       "probe_one",
@@ -242,7 +242,7 @@ pub fn article_14_non_list_field_bound_twice_test() {
 }
 
 pub fn article_15_goto_holes_come_from_out_test() {
-  // article_blob_save の Out(saved)に slug が無い
+  // `article_blob_save`'s Out(saved) has no `slug`
   notes_with([
     component(
       "probe_one",
@@ -252,7 +252,7 @@ pub fn article_15_goto_holes_come_from_out_test() {
     ),
   ])
   |> stops("(article 15)", 4)
-  // article_publish の Out(Article)には slug がある
+  // `article_publish`'s Out(Article) has `slug`
   notes_with([
     component(
       "probe_one",
@@ -277,7 +277,7 @@ pub fn article_16_notice_needs_el_notice_in_layout_test() {
 }
 
 pub fn article_17_reloads_test() {
-  // read が calls に無い
+  // `read` is not in `calls`
   notes_with([
     component(
       "probe_one",
@@ -288,7 +288,7 @@ pub fn article_17_reloads_test() {
     ),
   ])
   |> stops("(article 17)", 4)
-  // read が書きの Service
+  // `read` is a write Service
   notes_with([
     component(
       "probe_one",
@@ -299,7 +299,7 @@ pub fn article_17_reloads_test() {
     ),
   ])
   |> stops("(article 17)", 4)
-  // on が空
+  // `on` is empty
   notes_with([
     component(
       "probe_one",
@@ -312,8 +312,8 @@ pub fn article_17_reloads_test() {
 }
 
 pub fn article_17_list_reloads_need_the_query_var_test() {
-  // fixture の tag_filter(Layout の Feed に置く widget_list の一覧)の on を slug に替える。Page の slug は
-  // Path なので Query の Var が無い
+  // Change fixture `tag_filter` (list widget in Layout Feed) so `on` points to `slug`.
+  // Page `slug` is a Path param, so there is no Query Var
   let assert Ok(text) =
     simplifile.read(public <> "/src/components/tag_filter.gleam")
   let notes =
@@ -326,25 +326,25 @@ pub fn article_17_list_reloads_need_the_query_var_test() {
   stops(notes, "(article 17)", 4)
   { with(notes, "has no Var(\"slug\", Query(\"slug\"))") != [] }
   |> should.be_true
-  // fixture のまま(Page に Var("widget", Query("widget")))は止まらない
+  // Unmodified fixture (Page has `Var("widget", Query("widget"))`) passes
   notes_with([]) |> with("(article 17)") |> should.equal([])
 }
 
 pub fn article_18_tag_name_and_collision_test() {
-  // module 名に `_` が無いと custom element の名にならない
+  // A module name without `_` is not a valid custom element name
   notes_with([
     component("probe", publish_calls <> publish_after <> publish_view),
   ])
   |> stops("(article 18)", 4)
 }
 
-// ── 連鎖の検査(第 19〜22 条)────────────────────────────────────────────────
+// ── Chaining checks (rules 19-22) ────────────────────────────────────────────
 
 pub fn article_19_live_of_a_service_not_in_calls_test() {
   notes_with([
     component(
       "probe_one",
-      // calls は publish だけで、create の live を import して bind する
+      // `calls` lists only publish, while importing and binding create's live module
       publish_calls
         <> publish_after
         <> "pub fn view(p: publish.Args) -> el.Element { el.fragment([html.input_([create.bind(create.Slug, p.slug)]), publish.send(css.class([]), [])]) }\n",
@@ -354,7 +354,7 @@ pub fn article_19_live_of_a_service_not_in_calls_test() {
 }
 
 pub fn article_20_every_call_is_sendable_test() {
-  // 書きに send が無い(3)
+  // Write has no `send` (3)
   notes_with([
     component(
       "probe_one",
@@ -364,7 +364,7 @@ pub fn article_20_every_call_is_sendable_test() {
     ),
   ])
   |> stops("(article 20)", 3)
-  // 一覧の読み(article_read の Out に List)に send(4)
+  // `send` on a list read (`article_read` returns List) (4)
   notes_with([
     component(
       "probe_one",
@@ -410,7 +410,7 @@ pub fn article_22_with_cannot_carry_elements_or_live_types_test() {
   |> stops("(article 22)", 4)
 }
 
-// ── 記述面(第 4〜6 条)と src/gen の手置き ──────────────────────────────────
+// ── Surface rules (rules 4-6) and manual files in src/gen ────────────────────
 
 pub fn article_4_external_stops_test() {
   notes_with([
@@ -422,7 +422,7 @@ pub fn article_4_external_stops_test() {
   |> stops("(article 4)", 4)
 }
 
-/// fixture の public を写した dir(逃げ道の JS と src の .mjs を足せる)。
+/// Copy of the fixture's public directory (where escape-hatch JS and `.mjs` files can be added).
 fn copied_face(name: String, edit: fn(String) -> Nil) -> String {
   let dir = "build/012-y3-face/" <> name
   let _ = simplifile.delete(dir)
@@ -483,8 +483,8 @@ pub fn hand_placed_file_in_src_gen_is_checked_as_star_test() {
   notes_with(units) |> stops("gen/hand: ★ imports lustre: ", 4)
 }
 
-/// 別名の unqualified import(`el.{raw_text as rt}`)で呼んでも第 3 条で止まる(柏木 ゲート 2、名の照合が
-/// 別名のままだと抜けた)。
+/// Calling an aliased unqualified import (`el.{raw_text as rt}`) still fails rule 3
+/// (matching against the alias name alone would otherwise bypass the check).
 pub fn article_3_aliased_unqualified_import_stops_test() {
   let notes =
     notes_with([
@@ -502,7 +502,7 @@ pub fn article_3_aliased_unqualified_import_stops_test() {
   stop.worst(found) |> should.equal(4)
 }
 
-// ── Css と生の CSS(第 26・28〜31・43 条)と逃げ道の数え ──────────────────────
+// ── CSS and raw CSS (rules 26, 28-31, 43) and escape-hatch counts ────────────
 
 pub fn article_26_non_literal_shell_color_is_exit_four_test() {
   notes_with([
@@ -530,7 +530,7 @@ pub fn article_29_four_ways_to_name_generated_things_test() {
   |> list.each(fn(css) {
     { raw_css.scan(css).generated != [] } |> should.be_true
   })
-  // 名指さないもの
+  // Values that are not flagged
   [
     "main [data-area] { color: red }",
     ".card { color: red }",
@@ -548,14 +548,14 @@ pub fn article_31_pipe_and_function_reference_static_sheet_test() {
         <> "\n}\n",
     )
   }
-  // pipe で literal を渡すのは literal と同じに読み、数える
+  // Literals passed via pipe are parsed and counted the same as direct literals
   let assert Ok(units) = source.load(public)
   let probe = block("\"fixture.css\" |> el.static_sheet |> el.stylesheet")
   let assert Ok(model) = front.read("public", replace(units, [probe]), [])
   list.contains(model.static_sheets, #("blocks/probe", "fixture.css"))
   |> should.be_true
   notes_with([probe]) |> with("(article 31)") |> should.equal([])
-  // pipe で変数・関数参照は literal でない
+  // Variables and function references passed via pipe are not literals
   notes_with([
     block("let path = \"x.css\"\npath |> el.static_sheet |> el.stylesheet"),
   ])
@@ -569,7 +569,7 @@ pub fn article_31_pipe_and_function_reference_static_sheet_test() {
 }
 
 pub fn same_sheet_read_twice_counts_once_test() {
-  // fixture.css は shell.stylesheets にもある。Block からもう一度読んでも 1 file
+  // `fixture.css` is also in `shell.stylesheets`; referencing it from Block still counts 1 file
   let notes =
     notes_with([
       unit(
@@ -612,7 +612,7 @@ pub fn article_43_static_src_test() {
   |> stops("(article 43)", 3)
 }
 
-// ── 第 41 条(lock の照合)と queue の consumer の基 ─────────────────────────
+// ── Rule 41 (lock verification) and queue consumer base ──────────────────────
 
 pub fn article_41_lock_mismatch_stops_test() {
   let dir = "build/012-y3-lock"
@@ -640,7 +640,7 @@ pub fn article_41_lock_mismatch_stops_test() {
   string.contains(note.text, dir <> "/www/manifest.toml") |> should.be_true
   string.contains(note.text, "(article 41)") |> should.be_true
   stop.worst(notes) |> should.equal(4)
-  // 照合の外の package(生成器が渡さない auth の類)は見ない
+  // Packages outside verification (such as auth packages not emitted by the generator) are ignored
   yumemi_gen.lock_notes("1.0.1", [dir <> "/www"]) |> should.equal([])
 }
 
@@ -658,12 +658,12 @@ pub fn queue_consumer_base_does_not_change_silently_test() {
   |> should.equal(None)
 }
 
-// ── runtime の Args の送り方(interactive.mjs)──────────────────────────────
+// ── Runtime Args encoding (interactive.mjs) ──────────────────────────────────
 
 @external(javascript, "./yumemi_012_y3_test_ffi.mjs", "runtime_wire")
 fn runtime_wire() -> String
 
-/// 0.11.2 の送り方(Bool・Int・Float・Option・List・JSON)を runtime が表の型で守る。
+/// The runtime preserves wire-type encoding for Bool, Int, Float, Option, List, and JSON.
 pub fn runtime_wire_encodes_args_by_type_test() {
   let out = runtime_wire()
   string.contains(out, "NG ") |> should.be_false
@@ -673,8 +673,8 @@ pub fn runtime_wire_encodes_args_by_type_test() {
 @external(javascript, "./yumemi_012_y3_test_ffi.mjs", "runtime_submit")
 fn runtime_submit() -> String
 
-/// 上げ口(attached の `BlobCopy`)は file を送りの本文で 1 回だけ上げ、Service の Blob の欄は上げた key を Args に
-/// 入れる(柏木 ゲート 2、上げ口が先に /api/blobs へも上げて 2 回上がっていた)。
+/// Attached upload endpoints (`BlobCopy`) upload files once in the submit body, while Service Blob fields
+/// upload first and pass the returned key in Args (preventing duplicate uploads to /api/blobs).
 pub fn runtime_uploads_a_chosen_file_once_test() {
   let out = runtime_submit()
   string.contains(out, "NG ") |> should.be_false
@@ -697,8 +697,8 @@ pub fn generated_live_module_has_no_update_or_state_test() {
   let _ = Some(Nil)
 }
 
-/// Spec の正規表現の escape は 1 回だけ写る ── `"^\\d+(\\.[a-z]+)?$"` の `pattern` は `\d+(\.[a-z]+)?`(柏木
-/// ゲート 2、glance の字に quoted を重ねて `\\d`(backslash と d)になり、正しい値を制約検証が拒んでいた)。
+/// Spec regex escapes are copied once: `"^\\d+(\\.[a-z]+)?$"` emits `pattern` as `\d+(\.[a-z]+)?`
+/// (avoiding double-escaping into `\\d`, which breaks constraint validation on valid inputs).
 pub fn bind_pattern_keeps_the_spec_regex_escapes_test() {
   let assert Ok(back_units) = source.load(fixture)
   let back_units =
@@ -737,8 +737,8 @@ pub fn bind_pattern_keeps_the_spec_regex_escapes_test() {
   string.contains(live.text, "\\\\\\\\d") |> should.be_false
 }
 
-/// textarea の `bind` は初めの値を中身の字に描く ── `value` 属性は browser が読まず、空の textarea から送りが
-/// 初めの値を "" で上書きしていた(柏木 ゲート 2)。中身を書いたなら中身が勝つ。
+/// Textarea `bind` renders the initial value as text content (browsers ignore the `value` attribute,
+/// so submitting an empty textarea would overwrite the initial value with ""). Explicit children win.
 pub fn textarea_bind_renders_the_value_as_content_test() {
   html.textarea_(
     [front_live.bind("edit", "body", "\na<b", [front_live.Required])],
@@ -754,9 +754,9 @@ pub fn textarea_bind_renders_the_value_as_content_test() {
   |> should.equal("<input value=\"x\">")
 }
 
-// ── r2(柏木 ゲート 2 の P1 5 件と P2 2 件)─────────────────────────────────────
+// ── Edge cases for rules 18, 21, 22, and runtime Args ────────────────────────
 
-/// P1-1:第 21 条は pipe・変数・同じ module の関数を通した out も止める。control の外の out は止めない。
+/// Rule 21 also rejects `out` passed via pipes, variables, or same-module helpers; `out` outside controls is allowed.
 pub fn article_21_out_through_pipe_variable_and_function_test() {
   [
     "pub fn view(_p: publish.Args) -> el.Element { el.fragment([html.select_([], [html.option_([], [publish.OutSlug |> publish.out])]), publish.send(css.class([]), [])]) }\n",
@@ -768,7 +768,7 @@ pub fn article_21_out_through_pipe_variable_and_function_test() {
     notes_with([component("probe_one", publish_calls <> publish_after <> view)])
     |> stops("(article 21)", 4)
   })
-  // control の外の out と、out を持たない変数を option に入れるのは止まらない
+  // `out` outside a control, and placing a variable without `out` inside an option, are allowed
   notes_with([
     component(
       "probe_one",
@@ -781,7 +781,7 @@ pub fn article_21_out_through_pipe_variable_and_function_test() {
   |> should.equal([])
 }
 
-/// P1-2:第 22 条は unqualified の import・同じ module の record の欄・型の別名も止める。
+/// Rule 22 also rejects unqualified imports, fields of same-module records, and type aliases.
 pub fn article_22_unqualified_record_and_alias_test() {
   [
     "import yumemi/front/el.{type Element as Node}\npub type With { With(inner: Node) }\n",
@@ -801,7 +801,7 @@ pub fn article_22_unqualified_record_and_alias_test() {
     ])
     |> stops("(article 22)", 4)
   })
-  // 字と字の List・同じ module の字だけの record は止まらない
+  // String values, lists of strings, and same-module string-only records are allowed
   notes_with([
     component(
       "probe_one",
@@ -815,7 +815,7 @@ pub fn article_22_unqualified_record_and_alias_test() {
   |> should.equal([])
 }
 
-/// P1-4:error 側の GoTo は穴の無い route に限る(失敗の本文で穴を埋めない)。
+/// Error-side `GoTo` is restricted to parameterless routes (never fills placeholders from failure bodies).
 pub fn article_15_error_goto_needs_a_route_without_holes_test() {
   notes_with([
     component(
@@ -838,7 +838,7 @@ pub fn article_15_error_goto_needs_a_route_without_holes_test() {
   |> should.equal([])
 }
 
-/// P2(b):第 18 条は yumemi- で始まるタグを止める(runtime の `yumemi-escape` の define を奪う)。
+/// Rule 18 rejects tags starting with `yumemi-` (which would shadow the runtime's `yumemi-escape` element).
 pub fn article_18_yumemi_prefixed_tag_stops_test() {
   notes_with([
     component("yumemi_escape", publish_calls <> publish_after <> publish_view),
@@ -846,8 +846,8 @@ pub fn article_18_yumemi_prefixed_tag_stops_test() {
   |> stops("(article 18)", 4)
 }
 
-/// P1-3:live の Args は Service の Args の欄の型(List・Option)で、Block は初期値を型で書く。字への写しは
-/// 生成物の args_json が持つ。
+/// Live `Args` use the Service's typed fields (List, Option), and Block writes typed initial values.
+/// Serialization to strings is handled by the generated `args_json`.
 pub fn live_args_are_typed_and_blocks_write_values_test() {
   let assert Ok(create) =
     simplifile.read(public <> "/src/gen/live/article_create.gleam")
@@ -872,7 +872,7 @@ pub fn live_args_are_typed_and_blocks_write_values_test() {
   )
 }
 
-/// P2(a):when の包みは span(`<p>` の中で parser が p を閉じない)。
+/// `when` wraps with `span` (so the HTML parser does not implicitly close `<p>`).
 pub fn when_wraps_with_a_span_test() {
   html.p_([], [front_live.when("s", "idle", [el.text("x")])])
   |> el.to_document_string
@@ -883,7 +883,7 @@ pub fn when_wraps_with_a_span_test() {
 @external(javascript, "./yumemi_012_y3_test_ffi.mjs", "runtime_r2")
 fn runtime_r2() -> String
 
-/// P1-1・P1-3・P1-4・P1-5 の runtime の側(偽の DOM)。
+/// Runtime side of the checks above (fake DOM).
 pub fn runtime_r2_closes_the_kashiwagi_p1_test() {
   let out = runtime_r2()
   string.contains(out, "NG ") |> should.be_false

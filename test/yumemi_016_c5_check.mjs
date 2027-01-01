@@ -1,14 +1,14 @@
-// yumemi-016-c5(0.16.0)── cron を 1 回だけ走らせる鍵(`framework/cron_lease`)と予定の時刻の `at`、outbox と cron の決まった seed。
-// `yumemi_016_c5_test_ffi.mjs` が子の node で走らせ、1 行 1 件の ok / NG を出す。
+// Checks cron once-only leases (`framework/cron_lease`), scheduled `at` timestamps, and deterministic outbox/cron seeds.
+// Run by `yumemi_016_c5_test_ffi.mjs` in a child node process, printing one ok/NG per line.
 //
-// 1. 両方の殻:`gen/fixtures/lambda_target` を生成し、Workers の殻(`shell.mjs`、偽の controller)と Lambda の殻(`shell.lambda.mjs`、
-//    偽の Scheduler の event)を同じ偽の DB(鍵の表を 1 つ持つ)に向けて、同じ (cron, at) を 2 回起こす。仕事は 1 回だけ
-// 2. `at` は予定の時刻:仕事・冪等キーの掃除・鍵の掃除まで同じ字(Workers の ms の数と Scheduler の秒までの字が揃う)
-// 3. 鍵の取りが DB の失敗で落ちたら、その起床の仕事は走らせない(Workers は scheduled が投げ、Lambda は log の 1 行)
-// 4. seed:生成の `cron_runtime.mjs` を本物で置き、同じ起床なら指し先が違っても同じ seed、起床が違えば別の seed。
-//    `eachDue` は行ごとに別で、やり直しでも同じ。outbox の受けは行の id から(やり直しで `new_<entity>()` の id が同じ)
-// 5. r2:宣言した app の生成の仕事は、基点と同じ位置引数(`releaseDue(db,env,at,invoke,sweep)`・`listArticle(db,env,at,invoke)`)で
-//    呼んで通る(式は最後の引数)。予定の時刻は分に切り捨て、両方の殻の時刻が秒・ms でずれても同じ鍵・seed・`state.at`
+// 1. Both shells: generates `gen/fixtures/lambda_target` and fires the same `(cron, at)` twice across Workers (`shell.mjs`)
+//    and Lambda (`shell.lambda.mjs`) sharing one fake lease table DB; jobs run only once.
+// 2. Scheduled `at`: jobs, idempotency cleanup, and lease cleanup receive the same normalized timestamp across ms/sec inputs.
+// 3. Lease failure: if acquiring the lease fails due to DB error, jobs do not run (Workers throws, Lambda logs one line).
+// 4. Deterministic seed: real generated `cron_runtime.mjs` produces matching seeds across targets for the same wake and distinct seeds
+//    otherwise. `eachDue` varies per row and stays stable on retry. Outbox receivers seed from the row id (stable `new_<entity>()`).
+// 5. Positional args: generated jobs stay callable with legacy positional args (`releaseDue(db,env,at,invoke,sweep)`,
+//    `listArticle(db,env,at,invoke)`) with cron expression appended last. Scheduled times truncate to the minute.
 import fs from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
@@ -36,12 +36,12 @@ registerHooks({
   },
 });
 
-// ── 生成と木 ───────────────────────────────────────────────────────────────────
+// -- Generate and mock tree ------------------------------------------------------
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 const src = path.join(work, "src-app");
 fs.cpSync(path.join(root, "gen/fixtures/lambda_target"), src, { recursive: true });
-// eachDue の仕事も 1 つ足す(`publishDue`、式 0 16 * * *)。生成の引数の並びを位置で呼ぶ test(5)が使う
+// Adds an `eachDue` job (`publishDue` on `0 16 * * *`) to test positional argument ordering.
 {
   const file = path.join(src, "src/server.gleam");
   const from = '    server.cron("0 16 * * *", [\n      server.Hooked(service: "article_list", hook: "list_args"),\n';
@@ -49,35 +49,37 @@ fs.cpSync(path.join(root, "gen/fixtures/lambda_target"), src, { recursive: true 
   fs.writeFileSync(file, before.replace(from, `${from}      server.EachDue(service: "article_publish", query: "due"),\n`));
   check("generate:写しの 0 16 * * * に EachDue(article_publish, due) を足す", fs.readFileSync(file, "utf8") !== before);
 }
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/gleam.mjs")).href);
+const { arrayOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/codec.mjs")).href);
 const gen = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href);
 const made = gen.generate(src);
-const files = made.isOk() ? made[0][0].toArray() : [];
+const files = Result$isOk(made) ? arrayOf(Result$Ok$0(made)[0]) : [];
 const text = (p) => files.find((f) => f.path === p)?.text ?? "";
-check("generate:lambda_target が shell.mjs・shell.lambda.mjs・cron_runtime.mjs・cron_lease.sql を書く", ["src/gen/shell.mjs", "src/gen/shell.lambda.mjs", "src/gen/cron_runtime.mjs", "db/framework/cron_lease.sql"].every((p) => text(p) !== ""), made.isOk() ? "" : JSON.stringify(made[0]));
+check("generate:lambda_target が shell.mjs・shell.lambda.mjs・cron_runtime.mjs・cron_lease.sql を書く", ["src/gen/shell.mjs", "src/gen/shell.lambda.mjs", "src/gen/cron_runtime.mjs", "db/framework/cron_lease.sql"].every((p) => text(p) !== ""), Result$isOk(made) ? "" : JSON.stringify(Result$Error$0(made)));
 
 const appdir = path.join(work, "app");
 const gendir = path.join(appdir, "gen");
 fs.mkdirSync(path.join(gendir, "entry"), { recursive: true });
 fs.symlinkSync(path.join(root, "build/dev/javascript/yumemi"), path.join(work, "yumemi"));
 for (const name of ["shell.mjs", "shell.lambda.mjs", "build.mjs", "cron_runtime.mjs"]) fs.writeFileSync(path.join(gendir, name), text(`src/gen/${name}`));
-// 偽の app の生成物。cron の仕事(`cron_runtime.mjs`)は本物で、Service の invoke・registry・codec・hook を偽にする
+// Stub generated app modules; keeps real `cron_runtime.mjs` and stubs invoke/registry/codec/hook.
 fs.writeFileSync(path.join(gendir, "entry/http.mjs"), "export async function dispatch(){return new Response('{}');}\n");
-fs.writeFileSync(path.join(gendir, "registry.mjs"), "class Args{constructor(id){this.id=id;}}\nexport const byName={article_list:{name:'article_list',module:{}},article_publish:{name:'article_publish',module:{Args}}};\n");
+fs.writeFileSync(path.join(gendir, "registry.mjs"), "const Args$Args=(id)=>({id});\nexport const byName={article_list:{name:'article_list',module:{}},article_publish:{name:'article_publish',module:{Args$Args}}};\n");
 fs.writeFileSync(path.join(gendir, "codec.mjs"), "export const parse=(k,v)=>v;\n");
 fs.writeFileSync(path.join(appdir, "hooks.mjs"), "export function listArgs(at,module,c){return {args:{at},report:'r'};}\n");
 fs.writeFileSync(path.join(gendir, "queue_runtime.mjs"), "export async function sweep(){globalThis.c5.sweep+=1;return 0;}\nexport async function consume(){}\n");
-// 鍵の表は (cron, 予定の時刻) の組。timestamptz の比べを真似て、時刻は ms の数で持つ
-fs.writeFileSync(path.join(gendir, "runtime.mjs"), `import { Done } from '../../yumemi/yumemi/step.mjs';
+// Lease table keys on (cron, scheduled time); stores time in ms to mimic timestamptz comparison.
+fs.writeFileSync(path.join(gendir, "runtime.mjs"), `import { Outcome$Done } from '../../yumemi/yumemi/step.mjs';
 export async function run(db,name,params){const c=globalThis.c5;c.run.push([name,params]);
  if(name==='article_publish/due')return c.due;
  if(name==='framework/cron_lease_take'){if(c.leaseThrows)throw Object.assign(new Error('db is down'),{code:'08006'});
   const key=params[0]+'|'+Date.parse(params[1]);if(c.leases.has(key))return [];c.leases.add(key);return [{'?column?':1}];}
  return [];}
-export async function invoke(state){globalThis.c5.jobs.push({at:state.at,seed:state.seed,args:state.args,target:state.target});return new Done('ok');}
+export async function invoke(state){globalThis.c5.jobs.push({at:state.at,seed:state.seed,args:state.args,target:state.target});return Outcome$Done('ok');}
 export async function issueSession(){} export async function resolveSession(){} export async function revokeParty(){}
 `);
 
-// 偽の awslambda(yumemi_016_c4b_shell_check.mjs と同じ真似)
+// Fake awslambda (same simulation as yumemi_016_c4b_shell_check.mjs).
 class FakeStream extends EventEmitter {
   constructor() { super(); this.chunks = []; }
   write(chunk) { this.chunks.push(Buffer.from(chunk)); return true; }
@@ -96,7 +98,7 @@ Object.assign(process.env, { DATABASE_URL: "postgres://fake", AWS_ACCESS_KEY_ID:
 globalThis.fetch = async () => new Response(JSON.stringify({ __type: "ResourceNotFoundException" }), { status: 400 });
 
 const fresh = () => (globalThis.c5 = { run: [], jobs: [], sweep: 0, leases: new Set(), leaseThrows: false, due: [] });
-const keep = () => Object.assign(globalThis.c5, { run: [], jobs: [], sweep: 0 }); // 鍵の表は残す(同じ DB を 2 つ目の指し先が引く)
+const keep = () => Object.assign(globalThis.c5, { run: [], jobs: [], sweep: 0 }); // keep lease table (queried by the second target on the same DB)
 fresh();
 const logs = [];
 const log = console.log;
@@ -107,7 +109,7 @@ console.error = (line) => logs.push(String(line));
 const workers = (await import(pathToFileURL(path.join(gendir, "shell.mjs")).href)).default;
 const lambda = (await import(pathToFileURL(path.join(gendir, "shell.lambda.mjs")).href)).handler;
 
-// Workers の起床:controller は ms の数の scheduledTime。waitUntil の約束を全部待つ
+// Workers wake: controller supplies `scheduledTime` in ms; await all `waitUntil` promises.
 async function wakeWorkers(cron, at) {
   const waits = [];
   let thrown = null;
@@ -116,7 +118,7 @@ async function wakeWorkers(cron, at) {
   await Promise.allSettled(waits);
   return thrown;
 }
-// Lambda の起床:Scheduler の `<aws.scheduler.scheduled-time>` は秒までの字
+// Lambda wake: Scheduler `<aws.scheduler.scheduled-time>` is formatted to whole seconds.
 const wakeLambda = (cron, at) => lambda({ yumemi: "cron", cron, at: at.replace(".000Z", "Z") });
 const ran = () => globalThis.c5.jobs.length;
 const ranQueries = (name) => globalThis.c5.run.filter(([key]) => key === name);
@@ -125,7 +127,7 @@ const skipped = () => logs.filter((line) => line.includes('"cron.skipped"')).map
 const AT = "2026-11-12T16:00:00.000Z";
 const CRON = "0 16 * * *";
 
-// ── 1. 両方の殻が同じ起床で起きても 1 回 ─────────────────────────────────────────
+// -- 1. Both shells waking on the same schedule run once ------------------------
 {
   fresh(); logs.length = 0;
   await wakeWorkers(CRON, AT);
@@ -161,7 +163,7 @@ const CRON = "0 16 * * *";
   check("別の起床(予定の時刻か式が違う)は鍵が別で走り、seed も別", Boolean(nextDay) && Boolean(otherCron) && skipped().length === 0 && new Set([workersSeed, nextDay, otherCron]).size === 3, { workersSeed, nextDay, otherCron });
 }
 
-// ── 2. at は予定の時刻 ───────────────────────────────────────────────────────────
+// -- 2. `at` is the scheduled time ----------------------------------------------
 {
   const day = 24 * 3600 * 1000;
   for (const [name, wake] of [["Workers", wakeWorkers], ["Lambda", wakeLambda]]) {
@@ -176,7 +178,7 @@ const CRON = "0 16 * * *";
   }
 }
 
-// ── 3. 鍵の取りが DB の失敗で落ちたとき ──────────────────────────────────────────
+// -- 3. Lease acquisition DB failure --------------------------------------------
 {
   fresh(); logs.length = 0;
   globalThis.c5.leaseThrows = true;
@@ -189,13 +191,13 @@ const CRON = "0 16 * * *";
   check("鍵の失敗:Lambda は仕事を走らせず、cron の失敗の log の 1 行にして返す(cron.skipped ではない)", r.thrown === null && ran() === 0 && globalThis.c5.sweep === 0 && Boolean(line) && skipped().length === 0, logs);
 }
 
-// ── 5. r2:生成の仕事の位置引数と、分に揃えた予定の時刻 ─────────────────────────────
+// -- 5. Positional args and minute-truncated scheduled time ----------------------
 {
   const jobs = await import(pathToFileURL(path.join(gendir, "cron_runtime.mjs")).href);
   fresh(); globalThis.c5.due = [{ id: "a" }, { id: "b" }];
   const mine = [];
   let swept = 0;
-  const myInvoke = async (state) => { mine.push({ seed: state.seed, at: state.at, id: state.args?.id }); return new (await load("step.mjs")).Done("x"); };
+  const myInvoke = async (state) => { mine.push({ seed: state.seed, at: state.at, id: state.args?.id }); return (await load("step.mjs")).Outcome$Done("x"); };
   const done = await jobs.publishDue({}, {}, AT, myInvoke, async () => { swept += 1; });
   check("位置引数:宣言した app の publishDue(db,env,at,invoke,sweep) は渡した invoke・sweep を使う(基点と同じ意味)", done === 2 && mine.length === 2 && swept === 2 && ran() === 0 && globalThis.c5.sweep === 0 && mine.every((m) => m.at === AT && uuid.test(m.seed)) && mine[0].id === "a", { done, mine, swept });
   check("位置引数:式を渡さない呼びの seed は試行ごと(publishDue の 2 行で別、derivedSeed でない)", mine[0].seed !== mine[1].seed && mine[0].seed !== (await (await load("server/seed.mjs")).derivedSeed("cron", [CRON, AT, "publishDue", "a"])), mine);
@@ -203,14 +205,14 @@ const CRON = "0 16 * * *";
   const report = await jobs.listArticle({}, {}, AT, myInvoke);
   check("位置引数:宣言した app の listArticle(db,env,at,invoke) は渡した invoke を使う", report === "r" && mine.length === 1 && ran() === 0, { report, mine });
 
-  // 殻からの起床では式が最後の引数に届き、eachDue の行ごとの seed は (式, 予定の時刻, 仕事の名, 行の id) から
+  // When invoked from a shell, cron expression is passed last; `eachDue` seeds from (cron, scheduled time, job name, row id).
   fresh(); logs.length = 0; globalThis.c5.due = [{ id: "a" }];
   await wakeWorkers(CRON, AT);
   const { derivedSeed } = await load("server/seed.mjs");
   const due = globalThis.c5.jobs.find((j) => j.args?.id === "a");
   check("殻:Workers の起床は publishDue に式を渡し、行の seed は (式, at, publishDue, 行の id) から", due?.seed === (await derivedSeed("cron", [CRON, AT, "publishDue", "a"])) && globalThis.c5.sweep === 1, { due, sweep: globalThis.c5.sweep });
 
-  // 予定の時刻が秒・ms でずれても同じ起床(Workers が 16:00:00.250、Scheduler が 16:00:07)
+  // Sub-minute differences resolve to the same wake (Workers 16:00:00.250 vs Scheduler 16:00:07).
   fresh(); logs.length = 0;
   const workersAt = "2026-11-12T16:00:00.250Z";
   await wakeWorkers(CRON, workersAt);
@@ -231,18 +233,18 @@ const CRON = "0 16 * * *";
 console.log = log;
 console.error = error;
 
-// ── 4. framework の seed ──────────────────────────────────────────────────────────
+// -- 4. Framework seeds ----------------------------------------------------------
 {
   const { eachDue, hooked, takeLease, sweepLeases, leaseRetentionDays } = await load("server/cron.mjs");
   const { derivedSeed, scheduledAt } = await load("server/seed.mjs");
   const step = await load("step.mjs");
-  class Args { constructor(id) { this.id = id; } }
-  const record = { name: "article_release", module: { Args } };
+  const Args$Args = (id) => ({ id });
+  const record = { name: "article_release", module: { Args$Args } };
   const codec = { parse: (key, raw) => `${key}:${raw}` };
   const rows = async () => [{ id: "a" }, { id: "b" }, { id: "c" }];
   const due = async (schedule, at) => {
     const seeds = [];
-    await eachDue({ record, query: "q", idKey: "k", db: {}, env: {}, at, run: rows, invoke: async (s) => { seeds.push(s.seed); return new step.Done("x"); }, sweep: async () => {}, codec, schedule, job: "releaseDue" });
+    await eachDue({ record, query: "q", idKey: "k", db: {}, env: {}, at, run: rows, invoke: async (s) => { seeds.push(s.seed); return step.Outcome$Done("x"); }, sweep: async () => {}, codec, schedule, job: "releaseDue" });
     return seeds;
   };
   const first = await due(CRON, AT);
@@ -254,7 +256,7 @@ console.error = error;
   check("eachDue:式の無い呼び(宣言しない app・契約の外)は今までどおり試行ごとの seed", plain[0].every((s, n) => s !== plain[1][n]) && plain.flat().every((s) => uuid.test(s)), plain);
   const hookedSeed = async (schedule, job) => {
     let seed = null;
-    await hooked({ record, args: new Args("z"), db: {}, env: {}, at: AT, invoke: async (s) => { seed = s.seed; return new step.Done("v"); }, schedule, job });
+    await hooked({ record, args: Args$Args("z"), db: {}, env: {}, at: AT, invoke: async (s) => { seed = s.seed; return step.Outcome$Done("v"); }, schedule, job });
     return seed;
   };
   const h1 = await hookedSeed(CRON, "listArticle");
@@ -276,7 +278,7 @@ console.error = error;
   check("sweepLeases:予定の時刻の 7 日前より古い行を消す(保持 7 日)", leaseRetentionDays === 7 && calls[0][0] === "framework/cron_lease_sweep" && calls[0][1][0] === "2026-11-05T16:00:00.000Z", calls);
 }
 
-// outbox の受け:seed は行の id から。やり直しで `new_<entity>()` の id(runtime の `ctx.newId`)が同じ
+// Outbox receiver seeds from the row id so retries produce the same `new_<entity>()` id (`ctx.newId`).
 {
   const { outbox } = await load("server/outbox.mjs");
   const { runtime } = await load("server/runtime.mjs");
@@ -286,15 +288,15 @@ console.error = error;
     roots: {}, actors: {}, manualVerbs: { names: new Set() }, connectors: {}, connectorNames: {}, folds: {}, enqueues: {},
     boundaries: new Set(), relationDecoders: {}, reads: {}, subjects: [], apiKeyLabel: "yumemi.api_key:", verbs: {},
   });
-  class Args { constructor(id, event) { this.id = id; this.event = event; } }
+  const Args$Args = (id, event) => ({ id, event });
   const ids = [];
   const box = outbox({
     kinds: ["note_notify"], ids: { note_notify: { id: "note_id" } }, consumers: {},
-    registry: { byName: { note_notify: { name: "note_notify", module: { Args } } } },
+    registry: { byName: { note_notify: { name: "note_notify", module: { Args$Args } } } },
     codec: { parse: (k, v) => `${k}:${v}` },
     runtime: {
       async run(_db, key, params) { return key === "framework/outbox_get" ? [{ id: params[0], kind: "note_notify", payload: { id: "n1" } }] : []; },
-      async invoke(state) { const ctx = rt.makeContext({ ...state, root: {} }); ids.push({ seed: state.seed, id: await ctx.newId("note_id") }); return new step.Done("x"); },
+      async invoke(state) { const ctx = rt.makeContext({ ...state, root: {} }); ids.push({ seed: state.seed, id: await ctx.newId("note_id") }); return step.Outcome$Done("x"); },
     },
   });
   await box.consume({ id: "11111111-1111-4111-8111-111111111111" }, {}, {});

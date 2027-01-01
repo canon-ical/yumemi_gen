@@ -1,7 +1,7 @@
-//// yumemi-readfrom(0.14.6)── `server.storage` の `ReadFrom`(Entity の読みを表とは別の relation から引く)。
-//// 宣言の無い App の生成物は変わらない(fixture の全生成物は 0.14.5 と 1 字も違わない ── 便の RESULTS が比べた)。
-//// ここは宣言のある App の生成物と条文を見る:読みの SQL だけが relation を引き、verb の SQL は表のまま。
-//// `ReadFrom` のある Entity では 0.14.5 の読みの側の条文(行をまるごと、Derived の名指し)が外れる。
+//// `server.storage` `ReadFrom` (read an Entity from a separate relation instead of its base table).
+//// Apps without declarations have unchanged output (full fixture diff against 0.14.5 is verified separately).
+//// These tests verify only read SQL switches to the relation while verb SQL keeps the base table,
+//// and that `ReadFrom` lifts 0.14.5's read-side `Derived` restrictions (whole rows and Derived references).
 
 import glance
 import gleam/list
@@ -24,7 +24,7 @@ fn unit(path: String, text: String) -> source.Unit {
   source.Unit(path: path, text: text, module: module)
 }
 
-/// fixture の server を storage だけの宣言に替え、`extra` の unit を足す・差し替える(`[]` は宣言なし)。
+/// Replace the fixture's `server` storage declarations and add/replace `extra` units (`[]` means none).
 fn with_storage(
   app_dir: String,
   extra: List(source.Unit),
@@ -47,14 +47,14 @@ fn with_storage(
   ])
 }
 
-/// verb の SQL(path, 本文)。
+/// Verb SQL as `(path, body)` pairs.
 fn verb_files(units: List(source.Unit)) -> List(#(String, String)) {
   let assert Ok(app) = reader.read(units)
   verb.sql(app, hash.of(units))
   |> list.map(fn(file) { #(file.path, file.text) })
 }
 
-/// 生成の読みの SQL(path, 本文)── Service の読みと矢印の読み。
+/// Generated read SQL (Service reads and arrow reads) as `(path, body)` pairs.
 fn read_files(units: List(source.Unit)) -> List(#(String, String)) {
   let assert Ok(app) = reader.read(units)
   sql.emit(app, hash.of(units))
@@ -86,7 +86,7 @@ fn has_note(notes: List(String), text: String) -> Bool {
   list.any(notes, fn(note) { string.contains(note, text) })
 }
 
-/// 表の名 `app.<table> ` を `app.<table>_view ` に替えた本文(読みの SQL の期待値)。
+/// Replace `app.<table> ` with `app.<table>_view ` (expected read SQL).
 fn viewed(text: String, tables: List(String)) -> String {
   list.fold(tables, text, fn(acc, table) {
     string.replace(acc, "app." <> table <> " ", "app." <> table <> "_view ")
@@ -108,10 +108,10 @@ fn read_from_all(tables: List(String)) -> String {
   <> "]"
 }
 
-// ── 読みだけが relation を引く ──────────────────────────────────────────────
+// ── Only reads query the relation ────────────────────────────────────────────
 
-/// 宣言のある Entity の生成の読み(from・join・矢印・with の子・`has`)は relation を引き、差はその名だけ。
-/// verb の SQL は 1 字も変わらない(表を書き、表を掴む)。`Derived` の無い Entity の `ReadFrom` は通る。
+/// Generated reads (from, join, arrows, `with` children, `has`) query the relation with only the name changed.
+/// Verb SQL is byte-for-byte unchanged (writes target the base table). `ReadFrom` works even without `Derived`.
 pub fn read_from_moves_only_the_reads_test() {
   list.each(
     [
@@ -132,7 +132,7 @@ pub fn read_from_moves_only_the_reads_test() {
       list.each(before, fn(item) {
         file(after, item.0) |> should.equal(viewed(item.1, tables))
       })
-      // 差が 0 でないことと、読みに表の名が残らないこと
+      // Confirm the diff is non-empty and no base table name remains in read SQL
       list.any(before, fn(item) { viewed(item.1, tables) != item.1 })
       |> should.be_true
       list.each(after, fn(item) {
@@ -144,7 +144,7 @@ pub fn read_from_moves_only_the_reads_test() {
   )
 }
 
-/// 読みの 6 か所の現物:矢印・from・join(article)、`has`・with の子(relation)。allow の経路は下。
+/// Six read sites: arrow, from, join (article), `has`, and `with` child (relation). Allow paths are tested below.
 pub fn read_from_writes_the_relation_in_each_read_test() {
   let joined =
     read_service(
@@ -187,7 +187,7 @@ pub fn read_from_writes_the_relation_in_each_read_test() {
   |> should.be_true
 }
 
-/// allow 句の経路(入れ子の EXISTS)も relation を引く。
+/// Paths in allow clauses (nested EXISTS) also query the relation.
 pub fn read_from_writes_the_relation_in_the_allow_path_test() {
   let memo =
     unit(
@@ -233,7 +233,7 @@ pub const collection: String = \"memos\"
   |> should.be_true
 }
 
-/// `InSchema` と重ねると、relation は Entity の schema の中に在る(`public.category_view`)。verb は `public.category`。
+/// Combined with `InSchema`, the relation lives in that schema (`public.category_view`), while verbs use `public.category`.
 pub fn read_from_lives_in_the_entity_schema_test() {
   let units =
     with_storage(
@@ -250,7 +250,7 @@ pub fn read_from_lives_in_the_entity_schema_test() {
   |> should.be_true
 }
 
-// ── Derived と重ねる ────────────────────────────────────────────────────────
+// ── Combined with Derived ────────────────────────────────────────────────────
 
 fn read_service(
   name: String,
@@ -292,8 +292,8 @@ pub fn logic(_by: Actor, _it: Root, _args: Args) -> Step(Out, Error, Start) {
 ")
 }
 
-/// 0.14.5 で止まった読み ── 行をまるごと(`t.*`)、Derived の名指し(Pick・where)── が `ReadFrom` で出る。
-/// verb の側の条文(create・update から外す)は残る。
+/// Reads that failed under 0.14.5 (whole-row `t.*`, Derived in Pick/where) emit once `ReadFrom` is declared.
+/// Write-side restrictions (omitting Derived from create/update) remain in force.
 pub fn read_from_lets_derived_reads_through_test() {
   let service =
     read_service(
@@ -316,7 +316,7 @@ pub fn read_from_lets_derived_reads_through_test() {
     )
   notes_of(derived_only) |> should.equal([])
   notes_of(both) |> should.equal([])
-  // 0.14.5 のまま:Derived だけなら 3 本(行をまるごと 2、名指し 1)が止まる
+  // With `Derived` alone, three reads fail (two whole-row, one direct reference)
   let stopped = sql_notes(derived_only)
   has_note(
     stopped,
@@ -330,7 +330,7 @@ pub fn read_from_lets_derived_reads_through_test() {
   |> should.be_true
   has_note(stopped, "article_bodies/items: the column ArticleBody is Derived")
   |> should.be_true
-  // ReadFrom を足すと止まらず、読みは relation を引いて body を名で読む
+  // Adding `ReadFrom` succeeds; reads query the relation and select `body` by name
   sql_notes(both) |> should.equal([])
   let reads = read_files(both)
   file(reads, "db/queries/article_list/items.sql")
@@ -339,14 +339,14 @@ pub fn read_from_lets_derived_reads_through_test() {
   let bodies = file(reads, "db/queries/article_bodies/items.sql")
   string.contains(bodies, "a.body") |> should.be_true
   string.contains(bodies, "\nFROM app.article_view a") |> should.be_true
-  // verb は Derived だけのときと同じ(表を書き、body を書かない)
+  // Verbs match `Derived`-only output (write the base table and omit `body`)
   verb_files(both) |> should.equal(verb_files(derived_only))
   let create = file(verb_files(both), "db/queries/verb/create_article.sql")
   string.contains(create, "INSERT INTO app.article(") |> should.be_true
   string.contains(create, "body") |> should.be_false
 }
 
-/// 矢印の読み(`to_<prop>`)の先が Derived を持つ:0.14.5 は止める、`ReadFrom` があれば relation から出る。
+/// When an arrow read (`to_<prop>`) targets an Entity with `Derived`: fails without `ReadFrom`, emits from the relation with it.
 pub fn read_from_lets_derived_arrows_through_test() {
   let derived_only =
     with_storage(
@@ -373,7 +373,7 @@ pub fn read_from_lets_derived_arrows_through_test() {
   |> should.be_true
 }
 
-/// `column` を通らない 2 か所(allow 句の owner の `party`、with の子の `order`)も `ReadFrom` で出る。
+/// The two sites bypassing `column` (allow owner `party`, `with` child `order`) also emit under `ReadFrom`.
 pub fn read_from_lets_derived_party_and_order_through_test() {
   let memo =
     unit(
@@ -420,7 +420,7 @@ pub const collection: String = \"memos\"
   let assert Ok(units) = source.load(relation_fixture)
   let assert Ok(photo) =
     list.find(units, fn(item) { item.path == "entity/photo" })
-  // order を並び(OrderedBy)にしない Photo ── 並びの列は Derived にできない(条文)ので外す
+  // Photo without `OrderedBy(order)` because ordering columns cannot be `Derived`
   let assert [head, ..] = string.split(photo.text, "\n/// 順序列は値域つき")
   let photo = unit("entity/photo", head <> "\n")
   let pick =
@@ -478,7 +478,7 @@ pub fn logic(_by: Actor, _it: Root, _args: Args) -> Step(Out, Error, Start) {
   string.contains(text, "ORDER BY p.\"order\",p.id") |> should.be_true
 }
 
-/// `ReadFrom` は宣言した Entity だけに効く:他の Entity の Derived の読みは 0.14.5 のまま止まる。
+/// `ReadFrom` applies only to its declared Entity; Derived reads on other Entities still fail.
 pub fn read_from_does_not_reach_other_entities_test() {
   let units =
     with_storage(
@@ -495,9 +495,9 @@ pub fn read_from_does_not_reach_other_entities_test() {
   |> should.be_true
 }
 
-// ── 条文 ────────────────────────────────────────────────────────────────────
+// ── Validation rules ─────────────────────────────────────────────────────────
 
-/// relation の名は SQL の素の識別子だけ。同じ Entity に 2 つ・無い Entity は止める(`InObject` との重ねは 0.16.0 B4 で外した)。
+/// Relation names must be plain SQL identifiers; reject duplicates on the same Entity or unknown Entities (`InObject` may combine).
 pub fn read_from_stops_test() {
   let notes =
     notes_of(with_storage(

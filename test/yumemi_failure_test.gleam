@@ -1,7 +1,7 @@
-//// failure-page(0.14.3)── 面の失敗の頁。面が `src/failure.gleam` に `pub const page: Page(..)` を宣言すると、
-//// 生成の shell と門が、頁を求める要求の失敗(403・404・5xx・例外)をその頁で、元の状態コードのまま返す。
-//// 生成した shell・門・navigate は Chromium と node で回す(`yumemi_failure_check.mjs`)。宣言の無い面は 0.19.0 から
-//// 標準の失敗のページ(`yumemi_standard_failure_test.gleam`)。
+//// Tests for custom face failure pages. When a face declares `pub const page: Page(..)` in `src/failure.gleam`,
+//// the generated shell and gate render that page for HTML failure responses (403/404/5xx/exceptions), keeping the
+//// original status code. Shell, gate, and navigation checks run in `yumemi_failure_check.mjs` (Node + Chromium).
+//// Faces without a custom declaration use the standard failure page (`yumemi_standard_failure_test.gleam`).
 
 import glance
 import gleam/list
@@ -141,7 +141,7 @@ fn has(text: String, part: String) -> Nil {
   }
 }
 
-/// 第 45 条の行(と、失敗の頁を Page の検査に通した今の条の行)。
+/// Diagnostics for failure-page validation rules (plus normal Page checks applied to the failure page).
 fn failure_lines(notes: List(stop.Note)) -> List(String) {
   notes
   |> list.filter(fn(note) { note.class != stop.Warning })
@@ -160,8 +160,8 @@ fn stops_with(extra: List(source.Unit), part: String) -> Nil {
   }
 }
 
-/// 宣言のある面:loader `gen/load/failure.gleam`(断片の口の関数は持たない)、shell の `failureSpec`・失敗の頁の
-/// runtime・export、門の失敗の口。
+/// Face with declaration: loader `gen/load/failure.gleam` (no fragment function), shell `failureSpec`,
+/// failure-page runtime and exports, and gate failure hook.
 pub fn a_declared_failure_page_reaches_the_shell_and_the_gate_test() {
   let #(files, notes, front) = model(declared(failure_page))
   failure_lines(notes) |> should.equal([])
@@ -172,7 +172,7 @@ pub fn a_declared_failure_page_reaches_the_shell_and_the_gate_test() {
     "pub type Vars {\n  Vars(\n    failure: String,\n    route: String,\n    www_origin: String,\n    auth_origin: String,\n  )\n}\n",
   )
   has(loader, "pub fn render(it: Data) -> el.Element {")
-  // r2:門が返す失敗の外枠なしの描画(中身の Block だけ)
+  // Bare render for gate-returned failures (content Block only, no Layout).
   has(loader, "pub fn render_bare(it: Data) -> el.Element {")
   has(
     loader,
@@ -213,7 +213,7 @@ pub fn a_declared_failure_page_reaches_the_shell_and_the_gate_test() {
     shell,
     "  if (block !== null) return guarded(() => renderBlock(request, env, matched, before.session, block));\n",
   )
-  // r2:門で止めた失敗は外枠なし、門を通った後(dispatch の中)の失敗は外枠つき
+  // Failures stopped by the gate render bare; post-gate failures inside dispatch render framed with Layout.
   has(shell, "}, gateFailurePage);\n\n")
   has(
     shell,
@@ -224,7 +224,7 @@ pub fn a_declared_failure_page_reaches_the_shell_and_the_gate_test() {
     "async function failurePage(request, env, response, framed = true) {\n",
   )
   has(shell, "export {failureFor as failure};\n")
-  // 頁の表と route 表に失敗の頁は入らない
+  // The failure page is excluded from page and route tables.
   string.contains(text_of(files, "public/src/gen/route.gleam"), "failure")
   |> should.be_false
   let gate = text_of(files, "public/src/gen/gate.mjs")
@@ -238,20 +238,20 @@ pub fn a_declared_failure_page_reaches_the_shell_and_the_gate_test() {
     "    if (readsSession && wantsPage(request) && rules.some(coversEvery)) {\n",
   )
   has(gate, "export {text as plain};\n")
-  // r2:route に当たらない path の失敗の頁にも `Every` の CSP(この fixture の門は CSP を宣言しない)
+  // Unmatched-route failure pages also apply `Every`'s CSP (this fixture's gate declares no CSP).
   has(gate, "const cspUnmatched = null;\n")
   has(
     gate,
     "      if (before.route === null && response.headers.has(\"x-yumemi-failure\")) return withPolicy(before.request, response);\n",
   )
-  // 失敗の頁の格子の CSS は style.css にも出る
+  // Grid CSS for the failure page is also emitted in `style.css`.
   has(
     text_of(files, "public/priv/static/_yumemi/style.css"),
     "[data-yumemi-grid=\"page:failure\"]",
   )
 }
 
-/// 停止コード 4(第 45 条):`of`・Widget・Live・読む Block・Path / Query / Session の Var。
+/// Exit code 4 violations: `of`, Widget, Live, reading Block, and Path/Query/Session Vars.
 pub fn failure_page_contradictions_stop_test() {
   stops_with(
     declared(
@@ -308,8 +308,8 @@ pub fn failure_page_contradictions_stop_test() {
   )
 }
 
-/// `Failure` は失敗の頁の外(Page・Layout)に置けない。`src/failure.gleam` に Page が無ければ宣言の不足。
-/// Layout の `Fixed` の Block が読むなら、失敗の頁を宣言した面では止める。
+/// `Failure` cannot be placed outside the failure page (Page/Layout); `src/failure.gleam` must declare a Page.
+/// If a Layout has a reading `Fixed` Block, faces declaring a failure page reject it.
 pub fn failure_outside_and_missing_declarations_stop_test() {
   let status =
     fixture_text("pages/status/page")
@@ -336,7 +336,7 @@ pub fn failure_outside_and_missing_declarations_stop_test() {
     [unit("layout", layout), ..declared(failure_page)],
     "public/layout: Fixed(block: Summary): the Block takes a Service Out (article 45)",
   )
-  // 同じ Layout でも、失敗の頁の無い面は今の規則のまま(第 45 条は出ない)
+  // Without a failure page, the same Layout remains allowed.
   let #(_, notes, _) = model([unit("layout", layout)])
   list.any(failure_lines(notes), fn(line) {
     string.contains(line, "(article 45)")
@@ -344,7 +344,7 @@ pub fn failure_outside_and_missing_declarations_stop_test() {
   |> should.be_false
 }
 
-/// 宣言のある面を生成・build して、shell・門を node で、client 遷移を Chromium で回す。
+/// Generates and builds a face with a failure page; exercises shell/gate in Node and client navigation in Chromium.
 pub fn generated_failure_page_serves_test() {
   let out = failure_check()
   string.split(out, "\n")

@@ -1,15 +1,13 @@
-// yumemi-live-1(0.15)── workerd で回す試験用の api の Worker。`yumemi_live_check.mjs` が esbuild で束ねて workerd に載せる。
-// 入口(http の検査 1〜10)・runtime・Cloudflare の adapter(`handlers` と DO `YumemiLive`)は framework の本物で、app の
-// 表(registry・root・verb)と DB だけが偽物(module の中の Map)。
-// 題材:note の 2 件。n1 は party-a と party-c が読み書きでき、n2 は party-a だけ。party-b はどちらも読めない(root の
-// 1 文が持ち主で絞る = 404)。n3 は誰でも読める(`note_public`、session の無い読み)。session の cookie は
-// `session=sa|sb|sc`、browser の署名 cookie は `yb=<GET /_test/browser?id=… の値>`。
-// 入口:`www`(session、prefix `/api`)と `ops`(API key、同じ prefix、host は `OPS_HOST`、`Bearer yk_good` が party-a)。
-// 試験の切り替え:header `x-test-env` で env を替える(`nobinding` / `nokey` / `shortkey` / `broken` / `slow` / `throws` /
-// `sockthrows` / `rotated` / `newonly` / `shortprevious`)。header `x-test-host` で要求の host を替える(`ops` の入口)。
-// header `x-test-origin-hook` が在れば ★ の `origin` hook がその値を返す。
-// 時計(yumemi-016-c7):`GET /_test/expire?to=<宛先>&now=<ms>` は宛先の器の `expire(now)`(alarm の中身)を呼び、閉じた数と次の
-// alarm を返す。`noalarm` の要求に header `x-test-now`(ms)が在れば、その書きの合図は `publish(now)` で撃つ。
+// Test API Worker run under workerd for live signals (bundled by `yumemi_live_check.mjs` with esbuild).
+// Uses the real HTTP entry checks, runtime, and Cloudflare adapter (`handlers` and `YumemiLive` DO), with in-memory Map stubs
+// for the app registry, roots, verbs, and DB.
+// Notes fixture: `n1` is accessible to party-a and party-c; `n2` to party-a only; `n3` is public (`note_public`).
+// Session cookies are `session=sa|sb|sc`; signed browser cookies come from `GET /_test/browser?id=...`.
+// Entries: `www` (session, `/api`) and `ops` (API key, same prefix, host `OPS_HOST`, `Bearer yk_good` -> party-a).
+// Test switches: `x-test-env` (`nobinding` / `nokey` / `shortkey` / `broken` / `slow` / `throws` / `sockthrows` / `rotated` /
+// `newonly` / `shortprevious`), `x-test-host`, and `x-test-origin-hook`.
+// Clock helpers: `GET /_test/expire?to=<dest>&now=<ms>` calls `expire(now)` directly; `x-test-now` on `noalarm` passes `now` to `publish(now)`.
+import { Result$isOk, Result$Ok$0, Result$Error$0 } from '../build/dev/javascript/yumemi/gleam.mjs';
 import { http } from '../build/dev/javascript/yumemi/yumemi/server/http.mjs';
 import { runtime } from '../build/dev/javascript/yumemi/yumemi/server/runtime.mjs';
 import { handlers, YumemiLive } from '../build/dev/javascript/yumemi/yumemi/server/worker.mjs';
@@ -17,7 +15,7 @@ import * as step from '../build/dev/javascript/yumemi/yumemi/step.mjs';
 import * as verb from '../build/dev/javascript/yumemi/yumemi/verb.mjs';
 
 export { YumemiLive };
-// alarm を置かない器(`publish()` が期限の過ぎた socket に送らないことを、alarm に先を越されずに見る。env `noalarm`)
+// Variant without alarms (tests that `publish()` skips expired sockets before any alarm fires).
 export class YumemiLiveNoAlarm extends YumemiLive { async schedule() {} }
 
 const notes = new Map([
@@ -25,12 +23,12 @@ const notes = new Map([
   ['n2', { id: 'n2', title: 'secret-title-2', owners: ['party-a'] }],
   ['n3', { id: 'n3', title: 'public-title-3', owners: [], public: true }],
 ]);
-// 断り(`step.reject`)が書いた行
+// Rows written by `step.reject`.
 const rejects = [];
 const sessions = { sa: 'party-a', sb: 'party-b', sc: 'party-c' };
-// 合図の器の呼び(`slow` / `broken` / `throws` の偽の binding が数える)
+// Call counters used by fake bindings (`slow` / `broken` / `throws` / `sockthrows`).
 const calls = { slow: 0, slowDone: 0, broken: 0, throws: 0, sockthrows: 0, dbErrorLive: 0 };
-// 鍵の差し替えの試験の今の鍵
+// Current key for key rotation tests.
 const NEW_KEY = 'test-live-key-new-fedcba9876543210fedcba9876543210';
 
 function exec(key, params) {
@@ -62,30 +60,29 @@ const c = {
   time: { datetime: (value) => value }, party: { parse: (value) => value },
   scalar: {}, er: {}, toList: (x) => x,
 };
-class Root { constructor(at, seed) { this.at = at; this.seed = seed; } }
-class ReadArgs { constructor(id) { this.id = id; } }
-class EditArgs { constructor(id, title) { this.id = id; this.title = title; } }
+const Root$Root = (at, seed) => ({ at, seed });
+const readArgs = (id) => ({ id });
+const editArgs = (id, title) => ({ id, title });
 const allow = [{ who: tagged('party'), at: tagged('any_phase'), owner: tagged('no_owner') }];
 const anyone = [{ who: tagged('anyone'), at: tagged('any_phase'), owner: tagged('no_owner') }];
-const service = (effect, Args, logic, rule = allow) => ({ effect: tagged(effect), service: { allow: rule }, Args, logic, requires: [] });
+const service = (effect, Args$Args, logic, rule = allow) => ({ effect: tagged(effect), service: { allow: rule }, Args$Args, logic, requires: [] });
 const registry = [
-  { name: 'note_read', module: service('read', ReadArgs, (_a, _r, args) => step.done({ id: args.id })), root: { Root }, method: 'GET', path: '/api/notes/:id', fields: ['id'], args: [['id', ['text']]] },
-  { name: 'note_edit', module: service('write', EditArgs, (_a, _r, args) => {
+  { name: 'note_read', module: service('read', readArgs, (_a, _r, args) => step.done({ id: args.id })), root: { Root$Root }, method: 'GET', path: '/api/notes/:id', fields: ['id'], args: [['id', ['text']]] },
+  { name: 'note_edit', module: service('write', editArgs, (_a, _r, args) => {
     if (args.title === 'refuse') return step.fail(tagged('refused'));
-    // 断りの verb だけを書く(書きの transaction は commit するが、応答は業務の失敗)
+    // Writes only the reject verb (commits the transaction while returning a business failure).
     if (args.title === 'reject') return step.reject(verb.staged((ctx) => ctx.stage('reject_note', { id: args.id })), tagged('rejected'));
-    // commit の後に投げる(応答の本文を作るところで落ちる)
+    // Throws after commit (while serializing the response body).
     if (args.title === 'throw-after') return step.apply(verb.staged((ctx) => ctx.stage('edit_note', { id: args.id, title: args.title })), () => step.done({ id: args.id, toJSON() { throw new Error('after commit'); } }));
     return step.apply(verb.staged((ctx) => ctx.stage('edit_note', { id: args.id, title: args.title })), () => step.done({ id: args.id }));
-  }), root: { Root }, method: 'PUT', path: '/api/notes/:id', fields: ['id', 'title'], args: [['id', ['text']], ['title', ['text']]] },
-  { name: 'note_read_ops', credential: 'api_key', module: service('read', ReadArgs, (_a, _r, args) => step.done({ id: args.id })), root: { Root }, method: 'GET', path: '/api/ops/notes/:id', fields: ['id'], args: [['id', ['text']]] },
-  { name: 'note_public', module: service('read', ReadArgs, (_a, _r, args) => step.done({ id: args.id }), anyone), root: { Root }, method: 'GET', path: '/api/public/:id', fields: ['id'], args: [['id', ['text']]] },
-  // 0.14.1:表に無い読み(どの面の Page でも `Live` に置かれていない Block の読み)。札は付かない
-  { name: 'note_peek', module: service('read', ReadArgs, (_a, _r, args) => step.done({ id: args.id })), root: { Root }, method: 'GET', path: '/api/peek/:id', fields: ['id'], args: [['id', ['text']]] },
-  { name: 'note_open', module: service('read', ReadArgs, (_a, _r, args) => step.done({ id: args.id }), anyone), root: { Root }, method: 'GET', path: '/api/open/:id', fields: ['id'], args: [['id', ['text']]] },
+  }), root: { Root$Root }, method: 'PUT', path: '/api/notes/:id', fields: ['id', 'title'], args: [['id', ['text']], ['title', ['text']]] },
+  { name: 'note_read_ops', credential: 'api_key', module: service('read', readArgs, (_a, _r, args) => step.done({ id: args.id })), root: { Root$Root }, method: 'GET', path: '/api/ops/notes/:id', fields: ['id'], args: [['id', ['text']]] },
+  { name: 'note_public', module: service('read', readArgs, (_a, _r, args) => step.done({ id: args.id }), anyone), root: { Root$Root }, method: 'GET', path: '/api/public/:id', fields: ['id'], args: [['id', ['text']]] },
+  // Reads not listed in the `live` map (no live token issued).
+  { name: 'note_peek', module: service('read', readArgs, (_a, _r, args) => step.done({ id: args.id })), root: { Root$Root }, method: 'GET', path: '/api/peek/:id', fields: ['id'], args: [['id', ['text']]] },
+  { name: 'note_open', module: service('read', readArgs, (_a, _r, args) => step.done({ id: args.id }), anyone), root: { Root$Root }, method: 'GET', path: '/api/open/:id', fields: ['id'], args: [['id', ['text']]] },
 ];
-// 生成の registry の `live` と同じ形
-// (`note_peek`・`note_open` は root の Entity を持つ読みだが表に無い ── 0.14.1 の生成器は Live の Block の読みだけを書く)
+// Matches generated registry `live` shape (`note_peek` and `note_open` are intentionally omitted).
 const live = { note_read: ['note', 'id'], note_edit: ['note', 'id'], note_public: ['note', 'id'], note_read_ops: ['note', 'id'] };
 const roots = { note_read: { sql: 'note/root', params: ['arg:id', 'party'], values: [] }, note_edit: { sql: 'note/root', params: ['arg:id', 'party'], values: [] }, note_public: { sql: 'note/public_root', params: ['arg:id'], values: [] }, note_read_ops: { sql: 'note/root', params: ['arg:id', 'party'], values: [] }, note_peek: { sql: 'note/root', params: ['arg:id', 'party'], values: [] }, note_open: { sql: 'note/public_root', params: ['arg:id'], values: [] } };
 const SQL = { 'note/root': '-- root', 'note/public_root': '-- public root', 'verb/edit_note': '-- edit', 'verb/reject_note': '-- reject', 'framework/audit': '-- audit' };
@@ -97,13 +94,11 @@ const rt = runtime({
 rt.resolveSession = async (_db, id) => (sessions[id] ? { id, party: sessions[id] } : null);
 rt.apiKeyHmac = async (_env, plain) => 'digest:' + plain;
 rt.resolveApiKey = async (_db, digest) => (digest === 'digest:yk_good' ? { party: 'party-a' } : null);
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
 const hooks = {
   origin: (s) => s.request.headers.get('x-test-origin-hook') ?? undefined,
   db_error: (s) => { if (s.live) calls.dbErrorLive++; return undefined; },
 };
-const h = http({ c, registry, live, attached: [], Ok, Error: Er, hosts: { www: 'WWW_HOST', ops: 'OPS_HOST' }, runtime: rt, roles: {}, ports: {}, accepted: {},
+const h = http({ c, registry, live, attached: [], hosts: { www: 'WWW_HOST', ops: 'OPS_HOST' }, runtime: rt, roles: {}, ports: {}, accepted: {},
   args: {}, hooks, phaseGates: {}, apiKeyPattern: 'yk_[a-z]+',
   browserCookie: { cookie: 'yb', binding: 'BROWSER_KEY', maxAgeDays: 30, declarations: [] },
   entryCredential: (entry) => tagged(entry.name === 'ops' ? 'api_key' : 'session') });
@@ -115,35 +110,35 @@ const entries = [
 async function dispatch(input) {
   let result = await h.host(input, entries);
   for (const stage of [h.route, h.origin, h.browser, h.admit, h.resolve, h.subject, h.decode, h.judge]) {
-    if (result instanceof Er) return result[0];
-    result = await stage(result[0]);
+    if (!Result$isOk(result)) return Result$Error$0(result);
+    result = await stage(Result$Ok$0(result));
   }
-  if (result instanceof Er) return result[0];
-  return h.execute(result[0]);
+  if (!Result$isOk(result)) return Result$Error$0(result);
+  return h.execute(Result$Ok$0(result));
 }
 const worker = handlers({ dispatch, database, observe: () => {}, sweep: async () => 0, consume: async () => {} });
 
-// 試験の env。偽の binding は呼ばれた数を数える
+// Test env overrides; fake bindings count invocations.
 function testEnv(base, mode, now) {
   const fake = (publish, fetch = () => new Response(null, { status: 500 })) => ({ idFromName: (name) => name, get: () => ({ publish, fetch }) });
-  // browser の鍵は Secret Store の形(`.get()`)
+  // Browser signing key shaped like a Secret Store binding (`.get()`).
   const env = { ...base, BROWSER_KEY: { get: async () => 'test-browser-key-0123456789abcdef0123456789' }, OPS_HOST: 'ops.test' };
   switch (mode) {
     case 'nobinding': { const { YUMEMI_LIVE, ...rest } = env; return rest; }
     case 'nokey': { const { YUMEMI_LIVE_KEY, ...rest } = env; return rest; }
     case 'shortkey': return { ...env, YUMEMI_LIVE_KEY: 'short' };
-    // DO の publish が落ちる
+    // DO publish throws.
     case 'broken': return { ...env, YUMEMI_LIVE: fake(async () => { calls.broken++; throw new Error('do down'); }) };
-    // DO の publish が 60 秒かかる(応答がその前に来るかを、終わりの数 `slowDone` で見る)
+    // DO publish sleeps 60s (verifies response returns before `slowDone` increments).
     case 'slow': return { ...env, YUMEMI_LIVE: fake(async () => { calls.slow++; await new Promise((resolve) => setTimeout(resolve, 60000)); calls.slowDone++; return 0; }) };
-    // namespace の get が投げる
+    // Namespace `idFromName` throws.
     case 'throws': return { ...env, YUMEMI_LIVE: { idFromName: () => { calls.throws++; throw new Error('namespace down'); }, get: () => { throw new Error('x'); } } };
-    // DO の fetch(socket の受け)が投げる
+    // DO fetch (socket accept) throws.
     case 'sockthrows': return { ...env, YUMEMI_LIVE: fake(async () => 0, async () => { calls.sockthrows++; throw new Error('do fetch down'); }) };
-    // 鍵の差し替えの途中(今の鍵が新しい鍵、前の鍵が元の鍵)・差し替えの後(新しい鍵だけ)・前の鍵が短い
+    // Key rotation: mid-rotation (`rotated`), rotated (`newonly`), and short previous key (`shortprevious`).
     case 'rotated': return { ...env, YUMEMI_LIVE_KEY: NEW_KEY, YUMEMI_LIVE_KEY_PREVIOUS: env.YUMEMI_LIVE_KEY };
     case 'newonly': return { ...env, YUMEMI_LIVE_KEY: NEW_KEY };
-    // alarm の無い器。時計が在れば合図は `publish(now)`
+    // No-alarm DO variant; passes `now` to `publish(now)` when header is set.
     case 'noalarm': {
       const ns = env.YUMEMI_LIVE_NOALARM;
       if (now === null) return { ...env, YUMEMI_LIVE: ns };
@@ -160,7 +155,7 @@ export default {
     const clock = request.headers.get('x-test-now');
     const current = testEnv(env, request.headers.get('x-test-env'), clock === null ? null : Number(clock));
     if (url.pathname === '/_test/state') return Response.json({ notes: [...notes.values()], calls, rejects });
-    // DO の受けを入口を通さずに叩く(期限の無い・過ぎた内部の要求を断るか)
+    // Calls the DO directly, bypassing the entrypoint (checks missing/expired internal expiry header rejection).
     if (url.pathname === '/_test/do') {
       const headers = new Headers(url.searchParams.has('upgrade') ? { upgrade: 'websocket' } : {});
       if (url.searchParams.has('exp')) headers.set('x-yumemi-live-exp', url.searchParams.get('exp'));

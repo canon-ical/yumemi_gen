@@ -1,6 +1,6 @@
-//// yumemi-016-b7(0.16.0 の便 B7)── 入口の前段(`before`)と、殻の export を指し先ごとに。生成の形と第 74・75 条をここで、
-//// 両方の殻の前段の順・閉じ・差し替えと export の並びは `yumemi_016_b7_check.mjs`(子の node)で見る。宣言しない fixture の
-//// 生成物が基点と 1 字も変わらないことは便の results(`build/b7-golden-diff.txt`)。
+//// Pre-dispatch hooks (`before`) and target-specific shell exports.
+//// Tests generated output and articles 74/75 here; hook ordering, short-circuiting, request rewriting,
+//// and export lists across both shells run in `yumemi_016_b7_check.mjs` (child node).
 
 import gleam/list
 import gleam/string
@@ -25,7 +25,7 @@ fn b7_check() -> String
 
 const hooks_anchor = "  Hook(name: \"list_args\", module: \"hooks\"),\n"
 
-/// lambda_target の写しに ★ の file(`stars` の (道, 中身))・`hooks` の行・`server.gleam` の足しを入れて生成した (file, notes)
+/// Copies `lambda_target`, writes `stars` files, adds `hooks` lines and `server.gleam` snippet, and runs codegen.
 fn generated(
   stars: List(#(String, String)),
   hooks: String,
@@ -66,7 +66,7 @@ fn before(names: List(String)) -> String {
 const front =
   "export async function guardTurnstile(request, x) { return request; }\nexport const mediaFront = async (request) => request;\n"
 
-/// 第 74・75 条の行だけ
+/// Filters notes to articles 74 and 75 only.
 fn clause(notes: List(String)) -> List(String) {
   list.filter(notes, fn(line) {
     string.contains(line, "(article 74)")
@@ -74,7 +74,7 @@ fn clause(notes: List(String)) -> List(String) {
   })
 }
 
-// ── 両方の殻の振る舞い(子の node)───────────────────────────────────────────────
+// -- Behavior across both shells (child node) ----------------------------------
 
 pub fn b7_check_test() {
   let out = b7_check()
@@ -84,10 +84,10 @@ pub fn b7_check_test() {
   string.split(out, "\n") |> list.length |> should.equal(19)
 }
 
-// ── 生成の形 ───────────────────────────────────────────────────────────────────
+// -- Generated shape ------------------------------------------------------------
 
-/// 宣言した app:両方の殻が ★ の関数を宣言の順に別名で import し、`front([[名, 関数], ..])` を `before` の口に渡す。
-/// 条の行も B7 の待ちの行も出ない。
+/// When declared, both shells import hook functions in declaration order with aliases and pass `front([[name, fn], ..])` to `before`,
+/// with no article errors or pending notes.
 pub fn declared_app_wires_both_shells_test() {
   let #(files, notes) =
     generated(
@@ -112,7 +112,7 @@ pub fn declared_app_wires_both_shells_test() {
   |> should.be_true
 }
 
-/// 宣言しない app:殻に前段の import も口も無く、★ の file も見ない(`front.mjs` が無くても止まらない)
+/// When omitted, shells contain no hook imports or wiring and do not require `front.mjs`.
 pub fn undeclared_app_has_no_before_test() {
   let #(files, notes) = generated([], "", "")
   clause(notes) |> should.equal([])
@@ -122,7 +122,7 @@ pub fn undeclared_app_has_no_before_test() {
   |> should.be_false
 }
 
-// ── 第 74 条 ───────────────────────────────────────────────────────────────────
+// -- Article 74 ----------------------------------------------------------------
 
 pub fn hook_not_in_hooks_stops_test() {
   let #(_, notes) =
@@ -146,9 +146,9 @@ pub fn doubled_hook_stops_test() {
   ])
 }
 
-// ── 第 75 条 ───────────────────────────────────────────────────────────────────
+// -- Article 75 ----------------------------------------------------------------
 
-/// ★ の module の file が無い:exit 3
+/// Missing hand-written module file exits 3.
 pub fn missing_module_stops_test() {
   let #(_, notes) =
     generated([], hook("guard_turnstile", "front"), before(["guard_turnstile"]))
@@ -159,7 +159,7 @@ pub fn missing_module_stops_test() {
   ])
 }
 
-/// 関数の名(hook の camelCase)を export しない:exit 4 と、export する名の一覧
+/// Missing exported camelCase hook function exits 4 and lists available exports.
 pub fn unexported_name_stops_test() {
   let #(_, notes) =
     generated(
@@ -178,7 +178,7 @@ pub fn unexported_name_stops_test() {
   ])
 }
 
-/// `export { a as 名 }`・相対の `export * from` を辿った先の名は通る。相対でない `export * from` は辿れないので止めない
+/// `export { a as name }` and relative `export * from` re-exports are accepted; non-relative `export * from` is not rejected.
 pub fn reexported_names_pass_test() {
   let #(_, notes) =
     generated(

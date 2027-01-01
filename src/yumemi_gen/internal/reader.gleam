@@ -1,5 +1,5 @@
-//// ★ の読み取り。types.gleam / entity/*.gleam / service/*.gleam から model を起こす。
-//// ここに現れる名前は全部 ★ から来る ── アプリ固有の綴りは1つも持たない。
+//// App source reader. Builds the internal model from `types.gleam`, `entity/*.gleam`, and `service/*.gleam`.
+//// Every domain name comes from the app source — nothing is app-specific.
 
 import glance
 import gleam/dict.{type Dict}
@@ -30,7 +30,7 @@ pub type Error {
   Internal(where: String, detail: String)
 }
 
-/// import の解決表。
+/// Import resolution table.
 type Imports {
   Imports(qualified: Dict(String, String), unqualified: Dict(String, String))
 }
@@ -66,7 +66,7 @@ fn last_segment(path: String) -> String {
   }
 }
 
-/// 型の在処。同じ module の型は None を返す。
+/// Module path of a type annotation; returns `None` for types defined in the same module.
 fn module_of_type(annotation: glance.Type, imports: Imports) -> Option(String) {
   case annotation {
     glance.NamedType(name: name, module: module, ..) ->
@@ -78,10 +78,11 @@ fn module_of_type(annotation: glance.Type, imports: Imports) -> Option(String) {
   }
 }
 
-/// Args の欄の型 `path.name` が record か(0.16.0 B15b ── back の decode の語彙 `['record', …]` と live の送り `JsonWire` が
-/// この 1 つで決める)。record は、置き場の module が app の unit に在り(`gen/types/*` の値型と `yumemi/*` の framework の型は
-/// 文字列で読むので外す)、opaque でなく、構成子が 1 つで、欄が 1 つ以上で全部名付きの custom type。型引数は見ない ── 型引数の
-/// ある record は back が語彙を導けず hook を促し(exit 4)、live は JSON で送る。
+/// Whether an `Args` field type `path.name` is a record (shared by backend decode descriptors
+/// `['record', ...]` and live `JsonWire` encoding). A record is a non-opaque custom type defined
+/// in an app unit (excluding `gen/types/*` value types and `yumemi/*` framework types) with a
+/// single constructor and at least one field, all labelled. Type parameters are not checked here:
+/// generic records prompt for a hook on the backend (exit 4) and travel as JSON on live reads.
 pub fn record_of(
   units: List(Unit),
   path: String,
@@ -111,7 +112,7 @@ pub fn record_of(
   }
 }
 
-/// `module` の中に書かれた型の注釈 -> `TypeShape`(import は `module` のものを引く)。別 module の record の欄の型を読む(0.16.0 B15a)
+/// Converts a type annotation written inside `module` to `TypeShape` using `module`'s imports.
 pub fn shape_in(
   module: glance.Module,
   annotation: glance.Type,
@@ -172,7 +173,7 @@ pub fn value_types(units: List(Unit)) -> Result(List(ValueType), Error) {
   }
 }
 
-/// `Range(min: 0, max: 2_147_483_647)` の両端。Gleam の桁区切り `_` は落として読む。
+/// Bounds of `Range(min: 0, max: 2_147_483_647)`. Strips Gleam `_` digit separators before parsing.
 fn range_of(expression: glance.Expression) -> Option(#(Int, Int)) {
   case g.ctor_name(expression) {
     Some("Range") ->
@@ -201,7 +202,7 @@ fn int_literal(expression: glance.Expression) -> Option(Int) {
 
 // ── entity/*.gleam ───────────────────────────────────────────────────────────
 
-/// module 全体の custom type 台帳。"entity/consent.Kind" で引く。
+/// Registry of custom types across all modules, keyed by `"entity/consent.Kind"`.
 type Registry =
   Dict(String, glance.CustomType)
 
@@ -240,9 +241,8 @@ fn entities_with_collections(
   )
 }
 
-/// Entity でないトップレベル module の `pub const collection: String`。
-/// `entity/` と `service/` の下は ER / Service の読み取りが所有するため、
-/// ここでは拾わない。
+/// `pub const collection: String` on top-level non-Entity modules.
+/// Modules under `entity/` and `service/` are handled by Entity / Service readers.
 pub fn collections(units: List(Unit)) -> Result(List(model.Collection), Error) {
   units
   |> list.filter(fn(unit) { !string.contains(unit.path, "/") })
@@ -294,7 +294,7 @@ fn handwritten_verbs_of(
   verb_names_of(module, where, "handwritten_verbs")
 }
 
-/// 生成候補を持たない手書き verb(`pub const manual_verbs: List(String)`)。
+/// Hand-written verbs without a generated candidate (`pub const manual_verbs: List(String)`).
 fn manual_verbs_of(
   module: glance.Module,
   where: String,
@@ -318,8 +318,8 @@ fn verb_names_of(
   }
 }
 
-/// key が無くても通常のレコード型なら Entity として読み続ける。
-/// レコード型の無い型置き場(例: entity/ledger)は Entity にはしない。
+/// Normal record types are still read as Entities even without `key`.
+/// Modules holding only helper types (e.g. `entity/ledger`) without a record type are skipped.
 fn entity_of(
   unit: Unit,
   table: Registry,
@@ -517,13 +517,12 @@ pub fn missing_key_notes(units: List(Unit)) -> List(stop.Note) {
   })
 }
 
-/// 第 64 条 生成の key.gleam の名(exit 4、B3 のゲート 2 の P1-5)。`src/gen/key.gleam` は key が値型 1 つの
-/// Entity ごとに `<entity>(id)` を、key が Uuid のものに `new_<entity>()` を書き、`entity/<entity>`・`yumemi/er`・
-/// (Uuid があれば)`yumemi/io`・key の値型の `gen/types/<型>` を import する。関数の名か import の名が重なる形を
-/// 名指しする(Entity `x` と `new_x`、Entity の module の名 `er`・`io`・key の値型の module の名)。B2b で key の値型の
-/// 型の名(`Key`、Uuid があれば `Context`・`Promise`)が framework の型と重なる形を足した。`keyed` は生成の判定
-/// `emit/back.keyed_entities` の結果(`#(Entity, 値型の path, 値型の型名, Uuid か)`、B2a のゲート 2 の P1-2)。
-/// key.gleam は `server.gleam` を宣言した app にしか出さないので、宣言の無い app は見ない(P2-1)
+/// Article 64: checks name collisions in generated `src/gen/key.gleam` (exit 4).
+/// `src/gen/key.gleam` emits `<entity>(id)` for each entity with a single value-type key,
+/// `new_<entity>()` for `Uuid` keys, and imports `entity/<entity>`, `yumemi/er`, `yumemi/io`
+/// (if any `Uuid` key exists), and each key's `gen/types/<type>`. Flags colliding function,
+/// import, and type names (`Key`, `Context`, `Promise`). `keyed` comes from `emit/back.keyed_entities`.
+/// Skipped for apps without `server.gleam` because `key.gleam` is not emitted for them.
 pub fn key_name_notes(
   app: App,
   keyed: List(#(Entity, String, String, Bool)),
@@ -1315,7 +1314,7 @@ fn relation(
   )
 }
 
-/// Property から列を起こす。関係は `<prop>_id`、構成子を持つ sum は `<prop>_kind` + payload 1本ずつ。
+/// Derives columns from properties: relations become `<prop>_id`, sum types become `<prop>_kind` plus payload columns.
 fn fields_of(
   entity_name: String,
   entity_module: String,
@@ -1423,7 +1422,7 @@ fn verb_fields_of(
     case prop.kind {
       model.ValueProp(reference) ->
         case reference.name, reference.parameters {
-          // 持ち主ごとの鍵(0.16.0 B12a)は key_id を DEK の行が持つので、値の行に `<prop>_key_id` を足さない
+          // Per-owner sealed values store `key_id` on the DEK row, so do not add `<prop>_key_id` on the value row.
           "Sealed", [_, model.NamedShape(name: "OwnerKey", ..)] -> Error(Nil)
           "Sealed", [_, key] ->
             Ok(model.FieldDef(
@@ -1479,7 +1478,7 @@ fn is_collection_id_type(
   }
 }
 
-/// 矢印。関係 Property 1つにつき1本。逆向きは作らない(20:681)。
+/// Forward relation arrows (one per relation property; reverse arrows are not emitted here).
 pub fn arrows(entities: List(Entity)) -> List(model.Arrow) {
   list.flat_map(entities, fn(entity) {
     list.filter_map(entity.props, fn(prop) {
@@ -1501,8 +1500,8 @@ pub fn arrows(entities: List(Entity)) -> List(model.Arrow) {
 
 // ── entry.gleam ──────────────────────────────────────────────────────────────
 
-/// 入口は無い古い fixture も reader の他の束を検査できるように、entry.gleam が無ければ
-/// 空で返す。entry.gleam がある場合は `entries` を全て読み、route 束はそこからだけ導く。
+/// Returns an empty list if `entry.gleam` is absent so older fixtures without entries can still be
+/// checked. When present, reads every entry and derives all route bundles solely from them.
 pub fn entry_declarations(
   units: List(Unit),
 ) -> Result(List(model.Entry), Error) {
@@ -1556,8 +1555,8 @@ fn entry_http(
   credential: model.Credential,
 ) -> Result(model.Entry, Error) {
   use name <- result.try(required_string(expression, "name", where))
-  // 欠落時も全 Service の faces 診断まで集めるため、ここでは空文字として保持する。
-  // `entry_notes` が entry 名付きの宣言矛盾にし、exit 0 では通さない。
+  // Keep empty string when missing so all Service `faces` diagnostics can still be collected.
+  // `entry_notes` turns it into a conflict naming the entry, preventing exit 0.
   use prefix <- result.try(prefix_of(expression, where))
   use admit_expression <- result.try(required_expression(
     expression,
@@ -1783,8 +1782,8 @@ fn effect_of(
   }
 }
 
-/// `faces` は ★ の Service に必須。ただし不足は全 Service を診断へ載せるため、ここでは
-/// 空の値と「宣言があったか」を分けて返し、矛盾の検査は `entry_notes` でまとめて行う。
+/// `faces` is required on Services, but missing declarations are collected across all Services in
+/// `entry_notes`; returns the list alongside whether the field was explicitly declared.
 fn faces_of(
   module: glance.Module,
   where: String,
@@ -1935,8 +1934,8 @@ fn shorthand_subject(
   }
 }
 
-/// 入口と Service の結びを検査する。faces の不足は Service ごとに名指しするため、
-/// reader の単一 Result ではなく全件の Note として返す。
+/// Validates bindings between entries and Services. Returned as `List(stop.Note)` instead of a
+/// single `Result` so missing `faces` are reported for every offending Service at once.
 pub fn entry_notes(app: model.App) -> List(stop.Note) {
   list.append(
     list.filter_map(app.entries, prefix_note),
@@ -2123,8 +2122,8 @@ fn parse_select(
 ) -> Result(model.Select, Error) {
   case g.ctor_name(expression) {
     Some("Select") -> plain_select(expression, where)
-    // 列の選択。`q.Pick(columns: [q.RosterName, ..], select: q.Select(..))`。
-    // select は q.Select を直に書く(const の参照・Pick の入れ子は読まない)。
+    // Column projection: `q.Pick(columns: [q.RosterName, ..], select: q.Select(..))`.
+    // `select` must be a direct `q.Select` literal (constant references and nested `Pick` are unsupported).
     Some("Pick") -> {
       use inner <- result.try(
         g.labelled(expression, "select")
@@ -2198,15 +2197,14 @@ fn plain_select(
   ))
 }
 
-/// Select の List の欄。
+/// List-typed fields of `Select`.
 const select_lists = [
   "join", "where", "group", "having", "agg", "along", "with", "order",
 ]
 
-/// 欄が List の literal でない(定数の参照など)か、spread(`..rest`)を持つ。
-/// 読みは literal の項しか辿れないので、そのまま読むと項が黙って落ちる ──
-/// `where` なら絞りが消えて返る行が増え、`join` / `with` なら欄が消える。
-/// 捨てずに `unshaped` に残し、SQL 層で exit 4 にする。
+/// Detects list fields that are not list literals (e.g. constant refs) or contain a spread (`..rest`).
+/// Preserved in `unshaped` so the SQL layer rejects them with exit 4 instead of silently dropping
+/// filters or join/with columns.
 fn literal_unread(
   expression: glance.Expression,
   label: String,
@@ -2219,8 +2217,8 @@ fn literal_unread(
   }
 }
 
-/// `where` の項のうち条件として読めないもの。`Has` / `HasNone` の中の List も辿る。
-/// 読めない条件を落とすと絞りが緩むので、捨てずに名指しする。
+/// Finds unreadable conditions inside `where` (recursing into `Has` / `HasNone`).
+/// Preserved rather than dropped so filters are never silently loosened.
 fn where_unread(expression: glance.Expression) -> List(String) {
   case g.labelled(expression, "where") {
     Some(glance.List(elements: elements, ..)) -> cond_unread(elements, "where")
@@ -2260,8 +2258,8 @@ fn labelled_list(
   }
 }
 
-/// 矢印の名と、矢印として読めなかった項(`<label> <位置>番目` の形)。
-/// 読めない項は捨てずに返す ── SQL 層と型の層のどちらでも exit 4 で名指しするため。
+/// Arrow names and any unreadable entries (formatted as `<label> <index>`).
+/// Preserved so both SQL and typing layers report exit 4.
 fn arrow_names(
   expression: glance.Expression,
   label: String,
@@ -2483,7 +2481,7 @@ fn limit(expression: glance.Expression) -> model.Limit {
   }
 }
 
-// ── 全体 ────────────────────────────────────────────────────────────────────
+// ── Whole app ───────────────────────────────────────────────────────────────
 
 pub fn read(units: List(Unit)) -> Result(App, Error) {
   use types <- result.try(value_types(units))
@@ -2530,7 +2528,7 @@ pub fn read(units: List(Unit)) -> Result(App, Error) {
   ))
 }
 
-/// `entry.gleam` の `entries` が 0 引数の `pub fn` か(1.0 のビルダー宣言)。
+/// Whether `entries` in `entry.gleam` is a zero-argument `pub fn` (builder declaration style).
 fn entries_is_fn(units: List(Unit)) -> Bool {
   case list.find(units, fn(unit) { unit.path == "entry" }) {
     Ok(unit) ->
@@ -2542,7 +2540,7 @@ fn entries_is_fn(units: List(Unit)) -> Bool {
   }
 }
 
-/// ER の外のトップレベル module の `manual_verbs`。
+/// `manual_verbs` on top-level modules outside the ER.
 fn external_manual_verbs(
   units: List(Unit),
   entities: List(Entity),
@@ -2583,8 +2581,8 @@ fn external_handwritten_verbs(
   })
 }
 
-/// `ordered_by.field` は整数の列に限る(`Int` か `Range` の値型、Option / List でない)。
-/// reorder は宣言の値域の中で一時値を選ぶので、値域が読めない列には SQL を出さず名指しで止める。
+/// `ordered_by.field` must be a non-optional, non-repeated integer column (`Int` or `Range`).
+/// Reordering picks temporary values within the declared bounds, so unreadable bounds stop generation.
 fn validate_order_columns(
   entities: List(Entity),
   types: List(ValueType),
@@ -2645,8 +2643,8 @@ fn validate_order_columns(
   })
 }
 
-/// `auto_key` は runtime が要求の seed から UUID を採番する(0.12.2)。採番できる key は Uuid の値型 1 つだけなので、
-/// 複合の key と Uuid でない key(連番・文字列)は黙って壊さずに名指しで止める。
+/// `auto_key` generates a UUID from the request seed at runtime. Only a single `Uuid` value-type key
+/// is supported; composite or non-UUID keys are rejected explicitly.
 fn validate_auto_keys(
   entities: List(Entity),
   types: List(ValueType),
@@ -2696,8 +2694,8 @@ fn prop_type_label(prop: Prop) -> String {
   }
 }
 
-/// 関係の List は `Multi` で宣言する。`List(Has(..))` / `List(Held(..))` / `List(Link(..))` は矢印の 3 形
-/// (必須 / 任意 / 複数)のどれにも写らないので、生成せずに名指しで止める。
+/// List relations must be declared with `Multi`. `List(Has(..))`, `List(Held(..))`, and `List(Link(..))`
+/// do not map to any arrow shape, so reject them explicitly.
 fn validate_relation_shapes(entities: List(Entity)) -> Result(Nil, Error) {
   list.try_each(entities, fn(entity) {
     list.try_each(entity.props, fn(prop) {

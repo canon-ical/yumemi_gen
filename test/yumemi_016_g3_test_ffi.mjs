@@ -1,4 +1,4 @@
-// yumemi-016-g3 の test の口。OS の一時 dir を書けない dir に向けて `thunk` を呼ぶ(G2 のゲート 2 の P2-4)。
+// Test helper: temporarily points the OS temp dir to an unwritable directory while running `thunk`.
 import os from "node:os";
 import path from "node:path";
 

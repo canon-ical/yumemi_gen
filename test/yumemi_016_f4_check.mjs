@@ -1,9 +1,9 @@
-// yumemi-016-f4(0.16.0 の便 F4)── 生成器の依存の cache(F3 のゲート 2 の P1-1・P1-2)。
-// P1-1:面の lock が kit に追いついていないとき、gleam が解き直した build の packages を預けない(2 回目も通る)。生成器と同じ順
-// (key → 書き直し → 戻す → gleam build → 預ける)を本物の gleam で回す。依存はすべて local で、proxy は死なせる(Hex に問わない)。
-// P1-2:辿った kit の `[dev-dependencies]` の path 依存は key に入れない(その dir が無くても null にならない)。
-// r2(F4 のゲート 2 の P1-1):解き直しが落ちた build(Hex に届かない代わりに、build の間だけ gear を退ける)と、落ちた build は預けない。
-// 1 行 1 件の ok / NG。写しと cache は `build/f4-fx`(git の外)。`F4_GEN_FFI` で比べる gen_ffi.mjs を差し替えられる(直す前の形を見る)。
+// Generator dependency cache safety checks.
+// 1. When a face's lockfile lags behind its kit, packages re-resolved by gleam are not stored in cache (so repeat runs succeed).
+//    Runs real gleam in the generator's sequence (key -> rewrite -> restore -> gleam build -> store) using local deps only (dead proxy).
+// 2. `[dev-dependencies]` path deps of transitive kits are excluded from the cache key (missing dir does not yield null).
+// 3. Failed builds and failed re-resolutions (simulated by hiding gear during build) are never stored in cache.
+// Prints one ok/NG per line; copies/cache live in `build/f4-fx` (gitignored). `F4_GEN_FFI` swaps `gen_ffi.mjs` for regression checks.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -19,7 +19,7 @@ const dead = "http://127.0.0.1:9";
 
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
-// cache は cwd の build/yumemi-gen-front-cache に出る
+// Cache is created under `build/yumemi-gen-front-cache` in cwd.
 process.chdir(work);
 
 function pkg(dir, name, deps, src = null) {
@@ -35,7 +35,7 @@ const faceSrc = "import kit\nimport yumemi\npub fn main() { kit.x() + yumemi.y()
 const kitPlain = (d) => ({ deps: `description = "${d}"\n`, src: "pub fn x() { 1 }\n" });
 const kitGear = (d) => ({ deps: `description = "${d}"\n\n[dependencies]\ngear = { path = "../gear" }\n`, src: "import gear\npub fn x() { gear.g() }\n" });
 
-/** `places/<name>` に面・kit・gear を置き、面の dir を返す。`manifest` を渡せば面の lock にする。 */
+/** Creates face, kit, and gear under `places/<name>` and returns the face directory (`manifest` seeds the face lockfile). */
 function place(name, kit, manifest = null) {
   const dir = path.join(work, "places", name);
   pkg(path.join(dir, "public"), "public", faceDeps, faceSrc);
@@ -60,7 +60,7 @@ function gleamBuild(cwd) {
 }
 
 let n = 0;
-/** 生成器の道を 1 回(`compileCurrentOutDecoders`・`bundleOne` と同じ順)。`away` を渡せば、その dir を build の間だけ退ける。 */
+/** Runs one generator pass (matching `compileCurrentOutDecoders`/`bundleOne`); optionally hides `away` dir during build. */
 function gen(face, away = null) {
   const temp = path.join(work, "tmp", String(++n), "public");
   fs.mkdirSync(temp, { recursive: true });
@@ -77,13 +77,13 @@ function gen(face, away = null) {
   return { ...r, warm, kept, show: `exit=${r.status} warm=${warm} kept=${kept} resolving=${r.resolving} ${r.error}` };
 }
 
-// 面の lock の種:kit が gear を持たない形を、直に gleam build して作る
+// Seed lockfile by running gleam build once before the kit adds the gear dependency.
 const ref = place("ref", kitPlain("a"));
 const refBuild = gleamBuild(ref);
 const manifestPlain = fs.existsSync(path.join(ref, "manifest.toml")) ? fs.readFileSync(path.join(ref, "manifest.toml"), "utf8") : "";
 check("seed: the face lock without gear is built", refBuild.status === 0 && manifestPlain.includes('name = "kit"') && !manifestPlain.includes('name = "gear"'), JSON.stringify(refBuild));
 
-// ── P1-1:面の lock が kit に追いついていない(kit が gear を足したのに lock は gear を持たない)────────────────────
+// -- Face lockfile lags behind kit (kit added gear, lockfile lacks it) ---------
 const stale = place("stale", kitGear("b"), manifestPlain);
 const staleFirst = gen(stale);
 check("stale: the first generation resolves again and passes", staleFirst.status === 0 && staleFirst.resolving > 0, staleFirst.show);
@@ -91,16 +91,16 @@ check("stale: the packages built on a resolved lock are not kept in the cache", 
 const staleSecond = gen(stale);
 check("stale: the second generation passes too", staleSecond.status === 0, staleSecond.show);
 
-// ── 面の lock が kit と合っていれば、預けて 2 回目は温まった cache を使う(F1 の効き目)──────────────────────────
+// -- When lockfile matches kit, cache is populated and reused on second run ----
 const fresh = place("fresh", kitPlain("a"), manifestPlain);
 const freshFirst = gen(fresh);
 check("fresh: the first generation keeps its packages in the cache", freshFirst.status === 0 && freshFirst.kept, freshFirst.show);
 const freshSecond = gen(fresh);
 check("fresh: the second generation uses the warm cache without resolving", freshSecond.status === 0 && freshSecond.warm && freshSecond.resolving === 0, freshSecond.show);
 
-// ── r2:解き直しが落ちた回は預けない ──────────────────────────────────────────────────────────────────
-// gleam は解き直す前に kit の指紋を書く。解き直しが落ちると指紋だけが残り(packages.toml は無い)、預けると次の生成は解き直さずに
-// 古い lock のまま build して `Unknown module` で落ち続ける。Hex に届かない回の代わりに、1 回目の build の間だけ gear を退ける
+// -- Failed re-resolution is never cached --------------------------------------
+// Gleam writes the kit fingerprint before resolving; if resolution fails only the fingerprint remains (no packages.toml).
+// Caching that would skip re-resolution and fail with `Unknown module`. We hide the gear dir during the first build to simulate offline Hex.
 const broken = place("broken", kitGear("c"), manifestPlain);
 const brokenFirst = gen(broken, path.join(work, "places/broken/gear"));
 check("broken: the first generation fails while resolving", brokenFirst.status !== 0 && brokenFirst.resolving > 0, brokenFirst.show);
@@ -110,7 +110,7 @@ check("broken: the second generation resolves again and passes", brokenSecond.st
 const brokenThird = gen(broken);
 check("broken: the third generation passes too", brokenThird.status === 0, brokenThird.show);
 
-// 面の lock が合っていても、build が落ちた回(面の src の誤り)は預けない
+// Even when the lockfile matches, a failed build (e.g. face src error) is never cached.
 const failing = place("failing", kitPlain("d"), manifestPlain);
 fs.writeFileSync(path.join(failing, "src/public.gleam"), "import kit\nimport yumemi\npub fn main() { kit.x() + yumemi.nope() }\n");
 const failingFirst = gen(failing);
@@ -119,7 +119,7 @@ fs.writeFileSync(path.join(failing, "src/public.gleam"), faceSrc);
 const failingSecond = gen(failing);
 check("failing: once the source is fixed, the build is kept", failingSecond.status === 0 && failingSecond.kept, failingSecond.show);
 
-// ── P1-2:辿った kit の `[dev-dependencies]` は辿らない、面の `[dev-dependencies]` は今のまま辿る ─────────────────
+// -- Transitive kit `[dev-dependencies]` are skipped; face's own remain included --
 const key = (face) => ffi.dependencyCacheDirectory(face, "public");
 function keyPlace(name, kitDeps, faceExtra = "") {
   const dir = path.join(work, "keys", name);

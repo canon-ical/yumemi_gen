@@ -1,7 +1,7 @@
-//// yumemi-016-b8(0.16.0 の便 B8)── 人の確かめ(業者の宣言 `challenge` と要件 `Challenged(action)`)と、RAISE(P0001)の
-//// 業務の失敗の status(B2b のゲート 2 の P1-1)。生成器は fixture `gen/fixtures/challenge`(notes に `challenge` と
-//// note_create の `Challenged`、指し先 [Workers, Lambda] を足した app)の写しで回し、入口の検査(`http.mjs`)は子の node の
-//// `yumemi_016_b8_check.mjs` が偽の spec と偽の siteverify で回す。
+//// Human verification (`challenge` provider declaration and `Challenged(action)` requirement) and RAISE (P0001)
+//// domain-error HTTP status. Codegen copies `gen/fixtures/challenge` (notes with `challenge`, `Challenged` on `note_create`,
+//// and `[Workers, Lambda]`).
+//// Entry verification (`http.mjs`) runs in `yumemi_016_b8_check.mjs` against fake spec and siteverify.
 
 import gleam/list
 import gleam/string
@@ -24,7 +24,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b8_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 診断の文, 書いた file の (道, 字))。
+/// Copies `from`, applies `edits`, and runs codegen, returning (exit_code, diagnostic_text, written_files).
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -54,7 +54,7 @@ fn clause_70(lines: List(String)) -> List(String) {
   list.filter(lines, fn(line) { string.contains(line, "(article 70)") })
 }
 
-/// 子の node の出力が 1 件以上の ok を持ち、NG を持たない。
+/// Verifies child node output contains at least one ok line and no NG lines.
 fn all_ok(which: String) {
   let text = check(which)
   #(which, string.contains(text, "ok ")) |> should.equal(#(which, True))
@@ -63,9 +63,9 @@ fn all_ok(which: String) {
   |> should.equal([])
 }
 
-// ── 生成 ──────────────────────────────────────────────────────────────────────
+// -- Codegen --------------------------------------------------------------------
 
-/// `challenge` を宣言した app:止まらず、`http_runtime.mjs` に業者の表、Lambda の env の表と秘密の並びに 2 つの名。
+/// An app declaring `challenge` emits the provider table in `http_runtime.mjs` and both secret names in the Lambda env/secrets tables.
 pub fn challenge_is_generated_test() {
   let #(code, lines, files) = generated(fixture, [])
   #(code, lines) |> should.equal(#(0, []))
@@ -88,7 +88,7 @@ pub fn challenge_is_generated_test() {
     "\"name\": \"CHALLENGE_PROVIDER\",\n      \"kind\": \"vars\"",
   )
   |> should.be_true
-  // 試験用の秘密を認める印(r2)。本番に置かないことを表に書く
+  // Flag permitting test secrets; the generated table marks it as non-production.
   string.contains(
     table,
     "\"name\": \"YUMEMI_CHALLENGE_TEST\",\n      \"kind\": \"vars\",\n      \"by\": \"app\",\n      \"source\": \"the challenge test flag (optional; only 1 accepts the provider's public test secret; do not set it in production)\"",
@@ -101,7 +101,7 @@ pub fn challenge_is_generated_test() {
   |> should.be_true
 }
 
-/// commit した fixture の生成物は、生成し直した字と 1 字も違わない。
+/// Committed fixture output matches regenerated output byte-for-byte.
 pub fn regenerated_fixture_matches_test() {
   let #(_, _, files) = generated(fixture, [])
   list.each(
@@ -116,7 +116,7 @@ pub fn regenerated_fixture_matches_test() {
   )
 }
 
-/// 宣言しない app(notes)の `http_runtime.mjs` は業者の表を持たない。Lambda の app(lambda_target)の env の表に試験の印の行は無い。
+/// Apps without `challenge` (`notes`) omit the provider table; `lambda_target` omits the test-secret flag row.
 pub fn undeclared_app_has_no_challenge_test() {
   let #(_, _, files) = generated("gen/fixtures/lambda_target", [])
   let table = text_of(files, "src/gen/targets.json")
@@ -130,7 +130,7 @@ pub fn undeclared_app_has_no_challenge_test() {
   http |> should.equal(committed)
 }
 
-// ── 第 70 条 ────────────────────────────────────────────────────────────────
+// -- Article 70 ----------------------------------------------------------------
 
 const server = "src/server.gleam"
 
@@ -141,7 +141,7 @@ const declared =
 
 const required = "[Challenged(action: \"note_create\")]"
 
-/// 要件 `Challenged` は業者の宣言 `challenge` を要する。
+/// `Challenged` requires a `challenge` provider declaration.
 pub fn challenged_needs_a_challenge_test() {
   let #(code, lines, _) =
     generated(fixture, [
@@ -158,7 +158,7 @@ pub fn challenged_needs_a_challenge_test() {
   ])
 }
 
-/// action は両方の業者の widget に載る字(英数字・_ の 32 字まで)の literal。`-` は Turnstile だけが通すので止める。
+/// `action` must be a literal up to 32 alphanumeric/`_` chars supported by both providers (`-` is rejected since only Turnstile allows it).
 pub fn challenged_action_shape_test() {
   let #(code, lines, _) =
     generated(fixture, [
@@ -208,7 +208,7 @@ pub fn challenged_action_shape_test() {
   code |> should.equal(0)
 }
 
-/// token は本文で運ぶので、読みの Service には置けない。
+/// `Challenged` cannot be placed on read Services because the token travels in the request body.
 pub fn challenged_read_service_stops_test() {
   let #(code, lines, _) =
     generated(fixture, [
@@ -230,7 +230,7 @@ pub fn challenged_read_service_stops_test() {
   ])
 }
 
-/// `field` は Args の欄と重ならず、[a-z_][a-z0-9_]* の名。
+/// `field` must not collide with Args fields and must match `[a-z_][a-z0-9_]*`.
 pub fn challenge_field_test() {
   let #(code, lines, _) =
     generated(fixture, [
@@ -252,7 +252,7 @@ pub fn challenge_field_test() {
   ])
 }
 
-// ── 入口(子の node)────────────────────────────────────────────────────────
+// -- Entry verification (child node) --------------------------------------------
 
 pub fn siteverify_passes_and_refuses_test() {
   all_ok("pass")

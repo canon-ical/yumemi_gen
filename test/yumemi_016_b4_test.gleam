@@ -1,6 +1,6 @@
-//// 0.16.0 B4 ── gear の中の file の解けない相対の import を第 86 条で止める(G3 のゲート 2 の P1-2)。`InObject` の止めと
-//// 第 60 条(`durable_objects`)の test は 0.18.0 で語ごと消えた(第 60 条は欠番)。宣言しない fixture の生成物が基点と
-//// 1 字も変わらないことは便の results(`build/b4-golden-diff.txt`)。
+//// Rejects unresolvable relative imports inside gears via article 86.
+//// Tests for `InObject` and article 60 (`durable_objects`) were removed along with those constructs (article 60 is unused).
+//// Fixtures that do not declare gears produce unchanged generated output.
 
 import gleam/list
 import gleam/string
@@ -25,7 +25,7 @@ const anchor = "pub const attached"
 
 // ── storage ──────────────────────────────────────────────────────────────────
 
-/// `fixture` の写しの `src/server.gleam` に `decl` を足して生成した返り。
+/// Copies `fixture`, appends `decl` to `src/server.gleam`, and runs codegen.
 fn generated_with(
   fixture: String,
   decl: String,
@@ -42,7 +42,7 @@ fn generated_with(
   }
 }
 
-/// `storage` は今までどおり読む。`InSchema` の Entity の verb の SQL も出る
+/// `storage` continues to parse as before; verb SQL for `InSchema` entities is emitted.
 pub fn storage_without_in_object_still_generates_test() {
   let assert Ok(#(files, notes)) =
     generated_with(
@@ -54,7 +54,7 @@ pub fn storage_without_in_object_still_generates_test() {
   list.contains(files, "db/queries/verb/create_tag.sql") |> should.be_true
 }
 
-// ── 第 86 条:解けない相対の import(G3 のゲート 2 の P1-2)─────────────────────────────
+// -- Article 86: unresolvable relative imports ---------------------------------
 
 const base = "build/b4"
 
@@ -66,7 +66,7 @@ fn put(path: String, text: String) -> Nil {
   Nil
 }
 
-/// gear `g` 1 つ(`build/b4/<case>/g`、lock 無し)。返りは gear の dir。
+/// Creates a single gear `g` at `build/b4/<case>/g` without a lock file and returns its directory.
 fn lone_gear(case_: String, yumemi: String, files: List(#(String, String))) {
   let dir = base <> "/" <> case_
   let _ = simplifile.delete(dir)
@@ -90,7 +90,7 @@ fn lines(notes: List(Note)) -> List(String) {
 const unresolved_tail =
   "does not resolve to a file in the gear (a path with ? or #, a path without an extension, or a file that is not there) (article 86) — an import that does not resolve cannot be traced, so it cannot be told whether it leaves the per-target module; import a file in the gear by its path with the extension and without ? or # (a Gleam module is <path>.mjs)"
 
-/// `?`・`#` の付いた道、拡張子の無い道、在らない file は、どれも第 86 条で止まる(node は `./w.mjs?v=1` を w.mjs と読む)
+/// Paths with `?`/`#` queries, missing extensions, or nonexistent files all trigger article 86.
 pub fn unresolvable_relative_imports_stop_test() {
   let dir =
     lone_gear("unresolved", two_modules, [
@@ -116,7 +116,7 @@ pub fn unresolvable_relative_imports_stop_test() {
   ])
 }
 
-/// 指し先に依らない file の import と、Gleam の `@external` の道も同じ。動的な import も字の literal なら見る
+/// Target-independent imports, Gleam `@external` paths, and literal dynamic imports are checked the same way.
 pub fn unresolvable_imports_in_shared_files_and_externals_stop_test() {
   let dir =
     lone_gear("unresolved_shared", two_modules, [
@@ -141,8 +141,8 @@ pub fn unresolvable_imports_in_shared_files_and_externals_stop_test() {
   ])
 }
 
-/// 解ける道(gear の中の file、Gleam の module の `.mjs`、gear の build の `gleam.mjs`)と gear の外の道は第 86 条に掛けない
-/// (gear の外は第 56 条が見る)
+/// Resolvable paths (files inside the gear, Gleam `.mjs` modules, gear build `gleam.mjs`) and paths outside the gear
+/// are not flagged by article 86 (external imports are covered by article 56).
 pub fn resolvable_imports_pass_test() {
   let dir =
     lone_gear("resolved", two_modules, [
@@ -159,7 +159,7 @@ pub fn resolvable_imports_pass_test() {
   gear.gear_check(dir) |> lines |> should.equal([])
 }
 
-/// 指し先ごとの module が 1 つの gear は辿らない(どの file もその指し先の殻にしか入らない)── G3 の決めのまま
+/// Gears with only a single target-specific module are not traversed (every file only enters that target's shell).
 pub fn one_target_module_gear_is_not_traced_test() {
   let dir =
     lone_gear("unresolved_one", "\n[yumemi.targets.workers]\nmodule = \"w\"\n", [

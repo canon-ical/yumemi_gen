@@ -1,46 +1,44 @@
-// yumemi-016-b6(0.16.0 B6)── 回数の天井(`quotas`)と数えの 1 文(`framework/counter_take`)、Lambda の `limit`。
-// `yumemi_016_b6_test_ffi.mjs` が `node test/yumemi_016_b6_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。
-// DB は偽の `run`(`framework/counter_take` を (name, key, window_start) の表で数える)。
-// `party`:session の party の鍵で数え、上限を超えた要求は 429 `quota_exceeded`(本文に `quota` と `reason: exhausted`)。
-//   同じ天井の 2 つの Service は 1 つの数え。
-// `browser`:party の無い要求は browser の印の鍵と上限。party も印も無い要求(`reason: unidentified`)・上限 0
-//   (`reason: exhausted`)は数えずに 429。
-// `day`:暦日の窓は `zone` の 0 時で替わる(Asia/Tokyo の 0 時の前後、UTC、夏時刻の在る時刻帯)。
-// `order`:数えは Service の前で Service の transaction の外。Service が 5xx で終わった要求は数えを 1 戻し、業務の失敗(4xx)は
-//   戻さない。冪等キーの要求が 5xx の後に同じ鍵で送り直されても二重に数えない。送り直し(記録の応答)・通らない要求(400)は
-//   数えない。天井の外の Service と、`quotas` の無い spec は数えの 1 文を書かない。
-// `lambda`:Lambda の `limit` は 1 分の窓で `count` を呼び、上限の内か。分が替われば数え直し。`count` が無ければ投げる。
-//   API key の入口は鍵が引けてから数える(知らない鍵は数えずに 401)。
-// `sweep`:古い窓の掃除は窓の始まりが 2 日より前の行。
+// Tests rate-limit quotas (`quotas`), the counter statement (`framework/counter_take`), and Lambda `limit`.
+// Invoked by `yumemi_016_b6_test_ffi.mjs` as `node test/yumemi_016_b6_check.mjs <which>`, printing one ok / NG line per check.
+// Uses a fake `run` implementing `framework/counter_take` keyed by (name, key, window_start).
+// `party`: counts by session party key; requests over the limit return 429 `quota_exceeded` (with `quota` and `reason: exhausted`).
+//   Two Services sharing a quota share one counter.
+// `browser`: anonymous requests use the browser mark key and limit. Missing party and mark (`reason: unidentified`) or limit 0
+//   (`reason: exhausted`) return 429 without incrementing.
+// `day`: calendar-day windows reset at midnight in `zone` (Asia/Tokyo boundary, UTC, and DST transitions).
+// `order`: counting runs before the Service, outside its transaction. 5xx errors refund 1 count; business errors (4xx) do not.
+//   Idempotent retries after a 5xx are not double-counted; replays and 400 decode errors are not counted.
+//   Services outside quotas and specs without `quotas` emit no counter statements.
+// `lambda`: Lambda `limit` calls `count` on a 1-minute window; missing `count` throws.
+//   API key entries count only after resolving a valid key (unknown keys return 401 without counting).
+// `sweep`: removes counter windows that started more than 2 days ago.
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
+const { Outcome$Fail } = await import("../build/dev/javascript/yumemi/yumemi/step.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { target } = await import("../build/dev/javascript/yumemi/yumemi/server/target.mjs");
 const { dayStart, minuteStart, takeCount } = await import("../build/dev/javascript/yumemi/yumemi/server/counter.mjs");
 const { sweepCounters, counterRetentionDays } = await import("../build/dev/javascript/yumemi/yumemi/server/cron.mjs");
 const { lambda } = await import("../build/dev/javascript/yumemi/yumemi/server/target/lambda.mjs");
 
-class Ok { constructor(value) { this[0] = value; } }
-class Er { constructor(value) { this[0] = value; } }
-class Fail { constructor(value) { this[0] = value; } }
-class Accepted {}
-class Args { constructor(...fields) { this.fields = fields; } }
+const Args$Args = (...fields) => ({ fields });
 const c = {
-  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), None: class {}, Some: class {}, toList: (items) => items,
+  tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), toList: (items) => items,
   checked: (value) => value, scalar: {}, parse: (_scalar, value) => value, encode: (value) => value ?? null,
 };
 const allow = [{ who: { tag: "anyone" }, at: { tag: "any_phase" }, owner: { tag: "no_owner" } }];
 const record = (name, method, effect) => ({
   name, method, path: "/api/" + name, args: method === "GET" ? [] : [["title", ["text"]]],
-  module: { Args, effect: { tag: effect }, service: { allow }, requires: [] },
+  module: { Args$Args, effect: { tag: effect }, service: { allow }, requires: [] },
 });
 const list = record("note_list", "GET", "read");
 const read = record("note_read", "GET", "read");
 const create = record("note_create", "POST", "write");
 const edit = record("note_edit", "POST", "write");
 const entry = { name: "api", prefix: "/api", credential: null };
-// fixture `gen/fixtures/quota` の `quotas` と同じ表
+// Same quota table as fixture `gen/fixtures/quota`.
 const quotas = [
   { name: "search", services: ["note_list", "note_read"], party: 3, browser: 2, zone: "Asia/Tokyo" },
   { name: "post", services: ["note_create"], party: 1, browser: 0, zone: "Asia/Tokyo" },
@@ -51,7 +49,7 @@ const targetWith = () => target({
   outbox: null, limit: async () => true, signal: null, app: null, assets: null,
 }, undefined);
 
-// 偽の DB:`framework/counter_take` だけを数える。呼びの順(`events`)に Service の呼び(`invoke`)も積む
+// Fake DB counting only `framework/counter_take`, recording event order including Service invocations.
 function database() {
   const rows = new Map();
   const events = [];
@@ -77,13 +75,12 @@ function database() {
 
 function build(dbx, extra = {}, outcome = () => [{ done: true }]) {
   const runtime = {
-    step: { Fail, Accepted },
     run: dbx.run,
     invoke: async (s) => { dbx.events.push({ name: "invoke", service: s.record.name }); return outcome(s); },
     resolveSession: async () => null,
   };
   return http({
-    c, registry: [list, read, create, edit], attached: [], Ok, Error: Er, hosts: { api: "API_HOST" }, runtime, roles: {}, ports: {},
+    c, registry: [list, read, create, edit], attached: [], hosts: { api: "API_HOST" }, runtime, roles: {}, ports: {},
     accepted: {}, args: {}, modules: {}, phaseGates: {}, quotas, ...extra,
   });
 }
@@ -95,7 +92,7 @@ async function send(h, { rec = list, party = null, browser = null, at = "2026-11
     hosts: ["api.app.test"], at, db: { marker: "db" }, resolved: party ? { party } : null, browser: browser ? { id: browser, claims: {}, declared: {} } : null };
   for (const stage of [h.decode, h.judge]) {
     const passed = await stage(s);
-    if (passed instanceof Er) return { status: passed[0].status, body: null };
+    if (!Result$isOk(passed)) return { status: Result$Error$0(passed).status, body: null };
   }
   const value = await h.execute(s);
   const text = await value.text();
@@ -140,13 +137,13 @@ async function browser() {
 }
 
 async function day() {
-  // JST 23:59:59.999 と翌 00:00:00.000
+  // JST 23:59:59.999 and the following 00:00:00.000.
   const late = Date.parse("2026-11-12T14:59:59.999Z");
   const next = Date.parse("2026-11-12T15:00:00.000Z");
   check("day: Asia/Tokyo 23:59:59.999 is the 12th's window", dayStart(late, "Asia/Tokyo") === "2026-11-11T15:00:00.000Z", dayStart(late, "Asia/Tokyo"));
   check("day: Asia/Tokyo 00:00 is the 13th's window", dayStart(next, "Asia/Tokyo") === "2026-11-12T15:00:00.000Z", dayStart(next, "Asia/Tokyo"));
   check("day: the Tokyo day is not the UTC day", dayStart(late, "UTC") === "2026-11-12T00:00:00.000Z" && dayStart(Date.parse("2026-11-12T00:30:00Z"), "Asia/Tokyo") === "2026-11-11T15:00:00.000Z");
-  // 夏時刻の在る時刻帯:America/New_York の 2026-03-08(02:00 に 1 時間進む)と 11-01(02:00 に 1 時間戻る)
+  // DST timezone: America/New_York on 2026-03-08 (spring forward at 02:00) and 11-01 (fall back at 02:00).
   check("day: New York before and after the spring change keeps the local midnight", dayStart(Date.parse("2026-03-08T12:00:00Z"), "America/New_York") === "2026-03-08T05:00:00.000Z" && dayStart(Date.parse("2026-03-09T03:59:00Z"), "America/New_York") === "2026-03-08T05:00:00.000Z" && dayStart(Date.parse("2026-03-09T04:00:00Z"), "America/New_York") === "2026-03-09T04:00:00.000Z");
   check("day: New York on the autumn change day starts at local midnight (EDT)", dayStart(Date.parse("2026-11-01T23:00:00Z"), "America/New_York") === "2026-11-01T04:00:00.000Z" && dayStart(Date.parse("2026-11-02T05:00:00Z"), "America/New_York") === "2026-11-02T05:00:00.000Z");
   const dbx = database();
@@ -161,31 +158,31 @@ async function day() {
 }
 
 async function order() {
-  // 数えは Service の前で、同じ db の autocommit の 1 文(transaction の中ではない)
+  // Count executes before the Service as a standalone autocommit statement on the same db (outside the transaction).
   let dbx = database();
   let h = build(dbx);
   await send(h, { party: "p-1" });
   check("order: one count, then the Service", JSON.stringify(dbx.events.map((e) => e.name)) === JSON.stringify(["framework/counter_take", "invoke"]) && dbx.events[0].db.marker === "db", dbx.events);
-  // Service が 5xx で落ちたら数えを 1 戻す(一時の失敗で人の 1 日を潰さない)
+  // Refund 1 count when the Service fails with 5xx so transient errors do not consume the user's daily quota.
   dbx = database();
   h = build(dbx, {}, () => { throw new Error("boom"); });
-  // 落ちた Service の 503 は log の 1 行(request.unavailable)を出す ── 子の stderr を汚さないよう受けて捨てる
+  // Capture `request.unavailable` logs so the child stderr stays clean.
   const quiet = console.error;
   console.error = () => {};
   let failed;
   try { failed = await send(h, { party: "p-1" }); } finally { console.error = quiet; }
   check("order: a Service failing with 5xx gives its count back (one counter_give after the Service)", failed.status === 503 && dbx.rows.get("quota:search|p:p-1|2026-11-11T15:00:00.000Z") === 0 && JSON.stringify(dbx.events.map((e) => e.name)) === JSON.stringify(["framework/counter_take", "invoke", "framework/counter_give"]) && JSON.stringify(dbx.events[2].params) === JSON.stringify(dbx.events[0].params), [failed, dbx.events]);
-  // connector の失敗(503 upstream_unavailable)も戻す
+  // Also refund on connector failures (503 upstream_unavailable).
   dbx = database();
   h = build(dbx, {}, () => { throw Object.assign(new Error("upstream_unavailable"), { status: 503, connector: "mail" }); });
   const connector = await send(h, { party: "p-1" });
   check("order: a connector failure (503) gives its count back", connector.status === 503 && dbx.rows.get("quota:search|p:p-1|2026-11-11T15:00:00.000Z") === 0, [connector, dbx.events]);
-  // 業務の失敗(4xx)は戻さない ── 落ちる要求を只にしない
+  // Do not refund on business failures (4xx).
   dbx = database();
-  h = build(dbx, {}, () => new Fail("not_found"));
+  h = build(dbx, {}, () => Outcome$Fail("not_found"));
   const business = await send(h, { party: "p-1" });
   check("order: a business failure (4xx) keeps its count", business.status >= 400 && business.status < 500 && dbx.rows.get("quota:search|p:p-1|2026-11-11T15:00:00.000Z") === 1 && !dbx.events.some((e) => e.name === "framework/counter_give"), [business, dbx.events]);
-  // 戻しの 1 文が落ちても応答は 503 のまま(log の 1 行)
+  // A failing refund still returns 503 and logs one line.
   dbx = database();
   const giveDown = async (db, name, params) => { if (name === "framework/counter_give") throw new Error("db down"); return dbx.run(db, name, params); };
   h = build({ ...dbx, run: giveDown }, {}, () => { throw new Error("boom"); });
@@ -194,7 +191,7 @@ async function order() {
   let unreturned;
   try { unreturned = await send(h, { party: "p-1" }); } finally { console.error = quiet; }
   check("order: a failing give back keeps the 503 and logs quota.give_failed", unreturned.status === 503 && logged.some((line) => String(line).includes('"quota.give_failed"')), [unreturned, logged]);
-  // 天井の外の Service・quotas の無い spec は数えない
+  // Services outside quotas and specs without quotas are never counted.
   dbx = database();
   h = build(dbx);
   const unlisted = await send(h, { rec: edit, party: "p-1" });
@@ -203,7 +200,7 @@ async function order() {
   h = build(dbx, { quotas: undefined });
   const plain = await send(h, {});
   check("order: a spec without quotas never counts (no party, no mark still passes)", plain.status === 200 && dbx.takes().length === 0, [plain, dbx.events]);
-  // 送り直し(記録の応答)は数えない。decode で落ちる要求も数えない
+  // Replays (cached idempotent responses) and decode failures are not counted.
   dbx = database();
   const stored = { request_hash: null, result: null };
   const replayRun = async (db, name, params) => {
@@ -216,14 +213,14 @@ async function order() {
   const sendKeyed = async () => {
     const request = new Request("https://api.app.test" + create.path, { method: "POST", headers: { "content-type": "application/json", ...key }, body: JSON.stringify({ title: "t" }) });
     const s = { request, url: new URL(request.url), target: keyTarget, trace: [], setCookies: [], pathArgs: {}, entry, record: create, hosts: ["api.app.test"], at: "2026-11-12T03:00:00.000Z", db: {}, resolved: { party: "p-9" }, browser: null };
-    for (const stage of [h.decode, h.judge]) { const passed = await stage(s); if (passed instanceof Er) return { status: passed[0].status }; }
+    for (const stage of [h.decode, h.judge]) { const passed = await stage(s); if (!Result$isOk(passed)) return { status: Result$Error$0(passed).status }; }
     const value = await h.execute(s);
     return { status: value.status, replayed: value.headers.get("idempotency-replayed") };
   };
   const firstKeyed = await sendKeyed();
   const replay = await sendKeyed();
   check("order: a replay of the same Idempotency-Key returns the record without a count (post: party 1)", firstKeyed.status === 200 && replay.status === 200 && dbx.takes().length === 1, [firstKeyed, replay, dbx.takes().length]);
-  // 5xx で落ちた冪等キーの要求(記録は残らない)を同じ鍵で送り直す:party: 1 の post でも通り、数えは 1
+  // Retrying an idempotent request after a 5xx (no record stored) still succeeds for party: 1 and counts once.
   dbx = database();
   stored.request_hash = null;
   stored.result = null;
@@ -257,7 +254,7 @@ async function lambdaLimit() {
   };
   let t;
   const app = { fetch: async (_request, target) => { t = target; return new Response(""); }, deliver: async () => ({ retry: [] }), scheduled: async () => {} };
-  // 元の host は CloudFront の秘密の header が合うときだけ信じる(合わなければ殻が 403 で、app に届かない)
+  // Only trust x-forwarded-host when the CloudFront origin secret header matches (otherwise the shell returns 403).
   const event = { version: "2.0", routeKey: "$default", rawPath: "/api/notes", rawQueryString: "", headers: { host: "fn.lambda-url.test", "x-forwarded-host": "api.app.test", "x-yumemi-origin-secret": "origin-secret-0123456789" }, requestContext: { http: { method: "GET", path: "/api/notes", protocol: "HTTP/1.1", sourceIp: "203.0.113.1" }, domainName: "fn.lambda-url.test" }, isBase64Encoded: false };
   const env = { DATABASE_URL: "postgres://x", YUMEMI_ORIGIN_SECRET: "origin-secret-0123456789" };
   await lambda(app, { env, now: () => now, count, awslambda: null, log: () => {} })(event, {});
@@ -277,23 +274,23 @@ async function lambdaLimit() {
   thrown = null;
   try { await t.limit("api_key", "digest-1", 2); } catch (error) { thrown = error; }
   check("lambda: a failing count throws (the entry makes it 503 rate_limit)", thrown?.message === "db down", thrown);
-  // API key の入口は鍵が引けてから数える:知らない鍵は何本流しても 401 で行が増えず、引けた鍵は limit:api_key の 1 行
+  // API key entries count only after resolving a valid key: unknown keys return 401 without inserting rows.
   rows.clear();
   seen.length = 0;
   await lambda(app, { env, now: () => now, count, awslambda: null, log: () => {} })(event, {});
   const keyEntry = { name: "api", prefix: "/api", credential: { tag: "api_key", per_minute: 2 } };
   const hk = http({
-    c, registry: [list], attached: [], Ok, Error: Er, hosts: { api: "API_HOST" }, roles: {}, ports: {}, accepted: {}, args: {}, modules: {}, phaseGates: {},
+    c, registry: [list], attached: [], hosts: { api: "API_HOST" }, roles: {}, ports: {}, accepted: {}, args: {}, modules: {}, phaseGates: {},
     entryCredential: (e) => e.credential, apiKeyPattern: "[a-z0-9_]{8,64}",
     runtime: {
-      step: { Fail, Accepted }, run: async () => [], invoke: async () => [], resolveSession: async () => null,
+      run: async () => [], invoke: async () => [], resolveSession: async () => null,
       apiKeyHmac: async (_t, raw) => "d:" + raw, resolveApiKey: async (_db, digest) => (digest === "d:key_known_0001" ? { id: "k-1", party: "p-1" } : null),
     },
   });
   const ask = async (raw) => {
     const request = new Request("https://api.app.test/api/note_list", { headers: { authorization: "Bearer " + raw } });
     const s = { request, url: new URL(request.url), target: t, trace: [], setCookies: [], cookies: {}, pathArgs: {}, entry: keyEntry, record: list, hosts: ["api.app.test"], at: new Date(now).toISOString(), db: {} };
-    for (const stage of [hk.admit, hk.resolve]) { const passed = await stage(s); if (passed instanceof Er) return passed[0].status; }
+    for (const stage of [hk.admit, hk.resolve]) { const passed = await stage(s); if (!Result$isOk(passed)) return Result$Error$0(passed).status; }
     return 200;
   };
   const unknown = [];
@@ -302,7 +299,7 @@ async function lambdaLimit() {
   const knownGot = [];
   for (let i = 0; i < 3; i++) knownGot.push(await ask("key_known_0001"));
   check("lambda: a resolved key is counted as limit:api_key and the 3rd is 429", JSON.stringify(knownGot) === "[200,200,429]" && rows.size === 1 && seen.every((x) => x.name === "limit:api_key" && x.key === "d:key_known_0001"), [knownGot, seen]);
-  // takeCount は返りの n を数にして返し、行が無ければ投げる
+  // takeCount converts the returned n to a number and throws if no row is returned.
   const n = await takeCount({ db: {}, run: async (_db, name, params) => (name === "framework/counter_take" && params.length === 3 ? [{ n: "7" }] : []), name: "limit:x", key: "k", window: "w" });
   let missing = null;
   try { await takeCount({ db: {}, run: async () => [], name: "limit:x", key: "k", window: "w" }); } catch (error) { missing = error; }
@@ -313,7 +310,7 @@ async function sweep() {
   const calls = [];
   await sweepCounters({ db: { marker: 1 }, run: async (db, name, params) => { calls.push({ db, name, params }); return []; }, at: "2026-11-12T16:00:00.000Z" });
   check("sweep: deletes windows that started more than 2 days before at", counterRetentionDays === 2 && calls.length === 1 && calls[0].name === "framework/counter_sweep" && calls[0].params[0] === "2026-11-10T16:00:00.000Z", calls);
-  // 今の暦日の窓(どの時刻帯でも始まりは 25 時間の内)は残る
+  // The current calendar day window (at most 25 hours old in any timezone) is newer than the cutoff.
   const at = Date.parse("2026-11-12T16:00:00.000Z");
   const cutoff = Date.parse(calls[0].params[0]);
   const zones = ["Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Tokyo", "America/New_York", "UTC"];

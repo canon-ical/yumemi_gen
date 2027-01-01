@@ -1,27 +1,28 @@
-//// back の束(WGy、0.11.1)── `src/server.gleam` を宣言した app に、`api/src/gen` の宣言から導ける
-//// 部分を書く。framework の固定の JS(`yumemi/server/*.mjs`、yumemi の package に載る)は写さず、
-//// 生成物は表と配線だけを持つ。宣言から導けない業務の行は `hooks` に名を宣言した ★ だけを import する。
+//// Backend generated bundle for apps declaring `src/server.gleam`.
+//// Framework runtime JS (`yumemi/server/*.mjs`) is imported rather than copied;
+//// generated files hold only derived tables and wiring. App-specific logic is
+//// imported only from user-written hooks declared in `hooks`.
 ////
-//// | file | 入力 |
+//// | file | input |
 //// |---|---|
-//// | `src/gen/registry.mjs` | Service の宣言・entry・`server.routes` / `server.aliases`、`folded` は Service の source を生成時に判定 |
-//// | `src/gen/sql.mjs` | app の `db/queries/**` と、この回に生成した SQL のうち app に無い道 |
-//// | `src/gen/subject.gleam` | `subject: True` の Entity |
-//// | `src/gen/key.gleam` | key が値型 1 つの Entity(`new_<entity>()` は key が Uuid のもの) |
-//// | `src/gen/<sum>.mjs` | payload を持つ sum の Property(`entity.visit.Source` -> `source.mjs`) |
-//// | `src/gen/queue_runtime.mjs` | Service が `queue.<kind>` で呼ぶ kind と、その Service の Args / root(kind が無ければ空の口) |
+//// | `src/gen/registry.mjs` | Service declarations, entries, `server.routes` / `server.aliases`; `folded` computed from Service source at codegen time |
+//// | `src/gen/sql.mjs` | App `db/queries/**` plus generated SQL paths not overridden by the app |
+//// | `src/gen/subject.gleam` | Entities with `subject: True` |
+//// | `src/gen/key.gleam` | Entities whose key is a single value type (`new_<entity>()` for `Uuid` keys) |
+//// | `src/gen/<sum>.mjs` | Sum properties with payloads (`entity.visit.Source` -> `source.mjs`) |
+//// | `src/gen/queue_runtime.mjs` | Queue kinds invoked via `queue.<kind>` with Service Args/root (empty stubs if none) |
 //// | `src/gen/cron_runtime.mjs` | `server.cron` |
-//// | `src/gen/shell.mjs` | `server.cron` / gear の `gleam.toml` の `durable_objects`(`server.gear_objects`、0.18.0)(`server.targets` を宣言した app は `build` と `/_yumemi/health` を足す) |
-//// | `src/gen/build.mjs` | `server.targets`(宣言した app だけ。版の印 `{yumemi, input, targets}`) |
-//// | `src/gen/shell.lambda.mjs` | `server.targets` に `Lambda`(`lambda_shell` の字を `emit/lambda` が書く。`targets.json` も同じ) |
-//// | `db/framework/cron_lease.sql` | `server.targets` に `Lambda`(起床の鍵の表、`emit/cron_lease`。SQL の既定 `framework/cron_lease_*` も同じ) |
-//// | `db/framework/system_nonce.sql` | `server.systems` か `server.targets` に `Lambda`(署名付きの HTTP の nonce の表、`emit/system_nonce`。SQL の既定 `framework/system_nonce_take` も同じ) |
-//// | `db/framework/counter.sql` | `server.quotas` か `server.targets` に `Lambda`(数えの窓の表、`emit/counter`。SQL の既定 `framework/counter_*` も同じ) |
-//// | `src/gen/attached.mjs` | `server.attached`(入口の検査が registry と並べて引く) |
-//// | `src/gen/codec.mjs` | Entity と値型(`emit/codec`) |
-//// | `src/gen/names.mjs` | 型の名の表に足す module の一覧 `modules`(registry が `named(...modules)` で足す)。Entity・Service・collection・`entry` から import で届く app の module と、この回に書く `src/gen/**/*.gleam` |
-//// | `src/gen/operations_ffi.mjs` | with の逆向き矢印(root の子の List) |
-//// | `src/gen/entry/{auth,queue,system}.gleam` | framework の session / outbox の契約(固定) |
+//// | `src/gen/shell.mjs` | `server.cron` / gear `durable_objects` (`server.gear_objects`; adds `build` and `/_yumemi/health` when `server.targets` is declared) |
+//// | `src/gen/build.mjs` | `server.targets` (version stamp `{yumemi, input, targets}`) |
+//// | `src/gen/shell.lambda.mjs` | `Lambda` in `server.targets` (`emit/lambda` writes `lambda_shell` and `targets.json`) |
+//// | `db/framework/cron_lease.sql` | `Lambda` in `server.targets` (wake-lease table and `framework/cron_lease_*` SQL defaults) |
+//// | `db/framework/system_nonce.sql` | `server.systems` or `Lambda` in `server.targets` (signed HTTP nonce table and SQL default) |
+//// | `db/framework/counter.sql` | `server.quotas` or `Lambda` in `server.targets` (rate/quota counter table and SQL defaults) |
+//// | `src/gen/attached.mjs` | `server.attached` (consulted alongside registry by entry routing/checks) |
+//// | `src/gen/codec.mjs` | Entities and value types (`emit/codec`) |
+//// | `src/gen/names.mjs` | Module list `modules` registered via `named(...modules)` (reachable app modules plus generated `src/gen/**/*.gleam`) |
+//// | `src/gen/operations_ffi.mjs` | Reverse `with` arrows (root child lists) |
+//// | `src/gen/entry/{auth,queue,system}.gleam` | Fixed session/outbox contracts from the framework |
 
 import glance
 import gleam/int
@@ -74,14 +75,14 @@ const framework = "../../yumemi/yumemi/server/"
 
 const auth_client = "../../yumemi_auth/yumemi_auth/client/"
 
-/// 版の印(`src/gen/build.mjs` の `yumemi`)に書く yumemi の版。`gleam.toml` の version と揃える(publish の便が上げる)
+/// `yumemi` version stamped into `src/gen/build.mjs` (kept in sync with `gleam.toml`).
 const release = "0.16.0"
 
 pub type Output {
   Output(files: List(File), notes: List(stop.Note))
 }
 
-/// `app_queries` は app の `db/queries/**`(道は `.sql` 無し)、`generated` はこの回の生成物全部。
+/// `app_queries` lists `db/queries/**` paths (without `.sql`); `generated` contains all outputs from this run.
 pub fn emit(
   app: App,
   units: List(Unit),
@@ -198,11 +199,10 @@ pub fn emit(
   }
 }
 
-/// root の Entity を持つ Service は root を `db/queries/<name>/root.sql` の 1 文で読む。無ければ実行時に 503
-/// (`sql: null` の root に Entity の値が無い)なので、生成で Service 名を出して止める(0.11.5、exit 3)。
-/// root を別の道で作る Service は止めない:★ の口で応える Service(hook `service_<name>`、DO の器の port)と、
-/// root の 1 文を持つ Service から queue で呼ばれる consumer(その base の root を借りる、`consumer_of`)。
-/// `Rootless` と Entity の無い root(`Carried` だけ)は root の 1 文を持たないので対象の外。
+/// Services with a root Entity load it from `db/queries/<name>/root.sql`. Missing SQL causes
+/// exit 3 at codegen time instead of a runtime 503. Exempt: services implemented via a
+/// `service_<name>` hook (or DO port), queue consumers borrowing their producer's root,
+/// `Rootless` services, and `Carried`-only roots without an Entity.
 fn root_sql_notes(
   app: App,
   units: List(Unit),
@@ -255,7 +255,7 @@ pub fn back_hash(units: List(Unit), hashes: hash.Hashes) -> String {
   digest.short(hash.entry(hashes) <> hashes.entities <> server)
 }
 
-/// back の JS は api の既存の頭(`////`、Gleam の生成物と同じ 4 本)に揃える。
+/// Match the four-slash `////` header style used by generated Gleam files.
 fn js_header(source: String, input: String) -> String {
   "//// GENERATED from "
   <> source
@@ -306,8 +306,8 @@ type Pair {
   Pair(method: String, path: String, credential: Option(String))
 }
 
-/// Service の (method, path)。上書き → Session の入口の導出 → ApiKey の入口の導出、の順。
-/// 口が無ければ None(queue・cron・Service からの呼び出しだけの Service)。
+/// Service `(method, path)`: explicit override, then Session entry derivation, then ApiKey entry derivation.
+/// Returns `None` for non-HTTP Services (queue, cron, or internal calls only).
 fn pair_of(
   app: App,
   routes: List(entry.Route),
@@ -333,8 +333,8 @@ fn pair_of(
   }
 }
 
-/// Session の入口どうしで口が違う(prefix の違う面)Service は、先頭の面の口を本体の行に、残りの面の口を
-/// `<service>_<入口>` の別名の行(`target` が本体)にする。面の prefix が全部 `/api` で当たらない。
+/// When a Service has distinct paths across Session entries (different prefixes), the first face's
+/// path is the primary row and the rest become `<service>_<entry>` alias rows pointing at `target`.
 fn face_aliases(
   app: App,
   routes: List(entry.Route),
@@ -399,7 +399,7 @@ fn folded_of(units: List(Unit), service: Service) -> String {
   }
 }
 
-/// 面を 1 つだけ宣言した Service は、その入口の外で検査 7 が 403 にする(`entry`)。
+/// Services restricted to a single face emit `entry`, causing check 7 to return 403 outside that entry.
 fn only_entry(app: App, service: Service) -> Option(String) {
   case service.faces_declared, service.faces {
     True, [face] ->
@@ -410,10 +410,9 @@ fn only_entry(app: App, service: Service) -> Option(String) {
   }
 }
 
-/// 面を 2 つ以上、入口の全部でなく宣言した Service は、許す入口の集合の外で検査 7 が 403 にする(`entries`、
-/// 0.11.5)。付けるのは、この Service の行(本体・面の別名・`server.aliases`)に検査 2 で当たりうる入口 ──
-/// 媒体(Session / ApiKey)が合い、ReadOnly の入口なら Read の Service ── が面の外に残るときだけ。当たりうる入口を
-/// 全部面に持つ Service(4 面の app で 4 面全部)は何も付けない。面 1 つは今までどおり `entry`。
+/// Services restricted to a subset of >= 2 faces emit `entries` when at least one eligible entry
+/// (matching Session/ApiKey medium and ReadOnly compatibility) remains outside the declared faces.
+/// Services accessible from every eligible entry emit nothing.
 fn entry_field(app: App, service: Service, pair: Option(Pair)) -> String {
   let named =
     list.filter(app.entries, fn(entry) {
@@ -421,7 +420,7 @@ fn entry_field(app: App, service: Service, pair: Option(Pair)) -> String {
     })
   case only_entry(app, service), service.faces_declared, named {
     Some(name), _, _ -> ", entry: " <> quoted(name)
-    // 同じ面を重ねた宣言(`[Admin, Admin]`)は面 1 つと同じ
+    // Duplicate face entries (e.g. `[Admin, Admin]`) collapse to a single face.
     None, True, [only] -> ", entry: " <> quoted(only.name)
     None, True, [_, _, ..] -> {
       let aliased =
@@ -591,16 +590,16 @@ fn registry_text(app: App, units: List(Unit), input: String) -> String {
   <> "];\n\n"
   <> "export const byName = Object.fromEntries(registry.filter((record) => !record.target && record.module).map((record) => [record.name, record]));\n\n"
   <> live_text(app, services)
-  <> "for (const record of registry) if(record.module) validateWho([...record.module.service.allow]);\n"
+  <> "for (const record of registry) if(record.module) validateWho(record.module.service.allow);\n"
 }
 
-/// 型の名の表(0.16.0、yumemi-016-r0)。runtime の `tag`(`yumemi/server/codec.mjs`)は値の class を module の export の
-/// 名で引く ── `constructor.name` は束ね方(esbuild の `--minify`)で変わるので読まない。ここに並べるのは構成子を持つ
-/// 型を宣言する module だけで、`names.mjs` が `modules` の一覧で export し、registry がそれを `named(...modules)` で表に足す
-/// (名を使わない `import './names.mjs'` は `"sideEffects": false` の束で落とされるので、export を使う)。
-/// - app の module:Entity・Service・collection・`entry` から import で届くもの(届かない module は import しない ──
-///   束に今まで無かった module(`cloudflare:workers` を読む ★ ほか)を引き込まない)
-/// - この回に書く `src/gen/**/*.gleam`。`src/gen/entry/` は除く(`http_runtime.mjs` を経て registry に戻る循環になる)
+/// Type-name registry (`src/gen/names.mjs`). Runtime `tag` (`yumemi/server/codec.mjs`) resolves
+/// value classes by module export name rather than `constructor.name` (which minifiers mangle).
+/// Only modules declaring custom types with constructors are exported and passed to `named(...modules)`
+/// so tree-shakers with `"sideEffects": false` cannot drop them.
+/// Includes app modules reachable via imports from Entities, Services, collections, and entries
+/// (avoiding pulling unrelated runtime-specific modules into the bundle), plus generated
+/// `src/gen/**/*.gleam` except `src/gen/entry/` (which would cycle back through `http_runtime.mjs`).
 fn names_text(
   app: App,
   units: List(Unit),
@@ -638,7 +637,7 @@ fn names_text(
     list.append(app_modules, gen_modules)
     |> list.unique
     |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
-  // `$` は Gleam の module の名に現れないので、`named` とも module どうしとも重ならない
+  // `$` never appears in Gleam module names, preventing collisions with `named` or other aliases.
   let alias = fn(module: String) { "$" <> string.replace(module, "/", "$") }
   js_header(
     "imports of entity / service / entry.gleam and the types of src/gen",
@@ -654,7 +653,7 @@ fn names_text(
   <> "];\n"
 }
 
-/// `src/gen/names.mjs` から見た module の道。
+/// Relative module path as seen from `src/gen/names.mjs`.
 fn from_gen(module: String) -> String {
   case string.starts_with(module, "gen/") {
     True -> "./" <> string.drop_start(module, 4) <> ".mjs"
@@ -662,7 +661,7 @@ fn from_gen(module: String) -> String {
   }
 }
 
-/// `roots` から import で届く app の module(`units` に在るもの)。
+/// App modules (present in `units`) reachable by imports from `roots`.
 fn reachable(
   units: List(Unit),
   roots: List(String),
@@ -695,7 +694,7 @@ fn constructed(types: List(glance.Definition(glance.CustomType))) -> Bool {
   list.any(types, fn(definition) { definition.definition.variants != [] })
 }
 
-/// 生成した Gleam の字に、構成子を持つ型の宣言(`pub type X {` の行)が在るか。
+/// Return true if generated Gleam source declares a custom type (`pub type X {`).
 fn declares_constructors(text: String) -> Bool {
   string.split(text, "\n")
   |> list.any(fn(line) {
@@ -707,10 +706,9 @@ fn declares_constructors(text: String) -> Bool {
   })
 }
 
-/// 合図の宛先の表(0.14)。root の Entity を持つ Service -> [Entity の名, root の行の id の列]。読みは札の宛先、書きは
-/// commit の後の合図の宛先(`yumemi/server/live.mjs`)。★ は宛先を書かない ── 読みと書きの root が同じ Entity なら
-/// 同じ宛先になる。読みの行は、どこかの面の Page で `Live` に置かれた Block の読み(`app.server.live_reads`)だけ
-/// (0.14.1)── 表に無い読みは札を返さない。書きの行は root の Entity を持つ書き全部。
+/// Live-signal target table: maps root-Entity Services to `[entityName, rootIdColumn]`.
+/// Read entries only include reads backing `Live` Blocks (`app.server.live_reads`);
+/// write entries include all writes with a root Entity.
 fn live_text(app: App, services: List(Service)) -> String {
   let rows =
     list.filter_map(services, fn(service) {
@@ -739,12 +737,10 @@ fn live_text(app: App, services: List(Service)) -> String {
 
 // ── sql ─────────────────────────────────────────────────────────────────────
 
-/// app の `db/queries/**`(★ の SQL と、採用済みの生成 SQL)に、この回に生成した SQL のうち app に無い道を
-/// 足す。同じ道は app の file が勝つ ── 実行側の穴の契約は app が採った SQL に合っているため。生成 SQL を
-/// 採る(`db/queries` に置く)と、その回から sql.mjs もそれに揃う。道の順に並べる。
-/// framework の SQL のうち 0.11.6 で足した `framework/outbox_claim` だけは既定の 1 文をここで足す(app に
-/// ★ があればそちらが勝つ)── 足した版で sweep が止まらないように。`framework_queries` は器 `Store` の SQL
-/// (0.12)と冪等キーの SQL(0.13)の既定で、同じく app の ★ が勝つ。
+/// Merge app `db/queries/**` with generated SQL paths not present in the app (sorted by path).
+/// Handwritten app SQL takes precedence over generated SQL so runtime parameter contracts match.
+/// Also provides default framework SQL (`framework/outbox_claim`, `Store`, idempotency keys)
+/// when not overridden by handwritten app files.
 fn bundle(
   app_queries: List(#(String, String)),
   generated: List(File),
@@ -766,8 +762,7 @@ fn bundle(
     })
     |> list.append([#("framework/outbox_claim", outbox_claim_sql())])
     |> list.append(framework_queries)
-  // app の SQL が勝つのは ★(手書き)だけ。`-- GENERATED` を名乗る app の file は生成物の古い写しなので、
-  // この回の生成物で置き換える(WGy r3、採用)
+  // Only handwritten app SQL overrides generated SQL; stale `-- GENERATED` copies are replaced.
   let kept =
     list.filter(app_queries, fn(pair) {
       !string.starts_with(pair.1, "-- GENERATED")
@@ -779,8 +774,8 @@ fn bundle(
   |> list.sort(fn(left, right) { string.compare(left.0, right.0) })
 }
 
-/// sweep が行を送る前に取る 1 文(0.11.6)。`$1` は行の id。送り直しの幅(1 時間)は `framework/outbox_sweep`
-/// の `sent_at` の条件と揃える。重なった sweep の 2 本目は、1 本目の commit の後に条件を読み直して 0 行になる。
+/// Default claim statement executed by the sweep before sending an outbox row (`$1` = row id).
+/// The 1-hour retry window matches `framework/outbox_sweep` so overlapping sweeps claim 0 rows.
 fn outbox_claim_sql() -> String {
   "-- GENERATED from framework.outbox_claim — do not edit\n"
   <> "UPDATE "
@@ -828,7 +823,7 @@ fn subject_file(app: App, input: String) -> List(File) {
   }
 }
 
-/// key が値型 1 つ(`gen/types/<id>`、文字列の値)の Entity ── `#(Entity, 値型の path, 値型の型名, Uuid か)`。
+/// Entities whose key is a single string value type (`gen/types/<id>`): `#(entity, path, type_name, is_uuid)`.
 pub fn keyed_entities(app: App) -> List(#(Entity, String, String, Bool)) {
   list.filter_map(app.entities, fn(entity) {
     case entity.key_type {
@@ -847,13 +842,13 @@ pub fn keyed_entities(app: App) -> List(#(Entity, String, String, Bool)) {
   })
 }
 
-/// key が値型 1 つの Entity の `Key` を作る関数(と、key が Uuid のものの `new_<entity>()`)。
+/// Key constructors for Entities with a single value-type key (plus `new_<entity>()` for `Uuid` keys).
 fn key_file(app: App, input: String) -> List(File) {
   let keyed = keyed_entities(app)
   case keyed {
     [] -> []
     _ -> {
-      // `new_<entity>()`(0.16.0、B3)は key が Uuid の Entity だけ ── runtime が seed から作る id は UUID の形
+      // `new_<entity>()` is emitted only for `Uuid` keys (runtime seeded IDs are UUID-shaped).
       let mintable = list.filter(keyed, fn(item) { item.3 })
       let entity_imports =
         keyed
@@ -892,8 +887,8 @@ fn key_file(app: App, input: String) -> List(File) {
           <> ".to_string(id))\n}\n"
           <> case uuid {
             False -> ""
-            // `step.read(key.new_<entity>(), fn(id) { .. })` ── 要求の中で呼ぶたびに別の id。通し番号は verb の
-            // `auto_key` の id と同じ列(`ctx.nextId`)なので、同じ seed と同じ呼びの順なら同じ id
+            // `step.read(key.new_<entity>(), fn(id) { .. })` shares the `ctx.nextId` sequence with `auto_key`,
+            // ensuring deterministic IDs for a given seed and call order.
             True ->
               "\npub fn new_"
               <> entity.module
@@ -928,14 +923,14 @@ fn last_path(path: String) -> String {
   path |> string.split("/") |> list.last |> result.unwrap(path)
 }
 
-// ── sum の codec ────────────────────────────────────────────────────────────
+// ── Sum codecs ─────────────────────────────────────────────────────────────
 
 type Variant {
   Variant(name: String, payload: Option(String))
 }
 
-/// payload を持つ sum の Property(`<prop>_kind` と payload の列)を行と値の間で写す。
-/// 型ごとに 1 file(`src/gen/<snake(型)>.mjs`、`encode<型>` / `decode<型>`)。
+/// Codec module for a sum property with payloads (`<prop>_kind` and payload columns).
+/// Emits one file per type (`src/gen/<snake(Type)>.mjs` with `encode<Type>` / `decode<Type>`).
 fn sum_files(app: App, units: List(Unit), input: String) -> List(File) {
   app.entities
   |> list.flat_map(fn(entity) {
@@ -1007,12 +1002,14 @@ fn sum_text(
     list.map(variants, fn(variant) {
       let tag = naming.snake(variant.name)
       " if("
-      <> prop
-      <> " instanceof "
       <> entity_alias
       <> "."
+      <> name
+      <> "$is"
       <> variant.name
-      <> ")return {"
+      <> "("
+      <> prop
+      <> "))return {"
       <> kind
       <> ":"
       <> quoted(tag)
@@ -1023,7 +1020,16 @@ fn sum_text(
           <> ":"
           <> case variant.payload == Some(payload) {
             True ->
-              camel(naming.snake(payload)) <> ".to_string(" <> prop <> "[0])"
+              camel(naming.snake(payload))
+              <> ".to_string("
+              <> entity_alias
+              <> "."
+              <> name
+              <> "$"
+              <> variant.name
+              <> "$0("
+              <> prop
+              <> "))"
             False -> "null"
           }
         }),
@@ -1043,19 +1049,25 @@ fn sum_text(
             <> camel(naming.snake(payload))
             <> ".parse(row."
             <> naming.snake(payload)
-            <> ");if(!key.isOk())throw new Error('invalid "
+            <> ");if(!Result$isOk(key))throw new Error('invalid "
             <> string.replace(naming.snake(payload), "_", " ")
-            <> "');return new "
+            <> "');return "
             <> entity_alias
             <> "."
+            <> name
+            <> "$"
             <> variant.name
-            <> "(key[0]);}\n",
+            <> "(Result$Ok$0(key));}\n",
           )
         None -> Error(Nil)
       }
     })
   let plain = list.filter(variants, fn(variant) { variant.payload == None })
   js_header(string.replace(module, "/", ".") <> "." <> name, input)
+  <> case payloads {
+    [] -> ""
+    _ -> "import { Result$isOk, Result$Ok$0 } from '../gleam.mjs';\n"
+  }
   <> "import * as "
   <> entity_alias
   <> " from '../"
@@ -1084,23 +1096,29 @@ fn sum_text(
       <> "');\n"
     }),
   )
-  <> " const Constructor={"
+  <> " const make={"
   <> string.join(
     list.map(plain, fn(variant) {
-      naming.snake(variant.name) <> ":" <> entity_alias <> "." <> variant.name
+      naming.snake(variant.name)
+      <> ":"
+      <> entity_alias
+      <> "."
+      <> name
+      <> "$"
+      <> variant.name
     }),
     ",",
   )
   <> "}[row."
   <> kind
-  <> "];\n if(!Constructor)throw new Error('invalid "
+  <> "];\n if(!make)throw new Error('invalid "
   <> prop
-  <> " kind');return new Constructor();\n}\n"
+  <> " kind');return make();\n}\n"
 }
 
 // ── queue ───────────────────────────────────────────────────────────────────
 
-/// Service の source が `step.call_write(queue.<kind>(` で呼ぶ kind。kind は同じ名の Service。
+/// Queue kinds invoked via `step.call_write(queue.<kind>(` in Service sources (matching Service names).
 pub fn queue_kinds(app: App, units: List(Unit)) -> List(String) {
   app.services
   |> list.flat_map(fn(service) {
@@ -1118,7 +1136,7 @@ fn service_named(app: App, name: String) -> Option(Service) {
   |> option.from_result
 }
 
-/// Args の 1 つ目の型から scalar の名(`ArticleId` -> `article_id`)。
+/// Scalar name derived from the first argument type (e.g. `ArticleId` -> `article_id`).
 fn first_scalar(service: Service) -> Option(String) {
   case service.args {
     [model.Arg(type_: model.NamedShape(name: name, ..), ..), ..] ->
@@ -1135,9 +1153,8 @@ fn queue_text(
   input: String,
 ) -> #(List(File), List(stop.Note)) {
   case kinds {
-    // queue の kind が無い app でも `gen/shell.mjs` と `gen/cron_runtime.mjs` は `sweep` / `consume` を import する
-    // (0.12.2)。送る kind が無いので sweep は何も読まずに 0。consume は、kind の表に無い行を受けた outbox と同じく
-    // 何もせずに返す(ack)。framework の outbox の SQL も runtime も import しない(kind の無い app に outbox の表を求めない)
+    // Still emit no-op `sweep` / `consume` when no queue kinds exist so `gen/shell.mjs` and
+    // `gen/cron_runtime.mjs` can import them without requiring outbox tables or SQL.
     [] -> #(
       [
         File(
@@ -1223,12 +1240,8 @@ type Consumer {
   Consumer(imports: List(String), row: String)
 }
 
-/// root の 1 文を持たない consumer は、root の 1 文を持ち自分を queue で呼ぶ Service の root を借りる。借りた
-/// root の Entity(その Service の root Entity)と相だけを写す。
-///
-/// 0.12 段 C(m012-api):積む Service が複数あり、その root の Entity が食い違えば止める ── 0.11.15 は名前順の先頭を
-/// 基にしたので、別の root の Service を 1 本足すと consumer が黙って別の Entity を読み 404 になった。root の Entity が
-/// 揃っていれば、どれを基にしても読む Entity は同じなので名前順の先頭を使う(★ の宣言は増やさない)。
+/// Queue consumers without their own root query borrow the root Entity and phases from their producer Service.
+/// If multiple producers disagree on their root Entity, codegen stops instead of picking arbitrarily.
 fn consumer_of(
   app: App,
   units: List(Unit),
@@ -1310,9 +1323,9 @@ fn consumer_of(
           <> name
           <> ",root:root"
           <> naming.pascal(service.module)
-          <> ",actor:()=>new "
+          <> ",actor:()=>"
           <> allow_alias
-          <> ".SystemActor(),field:"
+          <> ".SystemActor$SystemActor(),field:"
           <> quoted(entity.module)
           <> case party {
           Ok(party) -> ",party:" <> quoted(party)
@@ -1330,7 +1343,7 @@ fn consumer_of(
   }
 }
 
-/// consumer を積む Service の root の Entity が食い違うときの停止の字(揃っていれば None)。
+/// Error message when producers enqueueing a consumer disagree on their root Entity (`None` if consistent).
 @internal
 pub fn consumer_roots_conflict(
   consumer: String,
@@ -1361,10 +1374,9 @@ fn allow_entity(app: App, service: Service) -> Option(Entity) {
 
 // ── cron ────────────────────────────────────────────────────────────────────
 
-/// 仕事の JS の名。`EachDue(article_release, due)` -> `releaseDue`(Service の頭の語を落とした動詞 + 読み)、
-/// `Hooked(metrics_rollup, ..)` -> `rollupMetrics`(動詞 + 頭の語)。`all` の別の仕事と短い名がぶつかる `EachDue` は、
-/// Service の名の全体 + 読み(`worktree_expire` と `session_expire` の `due` -> `worktreeExpireDue` と `sessionExpireDue`)。
-/// ぶつからない app の名は変わらない。
+/// JS export name for a cron job: `EachDue(article_release, due)` -> `releaseDue`,
+/// `Hooked(metrics_rollup, ..)` -> `rollupMetrics`. Falls back to the full Service name + read
+/// when a shortened `EachDue` name collides with another job.
 @internal
 pub fn job_name(all: List(model.CronJob), job: model.CronJob) -> String {
   let short = short_job_name(job)
@@ -1414,9 +1426,8 @@ fn hook_module(app: App, name: String) -> Option(String) {
 }
 
 fn cron_text(app: App, input: String) -> #(List(File), List(stop.Note)) {
-  // `server.targets` を宣言した app の仕事は起床の式(`schedule`)を最後の引数で受け、仕事の名と一緒に framework へ渡す
-  // (seed を起床から導く、yumemi-016-c5)。最後に置くので、`invokeImpl` / `sweepImpl` を位置で渡す既存の呼び
-  // (`releaseDue(db,env,at,invoke,sweep)`)は宣言の後も同じ意味で通る。宣言しない app の字は変わらない
+  // Apps declaring `server.targets` accept `schedule` as the final argument to derive deterministic seeds.
+  // Appending it last preserves positional compatibility with callers passing `invokeImpl` / `sweepImpl`.
   let #(wake_param, wake_arg) = case woken(app) {
     True -> #(",schedule=null", fn(job) { ",schedule,job:" <> quoted(job) })
     False -> #("", fn(_) { "" })
@@ -1485,7 +1496,7 @@ fn cron_text(app: App, input: String) -> #(List(File), List(stop.Note)) {
               <> wake_arg(job_name(all, job))
               <> "});\n"
               <> " return report;\n}\n"
-            // 窓は予定の時刻 `at` から framework が引く(yumemi-016-b14)。窓は Args の欄の順
+            // Window bounds are derived from scheduled timestamp `at` in the order of Args fields.
             model.WindowedJob(service: service, windows: windows) ->
               "export async function "
               <> job_name(all, job)
@@ -1499,7 +1510,7 @@ fn cron_text(app: App, input: String) -> #(List(File), List(stop.Note)) {
               <> ",db,env,at,invoke:invokeImpl"
               <> wake_arg(job_name(all, job))
               <> "});\n}\n"
-            // 鍵の替えは Service を呼ばない(yumemi-016-b12b)。封じの名・KEK の名は宣言から、SQL は `seals.queries` の 3 文
+            // Key rotation bypasses Services and executes the 3 SQL statements from `seals.queries` directly.
             model.RekeyJob(seal: seal) ->
               "export async function "
               <> job_name(all, job)
@@ -1521,7 +1532,7 @@ fn cron_text(app: App, input: String) -> #(List(File), List(stop.Note)) {
               <> "cron.mjs';\n"
               <> "import { byName } from './registry.mjs';\n"
               <> "import * as c from './codec.mjs';\n"
-              // `statement` は鍵の替えの transaction の文(`Rekey` の無い app の字は変わらない)
+              // `statement` is the transaction statement for key rotation (`Rekey`).
               <> case seals.rekeyed(app) {
               [] -> "import { run, invoke } from './runtime.mjs';\n"
               _ -> "import { run, invoke, statement } from './runtime.mjs';\n"
@@ -1537,15 +1548,13 @@ fn cron_text(app: App, input: String) -> #(List(File), List(stop.Note)) {
   }
 }
 
-/// `all` の仕事の JS の名(順は `all` の順)。
+/// JS export names for all jobs in declaration order.
 @internal
 pub fn job_names(all: List(model.CronJob)) -> List(String) {
   list.map(all, job_name(all, _))
 }
 
-/// 長い名にしてもまだぶつかる仕事(`x_a_b` + `c` と `x_a` + `b_c` など)と、`cron_runtime.mjs` が自分で持つ top-level の名
-/// (`cron_own`。仕事の名は 2 語以上なので、当たりうるのは `byName` だけ ── `EachDue(x_by, name)` など)に当たる仕事は、JS の
-/// 束ねで落ちる前にここで止める。
+/// Reject jobs whose names still collide after expansion or clash with `cron_runtime.mjs` top-level imports (`cron_own`).
 @internal
 pub fn job_name_notes(all: List(model.CronJob)) -> List(stop.Note) {
   let names = job_names(all)
@@ -1578,20 +1587,18 @@ pub fn job_name_notes(all: List(model.CronJob)) -> List(stop.Note) {
   list.append(twice, own)
 }
 
-/// `cron_runtime.mjs` が自分で持つ top-level の名(import)。仕事の本文がこの名を引く
+/// Top-level import names owned by `cron_runtime.mjs`.
 const cron_own = ["cron", "byName", "c", "run", "invoke", "statement", "sweep"]
 
-/// 仕事の関数の引数と局所の名。hook の import がこの名だと、本文の中で引数に隠れる
+/// Parameter and local names inside generated job functions (hooks colliding with these are aliased).
 const cron_locals = [
   "db", "env", "at", "invokeImpl", "sweepImpl", "schedule", "record", "args",
   "report",
 ]
 
-/// `cron_runtime.mjs` で hook(`Hooked` の Args を作る ★)を指す名。ふつうは hook の名の camel(`list_args` -> `listArgs`)。
-/// 仕事の名(`Hooked(metrics_rollup, rollup_metrics)` の仕事 `rollupMetrics` と hook `rollupMetrics`)、`cron_own`、
-/// `cron_locals`、JS で束縛の名にできない語(`default` …)に当たる hook だけ、`hook_` を前に付けた別名で import する(`import { rollupMetrics as hook_rollupMetrics }`)。
-/// ほかの名は `_` を持たないので、付けた名は重ならない。export の名(仕事の名)は替えないので、当たらない app の字も、
-/// 殻と seed に入る仕事の名も変わらない。
+/// Local import alias in `cron_runtime.mjs` for a `Hooked` Args hook.
+/// Normally camelCase (`list_args` -> `listArgs`); prefixed with `hook_` only when colliding
+/// with job names, `cron_own`, `cron_locals`, or JS reserved words. Exported job names stay unchanged.
 fn hook_local(all: List(model.CronJob), hook: String) -> String {
   let name = camel(hook)
   case
@@ -1605,7 +1612,7 @@ fn hook_local(all: List(model.CronJob), hook: String) -> String {
   }
 }
 
-/// 殻(`shell.mjs` と `shell.lambda.mjs`)が自分で持つ名 ── import・const・export と、`scheduled` の引数と局所の名(両方の殻の和)。
+/// Union of top-level and `scheduled`-scope names owned by `shell.mjs` and `shell.lambda.mjs`.
 const shell_names = [
   "handlers", "appSystem", "durableObject", "workersTarget", "systemEntrypoint",
   "health", "build", "purgeIdempotency", "rollupPageviews", "takeLease",
@@ -1622,9 +1629,8 @@ const shell_names = [
   "execution", "db", "t", "at", "cron", "work",
 ]
 
-/// 殻で仕事を指す名。ふつうは仕事の名(`releaseDue`)。殻が自分で持つ名(`shell_names`)か gear の DO の adapter の名に当たる
-/// 仕事(`Hooked(idempotency_purge, ..)` の `purgeIdempotency` など)だけ、`job_` を前に付けた別名で import する。export の名と
-/// seed に入る仕事の名は替えない。当たらない app の殻の字は変わらない。
+/// Local import alias for a cron job inside generated shells.
+/// Prefixed with `job_` only when colliding with `shell_names` or gear DO adapter names.
 fn shell_job(app: App, name: String) -> String {
   case
     list.contains(shell_names, name)
@@ -1635,7 +1641,7 @@ fn shell_job(app: App, name: String) -> String {
   }
 }
 
-/// 殻が `cron_runtime.mjs` から仕事を import する行
+/// Import line for jobs from `cron_runtime.mjs` inside a generated shell.
 fn shell_cron_imports(app: App) -> String {
   case jobs(app) {
     [] -> ""
@@ -1656,14 +1662,13 @@ fn shell_cron_imports(app: App) -> String {
 
 // ── shell ───────────────────────────────────────────────────────────────────
 
-/// `server.targets` を宣言したか(0.16.0)。宣言した app の殻は起床の予定の時刻(Workers の `controller.scheduledTime`、
-/// Scheduler の `at`)を ISO の字に揃えて仕事・冪等キーの掃除・集計まで渡し、仕事には式も渡す(yumemi-016-c5)。宣言しない
-/// app の殻は 0.15.0 のまま(`at` は仕事ごとの `new Date()`、seed は試行ごと)。
+/// Whether `server.targets` is declared. Such apps normalize scheduled wake timestamps to ISO strings
+/// and pass the schedule expression to jobs so seeds are derived from the wake event.
 fn woken(app: App) -> Bool {
   option.is_some(app.server.targets)
 }
 
-/// `Windowed` の仕事があるか(yumemi-016-b14)。宣言しない app(`woken` でない)の殻も、窓の仕事にだけは予定の時刻を渡す。
+/// Whether any `Windowed` cron job exists (receives scheduled wake time even without `server.targets`).
 fn windowed(app: App) -> Bool {
   list.any(jobs(app), fn(job) {
     case job {
@@ -1673,8 +1678,7 @@ fn windowed(app: App) -> Bool {
   })
 }
 
-/// 宣言した app の殻が仕事を呼ぶ引数。式は仕事の最後の引数なので、間の `invokeImpl`(`eachDue` の仕事は `sweepImpl` も)は
-/// `undefined` で既定に落とす。
+/// Arguments passed to a cron job from a generated shell; passes `undefined` for omitted `invokeImpl` / `sweepImpl` before `schedule`.
 fn woke_call(job: model.CronJob, schedule: String) -> String {
   case job {
     model.EachDue(..) -> "(db,t,at,undefined,undefined," <> schedule <> ")"
@@ -1682,8 +1686,8 @@ fn woke_call(job: model.CronJob, schedule: String) -> String {
   }
 }
 
-/// `Lambda` を宣言したか。宣言した app の殻は起床の頭で鍵(`framework/cron_lease`)を取り、取れなければその起床の仕事を
-/// 全部飛ばす(両方の指し先が同じ式で起きても 1 回だけ走る、yumemi-016-c5)。表の DDL と SQL の既定もこの app にだけ出す。
+/// Whether `Lambda` is declared: enables cron wake leases (`framework/cron_lease`) so duplicate wakes
+/// across targets run only once, and emits lease DDL and SQL defaults.
 fn leased(app: App) -> Bool {
   case app.server.targets {
     Some(declared) -> targets.has_lambda(declared)
@@ -1693,7 +1697,7 @@ fn leased(app: App) -> Bool {
 
 fn lease_queries(app: App) -> List(#(String, String)) {
   case leased(app) {
-    // 合図の接続の表の SQL も `Lambda` を宣言した app だけ(yumemi-016-c7。DDL は `emit/lambda` が足す)
+    // Live connection table SQL is also emitted only when `Lambda` is declared.
     True -> list.append(cron_lease.queries(), live_socket.queries())
     False -> []
   }
@@ -1706,8 +1710,7 @@ fn lease_files(app: App) -> List(File) {
   }
 }
 
-/// 署名付きの HTTP の口(`systemHttp`)を出すか ── B10 の入口を宣言した app と、`AppSystem` の HTTP を出す `Lambda` を宣言した
-/// app。出す app にだけ nonce の表の DDL と SQL の既定を足す(yumemi-016-c10)
+/// Whether to emit the signed HTTP endpoint (`systemHttp`) and nonce table DDL/SQL defaults.
 fn signed(app: App) -> Bool {
   system.declared(app) || leased(app)
 }
@@ -1719,8 +1722,7 @@ fn nonce_queries(app: App) -> List(#(String, String)) {
   }
 }
 
-/// 数えの窓の表を持つか(yumemi-016-b6)。回数の天井(`server.quotas`)はどの指し先でも、流量の制限は `Lambda` の殻が
-/// `framework/counter_take` で数える。表の DDL と SQL の既定、殻の掃除(`sweepCounters`)はこの app にだけ出す。
+/// Whether to emit the counter-window table DDL/SQL defaults and `sweepCounters` (for `server.quotas` or Lambda rate limiting).
 fn counted(app: App) -> Bool {
   app.server.quotas != [] || leased(app)
 }
@@ -1746,7 +1748,7 @@ fn counter_files(app: App) -> List(File) {
   }
 }
 
-/// 殻が `cron.mjs` から import する名
+/// Cron identifiers imported from `cron.mjs` by generated shells.
 fn cron_imports_of(app: App) -> String {
   string.join(
     list.flatten([
@@ -1768,9 +1770,8 @@ fn cron_imports_of(app: App) -> String {
   )
 }
 
-/// 版の印(0.16.0、`server.targets` を宣言した app だけ)。どの指し先の殻も同じ file を import し、`/_yumemi/health` が
-/// `yumemi` と `input` を返す ── 待機の側が古い版のまま眠っていないかを、health の `input` と手元の生成物の `input` を
-/// 比べて見る(design.v0「生成器の出力」、障害 F4)。`input` は back の生成物の頭の hash と同じ。
+/// Version stamp emitted only when `server.targets` is declared. Exposed via `/_yumemi/health`
+/// so deployments can verify standby targets match the current generated `input` hash.
 fn build_files(app: App, input: String) -> List(File) {
   case app.server.targets {
     None -> []
@@ -1778,8 +1779,7 @@ fn build_files(app: App, input: String) -> List(File) {
   }
 }
 
-/// `build.mjs`。頭の印は `header`(back の生成物の頭と同じ hash)、版の印の `input` は `input`。`Lambda` を宣言した app は
-/// `emit/lambda` が `input` を生成物と ★ の中身まで含めた hash に替えて書き直す(yumemi-016-c4b)。
+/// Emit `src/gen/build.mjs`. For `Lambda` apps, `emit/lambda` rewrites `input` to hash both generated and app-owned files.
 pub fn build_file(
   targets: List(model.Target),
   header: String,
@@ -1806,8 +1806,7 @@ fn target_name(target: model.Target) -> String {
   }
 }
 
-/// `server.targets` を宣言した app の Workers の殻が足す口:`build` の import と、各入口の `<prefix>/_yumemi/health`
-/// の GET(framework の `health.mjs`)。宣言の無い app は `None` で、shell は 0.15.0 と 1 字も変わらない。
+/// Additions to the Workers shell when `server.targets` is declared: `build` import and `<prefix>/_yumemi/health` GET handler.
 fn shell_health(app: App) -> #(String, String) {
   case app.server.targets {
     None -> #("", "")
@@ -1866,11 +1865,9 @@ fn strip_auth_cookies_option(app: App) -> String {
   }
 }
 
-/// Lambda の殻 `src/gen/shell.lambda.mjs`(yumemi-016-c4b)。framework の `target/lambda.mjs` の `lambdaApp` に Workers の殻と
-/// 同じ部品(dispatch・database・sweep・consume・health)と cron の分岐を渡し、`lambda(app, {build, crons, secrets})` を
-/// `handler` の 1 本で export する(PoC P4:streamify した 1 本で Function URL・SQS・Scheduler の 3 つが届く)。
-/// cron の分岐は Workers の `scheduled` と同じ形で、仕事を `waitUntil` に包まずに並べて返す(`lambdaApp` が全部待つ)。
-/// `crons` は (Workers の式, Scheduler の式)、`secrets` は Secrets Manager から読む名。
+/// Lambda shell (`src/gen/shell.lambda.mjs`): wires shared components (`dispatch`, `database`, `sweep`,
+/// `consume`, `health`) and cron dispatch into `lambdaApp`, exporting a single streamified `handler`
+/// handling Function URL, SQS, and Scheduler events. Cron returns a list of promises awaited by `lambdaApp`.
 pub fn lambda_shell(
   app: App,
   input: String,
@@ -1891,9 +1888,9 @@ pub fn lambda_shell(
       )
       <> ");\n  else"
     })
-  // `AppSystem` と B10 の入口の HTTP の口(yumemi-016-c9)。`AppSystem` は宣言に依らず、入口は宣言した app だけ
+  // HTTP endpoints for `AppSystem` and declared system entries.
   let #(system_imports, system_body) = system.lambda_text(app, mcp.enabled(app))
-  // 入口の前段(yumemi-016-b7)。宣言しない app は空
+  // Pre-entry hook middleware (empty if undeclared).
   let #(before_imports, before_option) = before.shell_text(app)
   js_header("entry.entries / server.gleam / framework Lambda adapter", input)
   <> "import { lambda, lambdaApp } from '"
@@ -1955,10 +1952,10 @@ pub fn lambda_shell(
     ",",
   )
   <> "]}),\n"
-  // `at` は予定の時刻(`lambdaApp` が ISO の字に揃える)。起床の鍵を取れなければ仕事を返さない(yumemi-016-c5)
+  // `at` is the normalized ISO scheduled timestamp; skip jobs if acquiring the wake lease fails.
   <> " async scheduled(cron,db,t,at) {\n"
   <> "  if(!await takeLease({db,run,cron,at})) return [];\n"
-  // 冪等キーの古い行(0.13)と古い起床の鍵。どの式の起動でも消す
+  // Purge expired idempotency keys and wake leases on every scheduled run.
   <> "  const work=[purgeIdempotency({db,env:t,run,at}),sweepLeases({db,run,at})"
   <> case counted(app) {
     True -> ",sweepCounters({db,run,at})"
@@ -1984,15 +1981,14 @@ pub fn lambda_shell(
   <> "  return work;\n"
   <> " },\n"
   <> "});\n"
-  // 流量の制限の数え(yumemi-016-b6)。`limit` が 1 分の窓で `framework/counter_take` を 1 文
+  // Rate-limit counter using a 1-minute window via `framework/counter_take`.
   <> "const count=(env,name,key,window)=>takeCount({db:database(env,observe),run,name,key,window});\n"
-  // 合図の接続の表の口(yumemi-016-c7)。`YUMEMI_LIVE_ENDPOINT` が在れば signal は API Gateway の WebSocket
+  // Live signal WebSocket delivery via API Gateway when `YUMEMI_LIVE_ENDPOINT` is set.
   <> "const sockets=env=>({db:database(env,observe),run});\n"
   <> "export const handler=lambda(app,{build,crons,secrets,count,sockets});\n"
 }
 
-/// 殻が import する gear の指し先ごとの module(G3)。module の上の段で gear の中の共有の file へ実装を渡すので、名を引かずに
-/// import だけを書く。gear の DO(`gear_objects`)の行が同じ file を import していれば足さない。gear の無い app は ""。
+/// Side-effect imports for per-target gear modules (skips files already imported for gear DOs).
 fn gear_imports(app: App, target: String, taken: List(String)) -> String {
   app.server.gear_shells
   |> list.filter_map(fn(row) {
@@ -2005,7 +2001,7 @@ fn gear_imports(app: App, target: String, taken: List(String)) -> String {
   |> string.concat
 }
 
-/// gear の DO の adapter を持つ Workers の module の道(`src/gen/` の殻から。`gear.import_path` と同じ字)。
+/// Relative path from `src/gen/` to a gear DO adapter's Workers module.
 fn gear_object_path(object: model.GearObject) -> String {
   "../../" <> object.gear <> "/" <> object.module <> ".mjs"
 }
@@ -2022,12 +2018,11 @@ fn shell_text(app: App, input: String) -> String {
       <> "';\n"
     })
     |> list.unique
-  // 宣言した app(`woken`)は予定の時刻と式を仕事まで渡し、`Lambda` を宣言した app(`leased`)は起床の頭で鍵を取る
-  // (yumemi-016-c5)。宣言しない app の殻は変わらない
+  // Pass normalized wake time and schedule expression when `server.targets` is declared; acquire lease when `Lambda` is declared.
   let woke = woken(app)
   let #(at_arg, job_args) = case woke {
     True -> #(",at", woke_call(_, "controller.cron"))
-    // 窓の仕事は宣言しない app でも起床の予定の時刻から窓を引く(yumemi-016-b14)
+    // `Windowed` jobs always receive the scheduled wake time.
     False -> #("", fn(job) {
       case job {
         model.WindowedJob(..) -> "(db,t,scheduledAt(controller.scheduledTime))"
@@ -2048,8 +2043,7 @@ fn shell_text(app: App, input: String) -> String {
       )
       <> "]));\n  else"
     })
-  // cron の仕事には execution を持つ Target を渡す(0.16.0、yumemi-016-c4a ── env だけでは仕事の `x.after` が待たれない)。
-  // cron の式の無い app の shell は変わらない(`auth != None` は `sweepAuthTasks` にも使う)
+  // Pass a Target with `execution` to cron jobs so `x.after` tasks are awaited via `waitUntil`.
   let #(cron_target_import, cron_target) = case
     branches != [] || option.is_some(app.server.auth)
   {
@@ -2067,11 +2061,10 @@ fn shell_text(app: App, input: String) -> String {
       <> string.join(list.map(object.methods, quoted), ",")
       <> "]);\n"
     })
-  // B10 の入口と、入口・`AppSystem` の HTTP の口(yumemi-016-c9。`AppSystem` の HTTP は `Lambda` を宣言した app だけ ──
-  // 片方の指し先だけを Lambda に切り替えても呼べる)。どれも宣言しない app の殻は変わらない
+  // HTTP endpoints for declared system entries and `AppSystem` (emitted for `Lambda` so single-target switches remain callable).
   let #(system_name, system_imports, system_body, system_option) =
     system.workers_text(app, mcp.enabled(app), leased(app))
-  // 入口の前段(yumemi-016-b7)。宣言しない app の殻は変わらない
+  // Pre-entry hook middleware (unchanged when undeclared).
   let #(before_imports, before_option) = before.shell_text(app)
   js_header(
     "entry.entries / server.gleam / framework Cloudflare adapter",
@@ -2139,7 +2132,7 @@ fn shell_text(app: App, input: String) -> String {
     True -> "  if(!await takeLease({db,run,cron:controller.cron,at})) return;\n"
     False -> ""
   }
-  // 冪等キーの古い行(0.13)。どの式の起動でも、保持期間を過ぎた行を消す
+  // Purge expired idempotency keys on every scheduled run.
   <> "  execution.waitUntil(purgeIdempotency({db,env,run"
   <> at_arg
   <> "}));\n"
@@ -2154,13 +2147,13 @@ fn shell_text(app: App, input: String) -> String {
     True -> "  execution.waitUntil(sweepLeases({db,run,at}));\n"
     False -> ""
   }
-  // 古い数えの窓(yumemi-016-b6)。冪等キーの掃除と同じ起床
+  // Purge expired counter windows alongside idempotency cleanup.
   <> case counted(app) {
     True -> "  execution.waitUntil(sweepCounters({db,run" <> at_arg <> "}));\n"
     False -> ""
   }
   <> case pageview.stored(app) {
-    // 数える口の器の集計(0.12)。式は framework の決め打ち、app の cron の表とは別に回す
+    // Aggregate counter Durable Object on its fixed framework schedule (separate from app cron).
     True ->
       "  if(controller.cron==="
       <> quoted(pageview.rollup_schedule)
@@ -2181,7 +2174,7 @@ fn shell_text(app: App, input: String) -> String {
     False ->
       "export const AppSystem=appSystem({database,observe,issueSession,revokeParty,resolveSession,run});\n"
   }
-  // 合図の器(0.14)。binding `YUMEMI_LIVE` と DO の migration を足した app だけが使う(宣言には現れない)
+  // Live-signal Durable Object (used only by apps configured with `YUMEMI_LIVE` and DO migrations).
   <> "export { YumemiLive } from '"
   <> framework
   <> "worker.mjs';\n"
@@ -2191,8 +2184,7 @@ fn shell_text(app: App, input: String) -> String {
 
 // ── attached ────────────────────────────────────────────────────────────────
 
-/// Service でない HTTP の口の表(`server.attached`)。入口の検査(route・judge)が registry と並べて引く。
-/// 面の `api.gleam` の `attached` と同じ宣言から出す(手書きの表を持たない)。
+/// Table of non-Service HTTP endpoints (`server.attached`), emitted from the same declaration as face `api.gleam`.
 fn attached_text(app: App, input: String) -> String {
   js_header("server.attached", input)
   <> "export const attached=[\n"
@@ -2214,7 +2206,7 @@ fn attached_text(app: App, input: String) -> String {
 
 // ── operations / entry ──────────────────────────────────────────────────────
 
-/// connector / verb / reads の FFI の口(framework)と、root の子の List(with の逆向き矢印)を読む口。
+/// FFI exports for connectors, verbs, reads, and reverse `with` root child lists.
 fn operations_text(app: App, input: String) -> String {
   let children =
     app.reverse_arrows
@@ -2230,7 +2222,7 @@ fn operations_text(app: App, input: String) -> String {
   <> "export { stage, read, read_of, call, enqueue } from '"
   <> framework
   <> "operations.mjs';\n"
-  // `new_<entity>()`(`src/gen/key.gleam`)が呼ぶ。key が Uuid の Entity が無い app には足さない
+  // Invoked by `new_<entity>()` in `src/gen/key.gleam` (omitted when no Entity uses a `Uuid` key).
   <> case list.any(keyed_entities(app), fn(item) { item.3 }) {
     True -> "export { new_id } from '" <> framework <> "operations.mjs';\n"
     False -> ""
@@ -2275,8 +2267,7 @@ fn system_text(input: String) -> String {
 
 // connector ─────────────────────────────────────────────────────────────
 
-/// `server.connectors` の口。型は ★ の包みが決める(引数と戻りは型変数)。
-/// operations の口は framework の `call` / `enqueue`、★ の JS は `src/` からの道で指す。
+/// Gleam bindings for `server.connectors` ports; operations use framework `call`/`enqueue`, and app JS resolves from `src/`.
 fn connector_files(app: App, input: String) -> List(File) {
   list.map(app.server.connectors, fn(found) {
     File(
@@ -2584,7 +2575,7 @@ fn port_text(port: model.ConnectorPort) -> String {
       <> string.join(list.map(names, fn(item) { item <> ": " <> item }), ", ")
       <> ") -> r"
     }
-    // 0.16.0 の B10 の口(yumemi-016-c9)。runtime の connector の表の `system:<入口>/<口>` を引く
+    // System call port mapped to `system:<entry>/<op>` in the runtime connectors table.
     model.SystemPort(name: name, system: target, method: method) ->
       system.port_text(name, target, method)
     model.AuthCallPort(name: name, method: method) ->

@@ -1,19 +1,21 @@
-//// 指し先の宣言(`server.targets`、0.16.0)の条文 ── 第 58・61・62 条(yumemi-016-c2。第 60 条は 0.18.0 で欠番)。`targets` を宣言した app
-//// だけを見る。宣言の無い app(`None`、`[Workers]` と読む)は 1 行も出さず、生成物も止まり方も 0.15.0 と変わらない。
-//// 設計の正典は tech `_drafts/yumemi-lambda/design.v0.md` の「新しい条文」。
+//// Validation rules for `server.targets` (articles 58, 59, 61, and 62; article 60 is retired).
+//// Only checked for apps that declare `targets`. Apps without `targets` (`None`, defaulting to
+//// `[Workers]`) produce no diagnostics and keep unchanged output.
 ////
-//// - 第 58 条 指し先の宣言(exit 4):`targets` が空、同じ指し先が 2 つ、`FaceEntry` の面が入口に無い。
-////   `FaceEntry` の module の file(面の dir からの道 + `.mjs`)が無いのは exit 3(yumemi-016-c8 で道の起点を面の `src/` から
-////   面の dir に替えた ── 面の `src/` の `.mjs` は第 5・6 条が止めるので、★ の入口は `src/` の外に置く)
-//// - 第 59 条 cron の式は全指し先へ写せる(exit 4、`Lambda` を宣言した app だけ):`server.cron` の Workers の 5 欄の式が
-////   5 欄でない、日と曜日の両方が `*` でない、Scheduler に無い綴りと曜日の数・`L`(曜日は SUN〜SAT の名だけ)。文言に写した先の式(`scheduler`)を添える(yumemi-016-c4b)
-//// - 第 60 条 は欠番(0.18.0)。中身の `durable_objects` が FW の語から消え、gear の DO は gear の `gleam.toml` で宣言する
-////   (Workers の表にしか書けない ── 第 55 条)。番号は詰めない
-//// - 第 61 条 `<prefix>/_yumemi/` の下は FW のもの(exit 4):route・alias・attached の path が、どれかの入口の
-////   `<prefix>/_yumemi` かその下(health・live・mcp・system/… ほか FW の口)にある。0.15.0 の reader に同じ検査は無かった。
-////   見るのは path の字の頭で、穴(`:id`)が `_yumemi` に当たる形は見ない(FW の口は route の照合より先に答える)
-//// - 第 62 条 env の名は全指し先で 1 つ(exit 4):宣言が読む env の名が `[A-Z][A-Z0-9_]*` でない。`Lambda` を宣言した
-////   app は、Lambda が定義する名(`lambda_defined`)と重なるのも止める
+//// - Article 58 (exit 4): `targets` is empty, lists a target twice, or names a `FaceEntry` whose
+////   face is not an entry. A missing `FaceEntry` module file (`<face>/<module>.mjs`, resolved from
+////   the face directory outside `src/` so `.mjs` does not trigger surface rules) exits 3.
+//// - Article 59 (exit 4, `Lambda` apps only): a `server.cron` Workers 5-field expression does not
+////   have 5 fields, sets both day and weekday to non-`*`, or uses tokens unsupported or ambiguous in
+////   EventBridge Scheduler (weekdays must use SUN–SAT names, not numbers or `L`).
+//// - Article 60 is retired: Durable Objects are declared per gear in `gleam.toml` under
+////   `[yumemi.targets.workers]`.
+//// - Article 61 (exit 4): a route, alias, or attached path starts under `<prefix>/_yumemi`, which
+////   is reserved for framework endpoints (health, live, mcp, system/..., etc.). Checked on literal
+////   path prefixes only; dynamic params matching `_yumemi` are not flagged because framework routes
+////   are matched first.
+//// - Article 62 (exit 4): a declared env var name does not match `[A-Z][A-Z0-9_]*`. For `Lambda`
+////   apps, collisions with Lambda-defined names (`lambda_defined` or `AWS_*`) are also rejected.
 
 import gleam/int
 import gleam/list
@@ -27,28 +29,29 @@ import yumemi_gen/internal/model.{type App}
 import yumemi_gen/internal/naming
 import yumemi_gen/internal/stop.{type Note, Note}
 
-/// Lambda が定義する env の名(AWS の文書「Defined runtime environment variables」、
-/// https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html#configuration-envvars-runtime 、2026-11-12 に写した)。
-/// 予約の名(Reserved)と、予約でないが Lambda が値を置く名(Unreserved)の両方。`AWS_` で始まる名は頭で止めるので、
-/// ここには `AWS_` で始まらない名だけを置く(`_` で始まる名は `[A-Z][A-Z0-9_]*` の検査が先に止める)。
+/// Environment variable names defined by AWS Lambda ("Defined runtime environment variables",
+/// https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html#configuration-envvars-runtime).
+/// Includes both Reserved and Unreserved runtime-populated variables. Names starting with `AWS_` are
+/// rejected by prefix check and omitted here (leading `_` names are caught earlier by `[A-Z][A-Z0-9_]*`).
 ///
-/// Reserved:`_HANDLER`・`_X_AMZN_TRACE_ID`・`AWS_DEFAULT_REGION`・`AWS_REGION`・`AWS_EXECUTION_ENV`・
-/// `AWS_LAMBDA_FUNCTION_NAME`・`AWS_LAMBDA_FUNCTION_MEMORY_SIZE`・`AWS_LAMBDA_FUNCTION_VERSION`・
-/// `AWS_LAMBDA_INITIALIZATION_TYPE`・`AWS_LAMBDA_LOG_GROUP_NAME`・`AWS_LAMBDA_LOG_STREAM_NAME`・`AWS_ACCESS_KEY`・
-/// `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY`・`AWS_SESSION_TOKEN`・`AWS_LAMBDA_RUNTIME_API`・`LAMBDA_TASK_ROOT`・
-/// `LAMBDA_RUNTIME_DIR`・`AWS_LAMBDA_MAX_CONCURRENCY`・`AWS_LAMBDA_METADATA_API`・`AWS_LAMBDA_METADATA_TOKEN`
-/// Unreserved:`LANG`・`PATH`・`LD_LIBRARY_PATH`・`NODE_PATH`・`NODE_OPTIONS`・`PYTHONPATH`・`GEM_PATH`・
-/// `AWS_XRAY_CONTEXT_MISSING`・`AWS_XRAY_DAEMON_ADDRESS`・`AWS_LAMBDA_DOTNET_PREJIT`・`TZ`
+/// Reserved: `_HANDLER`, `_X_AMZN_TRACE_ID`, `AWS_DEFAULT_REGION`, `AWS_REGION`, `AWS_EXECUTION_ENV`,
+/// `AWS_LAMBDA_FUNCTION_NAME`, `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`, `AWS_LAMBDA_FUNCTION_VERSION`,
+/// `AWS_LAMBDA_INITIALIZATION_TYPE`, `AWS_LAMBDA_LOG_GROUP_NAME`, `AWS_LAMBDA_LOG_STREAM_NAME`,
+/// `AWS_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+/// `AWS_LAMBDA_RUNTIME_API`, `LAMBDA_TASK_ROOT`, `LAMBDA_RUNTIME_DIR`, `AWS_LAMBDA_MAX_CONCURRENCY`,
+/// `AWS_LAMBDA_METADATA_API`, `AWS_LAMBDA_METADATA_TOKEN`
+/// Unreserved: `LANG`, `PATH`, `LD_LIBRARY_PATH`, `NODE_PATH`, `NODE_OPTIONS`, `PYTHONPATH`,
+/// `GEM_PATH`, `AWS_XRAY_CONTEXT_MISSING`, `AWS_XRAY_DAEMON_ADDRESS`, `AWS_LAMBDA_DOTNET_PREJIT`, `TZ`
 pub const lambda_defined = [
   "_HANDLER", "_X_AMZN_TRACE_ID", "LAMBDA_TASK_ROOT", "LAMBDA_RUNTIME_DIR",
   "LANG", "PATH", "LD_LIBRARY_PATH", "NODE_PATH", "NODE_OPTIONS", "PYTHONPATH",
   "GEM_PATH", "TZ",
 ]
 
-/// FW の口の置き場(入口の prefix の後ろ)
+/// Path prefix reserved for framework endpoints (appended after each entry's prefix).
 const reserved = "/_yumemi"
 
-/// 第 58〜62 条。`faces` は見つけた面の (名, package の path)、`exists` は file が在るか。
+/// Runs articles 58–62. `faces` maps discovered face name -> package path; `exists` checks file existence.
 pub fn notes(
   app: App,
   faces: List(#(String, String)),
@@ -66,7 +69,7 @@ pub fn notes(
   }
 }
 
-// ── 第 58 条 ────────────────────────────────────────────────────────────────
+// ── Article 58 ──────────────────────────────────────────────────────────────
 
 fn declaration_notes(
   app: App,
@@ -159,19 +162,19 @@ fn declaration_notes(
   list.flatten([empty, twice, face_notes])
 }
 
-// ── 第 59 条 ────────────────────────────────────────────────────────────────
+// ── Article 59 ──────────────────────────────────────────────────────────────
 
-/// Workers の式を Scheduler の式へ写せない理由。
+/// Reason a Workers cron expression cannot be translated to EventBridge Scheduler.
 pub type Refusal {
-  /// 欄の数(5 でない)
+  /// Field count is not 5.
   NotFive(fields: Int)
-  /// 日と曜日の両方が `*` でない。日だけ・曜日だけに写した 2 つの式を添える
+  /// Both day and weekday are non-`*`. Carries both single-field alternatives for diagnostics.
   BothDays(day_only: String, weekday_only: String)
-  /// 指し先の間で同じ意味に写せない綴り(Scheduler に無いもの、曜日の数と L)。欄の名と、その欄の 1 つの要素
+  /// Token whose meaning cannot be preserved identically across targets (e.g. numeric weekdays or `L`).
   Spelling(field: String, element: String, hint: String)
 }
 
-/// `Lambda` を宣言したか。
+/// Whether `Lambda` is declared among `targets`.
 pub fn has_lambda(targets: List(model.Target)) -> Bool {
   list.any(targets, fn(target) {
     case target {
@@ -181,11 +184,13 @@ pub fn has_lambda(targets: List(model.Target)) -> Bool {
   })
 }
 
-/// Workers の 5 欄の cron の式(分 時 日 月 曜日、UTC)を EventBridge Scheduler の `cron(分 時 日 月 曜日 年)` に写す。
-/// 日と曜日のどちらかを `?` にし(両方 `*` なら曜日を `?`)、年の欄 `*` を足す。各欄の要素は両方が同じ意味に読む綴りだけを
-/// 通す:`*`・数・`a-b`・`/n`・`,`、月は英字の名(JAN〜DEC)も、日は `L` と `<n>W`。曜日は SUN〜SAT の名だけ(`*`・範囲・`,`・
-/// `<名>#<n>`、`#` は欄に 1 つだけ)で、数(`0`〜`7`)と欄の `L` と `/` は通さない ── 数と `L` は指し先で読みがずれると
-/// 別の日に走り、外から気づけない(ゲート 2 の P1-1)。
+/// Translates a 5-field Workers cron expression (`minute hour day month weekday`, UTC) into an
+/// EventBridge Scheduler expression `cron(minute hour day month weekday year)`.
+/// Sets either day or weekday to `?` (defaulting weekday to `?` when both are `*`) and appends `*`
+/// for year. Accepts only spellings with identical semantics on both targets: `*`, numbers, `a-b`,
+/// `/n`, `,`; month names (`JAN`–`DEC`); day `L` and `<n>W`; and weekday names `SUN`–`SAT`
+/// (`*`, ranges, `,`, and a single `<name>#<n>`). Numeric weekdays (`0`–`7`), weekday `L`, and
+/// weekday `/` are rejected because silent semantic drift across targets would run jobs on the wrong day.
 pub fn scheduler(expression: String) -> Result(String, Refusal) {
   let fields =
     expression
@@ -238,7 +243,8 @@ const months = [
 
 const weekdays = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
 
-/// 1 つの欄。要素は `,` で並べ、各要素は `*`・`v`・`v-v` に `/n` を足せる(`no_steps` が True なら `/` を通さない)。
+/// Validates a comma-separated cron field whose elements are `*`, `v`, or `v-v`, optionally with `/n`
+/// (disallowed when `no_steps` is `True`).
 fn field_check(
   name: String,
   field: String,
@@ -306,7 +312,7 @@ fn value_ok(value: String, low: Int, high: Int, names: List(String)) -> Bool {
   }
 }
 
-/// 日の欄:数 1〜31 の要素に、`L`(月の最後の日)と `<n>W`(n に近い平日)を足す。
+/// Day-of-month field: numbers 1–31 plus `L` (last day) and `<n>W` (nearest weekday).
 fn day_check(field: String) -> Result(Nil, Refusal) {
   let hint = "1–31, L or <n>W"
   string.split(field, ",")
@@ -323,7 +329,8 @@ fn day_check(field: String) -> Result(Nil, Refusal) {
   })
 }
 
-/// 曜日の欄:SUN〜SAT の名だけ。`*`・`名-名`・`,` と `<名>#<n>`(n は 1〜5、欄に 1 つだけ)。数・`L`・`/` は通さない。
+/// Day-of-week field: `SUN`–`SAT` names only (`*`, `name-name`, `,`, and a single `<name>#<n>` with n in 1–5).
+/// Numeric weekdays, `L`, and `/` are rejected.
 fn weekday_check(field: String) -> Result(Nil, Refusal) {
   let hint =
     "the names SUN–SAT (a range MON-FRI, a list MON,WED, the nth week FRI#2; not the numbers 0–7, L or /)"
@@ -357,7 +364,7 @@ fn weekday_check(field: String) -> Result(Nil, Refusal) {
   })
 }
 
-/// 第 59 条の文言の (事実, 直し方)。`expression` は Workers の式。
+/// Formats an article 59 refusal as `#(fact, fix)` for the given Workers cron expression.
 pub fn refusal_text(expression: String, refusal: Refusal) -> #(String, String) {
   let named = "the server.cron expression \"" <> expression <> "\""
   case refusal {
@@ -410,7 +417,7 @@ fn cron_notes(app: App, targets: List(model.Target)) -> List(Note) {
   }
 }
 
-// ── 第 61 条 ────────────────────────────────────────────────────────────────
+// ── Article 61 ──────────────────────────────────────────────────────────────
 
 fn path_notes(app: App) -> List(Note) {
   let routes =
@@ -468,21 +475,21 @@ fn path_notes(app: App) -> List(Note) {
   })
 }
 
-// ── 第 62 条 ────────────────────────────────────────────────────────────────
+// ── Article 62 ──────────────────────────────────────────────────────────────
 
-/// 宣言が読む env の名と、その出どころ(文言に載せる)。FW が決め打ちで読む名(`COOKIE_DOMAIN`・`DATABASE_URL` ほか)は
-/// 宣言に依らず綴りも決まっているので見ない。
+/// Env var names read by declarations, paired with their diagnostic source description.
+/// Hardcoded framework names (`COOKIE_DOMAIN`, `DATABASE_URL`, etc.) are excluded.
 pub fn env_names(app: App) -> List(#(String, String)) {
   declared_env_rows(app) |> list.map(fn(row) { #(row.0, row.1) })
 }
 
-/// `env_names` に読み方を添えた (出どころ, 名, "vars" か "secret")。runtime が `x.vars` で読む名は字、`x.secret` で読む名は
-/// 秘密(Lambda の殻は秘密を Secrets Manager から読む)。`targets.json` の env の表が使う(yumemi-016-c4b)。宣言があるときだけ
-/// FW が決め打ちの名で読む env(`challenge` の試験の印、0.16.0 B8)も足す ── 名は決まっているので第 62 条は見ない。
+/// Like `env_names`, returning `#(source, name, kind)` where `kind` is `"vars"` or `"secret"`
+/// (Secrets Manager on Lambda). Used for `targets.json`. Also includes hardcoded env vars read
+/// only when a feature is declared (e.g. `YUMEMI_CHALLENGE_TEST`), which are skipped by article 62.
 pub fn env_rows(app: App) -> List(#(String, String, String)) {
   list.flatten([
     declared_env_rows(app),
-    // 入口ごとの鍵と、呼ぶ先の入口の prefix までの URL と鍵(B10、yumemi-016-c9。r2 で鍵を入口ごとに分けた)
+    // Per-entry signing keys and target entry base URLs / keys for inter-system calls.
     system.env_rows(app),
     case app.server.challenge {
       Some(_) -> [
@@ -498,7 +505,7 @@ pub fn env_rows(app: App) -> List(#(String, String, String)) {
   ])
 }
 
-/// `auth` 宣言時に App 側の `targets.json` へ載せる app 自身の env 行(`OwnHost(env)` の host)。
+/// App-side env rows added to `targets.json` when `auth` is declared (`OwnHost(env)`).
 pub fn auth_env_rows(app: App) -> List(#(String, String, String)) {
   case app.server.auth {
     Some(auth) ->
@@ -516,8 +523,8 @@ pub fn auth_env_rows(app: App) -> List(#(String, String, String)) {
   }
 }
 
-/// `env_rows` のうち B10(`systems`・`SystemCall`)と FW の決め打ちの名(B8 の `YUMEMI_CHALLENGE_TEST`)の外の宣言が読む名。
-/// 第 69 条が名から作る env・binding の名との重なりを見る(yumemi-016-c9 r3)
+/// Subset of `env_rows` excluding `systems`/`SystemCall` and hardcoded framework names
+/// (`YUMEMI_CHALLENGE_TEST`). Checked for collisions against derived env/binding names (article 69).
 pub fn declared_env_rows(app: App) -> List(#(String, String, String)) {
   let server = app.server
   list.flatten([
@@ -608,7 +615,7 @@ fn env_notes(app: App, targets: List(model.Target)) -> List(Note) {
   |> list.unique
 }
 
-/// `[A-Z][A-Z0-9_]*` か。
+/// Whether `name` matches `[A-Z][A-Z0-9_]*`.
 pub fn env_name(name: String) -> Bool {
   case string.to_graphemes(name) {
     [] -> False
@@ -618,7 +625,7 @@ pub fn env_name(name: String) -> Bool {
   }
 }
 
-/// Lambda が定義する名か(`AWS_` で始まる名と `lambda_defined`)。
+/// Whether `name` is defined by Lambda (`AWS_*` prefix or in `lambda_defined`).
 pub fn lambda_name(name: String) -> Bool {
   string.starts_with(name, "AWS_") || list.contains(lambda_defined, name)
 }
@@ -639,7 +646,7 @@ fn missing(fact: String, fix: String) -> Note {
   Note(class: stop.Missing, text: clause(58, fact, fix))
 }
 
-/// `server.gleam: <事実> (article N) — <直し方>`。
+/// Formats `server.gleam: <fact> (article N) — <fix>`.
 fn clause(number: Int, fact: String, fix: String) -> String {
   "server.gleam: "
   <> fact

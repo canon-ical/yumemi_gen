@@ -1,7 +1,7 @@
-//// yumemi-016-b14(0.16.0 の便 B14)── cron の Args の窓 `Windowed`。窓は runtime が起床の予定の時刻 `at` から暦で計算する。
-//// 生成の形と第 81・82 条をここで、窓の値(境の日付)・両方の殻で同じ・遅れた起床でも予定の時刻の窓になることは
-//// `yumemi_016_b14_check.mjs`(子の node)で見る。宣言しない fixture の生成物が基点と 1 字も変わらないことは便の results
-//// (`build/b14-golden-diff.txt`)。
+//// 0.16.0 cron Args windows (`Windowed`): computed by the runtime from the scheduled wakeup time `at`.
+//// Tests generated output and rules 81-82 here; boundary dates, cross-target parity, and late-wakeup behavior
+//// run in `yumemi_016_b14_check.mjs` (child Node). Full baseline fixture diff is verified separately.
+////
 
 import gleam/list
 import gleam/string
@@ -24,7 +24,7 @@ fn edit(dir: String, path: String, from: String, to: String) -> Bool
 @external(javascript, "./yumemi_016_b14_test_ffi.mjs", "b14_check")
 fn b14_check() -> String
 
-/// `article_title` の Args を窓の欄(前日・前月・保持の境・掃除の境・起床の時刻)にする
+/// Replace `article_title` Args with window fields (previous day, previous month, retention, purge, scheduled time).
 const time_args = #(
   "Args(slug: Slug)",
   "Args(day: Date, month: Option(Date), purge_before: Datetime, swept_before: Datetime, now: Datetime)",
@@ -38,7 +38,7 @@ const time_imports = #(
 const all_windows =
   "server.PreviousDay(arg: \"day\", zone: \"Asia/Tokyo\"), server.PreviousMonth(arg: \"month\", zone: \"Asia/Tokyo\"), server.MonthsBefore(arg: \"purge_before\", months: 13, zone: \"Asia/Tokyo\"), server.HoursBefore(arg: \"swept_before\", hours: 24), server.ScheduledAt(arg: \"now\")"
 
-/// lambda_target の写しの `article_title` を窓の Args にし、`0 16 * * *` の行の頭に `jobs` を足して生成した (file, notes)
+/// Copy `lambda_target`, give `article_title` window Args, add `jobs` to `0 16 * * *`, and return `(files, notes)`.
 fn generated(
   service: List(#(String, String)),
   jobs: String,
@@ -74,7 +74,7 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   text
 }
 
-/// 第 81・82 条と B14 の待ちの行だけ
+/// Filter to rule 81/82 and pending-window diagnostics.
 fn clause(notes: List(String)) -> List(String) {
   list.filter(notes, fn(line) {
     string.contains(line, "(article 81)")
@@ -83,7 +83,7 @@ fn clause(notes: List(String)) -> List(String) {
   })
 }
 
-/// 窓の値(境の日付)・生成・両方の殻・遅れた起床・やり直し・1 回・宣言しない app・仕事の返りの計 13 件が全部 ok。
+/// All 13 checks (window values, generation, both shells, late wakeup, retry, single-run, untargeted app, report) pass.
 pub fn windows_on_both_shells_test() {
   let out = b14_check()
   string.split(out, "\n")
@@ -92,8 +92,8 @@ pub fn windows_on_both_shells_test() {
   string.split(out, "\n") |> list.length |> should.equal(13)
 }
 
-/// `Windowed` の宣言から:仕事 `titleArticle` は窓を Args の欄の順に並べて `cron.windowed` を呼び、両方の殻の `0 16 * * *` の分岐に
-/// 入る。宣言の順(`PreviousMonth` が先)でなく Args の順。exit 1 の待ちの行(B14)は出ない。
+/// `Windowed` emits `titleArticle` calling `cron.windowed` with windows in Args field order (not declaration order)
+/// and registers it under `0 16 * * *` in both shells, with no exit-1 pending diagnostic.
 pub fn windowed_emits_the_job_test() {
   let #(files, notes) =
     generated(
@@ -120,11 +120,11 @@ pub fn windowed_emits_the_job_test() {
   |> should.be_true
 }
 
-/// 第 81 条(exit 4):Args の欄と窓が 1 対 1 でない・型が合わない・`months`/`hours` が 1 より小さい・同じ Service を Hooked と重ねた。
+/// Rule 81 (exit 4): Args/window mismatch, incompatible types, `months`/`hours` < 1, or overlap with `Hooked`.
 pub fn windowed_fields_clause_test() {
   let head =
     "[exit 4 contradiction] server.gleam: Windowed(service: \"article_title\") "
-  // 欄の無い窓・同じ欄に 2 つ・窓の無い欄
+  // Missing field, duplicate field, and unmapped field
   let #(_, notes) =
     generated(
       [time_args, time_imports],
@@ -139,7 +139,7 @@ pub fn windowed_fields_clause_test() {
     head
       <> "Args field now has no window (Windowed fills every Args field with a window) (article 81) — keep Hooked if a field cannot be made from a window",
   ])
-  // 型が窓と合わない(Date の欄に Datetime の窓、Datetime の欄に PreviousMonth)・months と hours が 0
+  // Incompatible types (Datetime window on Date field, PreviousMonth on Datetime field) and zero months/hours
   let #(_, notes) =
     generated(
       [time_args, time_imports],
@@ -158,7 +158,7 @@ pub fn windowed_fields_clause_test() {
     head
       <> "field swept_before: hours of HoursBefore is less than 1: 0 (article 81)",
   ])
-  // 同じ Service を Hooked と重ねた(仕事の JS の名が重なる)
+  // Overlapping the same Service with `Hooked` (JS job name collision)
   let #(_, notes) =
     generated(
       [time_args, time_imports],
@@ -172,7 +172,7 @@ pub fn windowed_fields_clause_test() {
   ])
 }
 
-/// 第 82 条(exit 4):`zone` が IANA の時刻帯の名でない。時差の字・略号・在らない名は名指し、大小の違う字は正の名を示す。
+/// Rule 82 (exit 4): `zone` must be a valid IANA timezone name (rejects offsets, abbreviations, unknown names; suggests casing).
 pub fn windowed_zone_clause_test() {
   let #(_, notes) =
     generated(
@@ -192,7 +192,7 @@ pub fn windowed_zone_clause_test() {
       <> "month zone \"asia/tokyo\" is not the canonical IANA time zone name (article 82) — write \"Asia/Tokyo\"",
     head <> "purge_before zone \"Nowhere/Land\" " <> not_iana,
   ])
-  // 夏時間のある時刻帯・UTC は通る
+  // DST-observing zones and UTC pass
   let #(_, notes) =
     generated(
       [time_args, time_imports],
@@ -203,8 +203,8 @@ pub fn windowed_zone_clause_test() {
   clause(notes) |> should.equal([])
 }
 
-/// 指し先を宣言しない app(lambda_target から targets を外した写し)の Workers の殻は、窓の仕事にだけ予定の時刻を渡し、
-/// `scheduledAt` を import する。窓でない仕事の呼びは 0.15.0 の形のまま。
+/// In apps without declared targets, the Workers shell passes scheduled time and imports `scheduledAt` only for windowed jobs;
+/// non-windowed job calls remain unchanged.
 pub fn windowed_without_targets_test() {
   let dir = copy_app(fixture)
   edit(dir, "src/service/article_title.gleam", time_args.0, time_args.1)
@@ -248,7 +248,7 @@ pub fn windowed_without_targets_test() {
   |> should.be_true
 }
 
-/// `Windowed` を宣言しない app(lambda_target そのまま)の殻・仕事・deploy の表は committed の fixture と 1 字も変わらない。
+/// Apps without `Windowed` (unmodified `lambda_target`) match the committed fixture byte-for-byte.
 pub fn undeclared_app_keeps_the_fixture_test() {
   let dir = copy_app(fixture)
   let assert Ok(#(files, notes)) = yumemi_gen.generate(dir)

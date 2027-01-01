@@ -1,11 +1,12 @@
-// F1:test の写しの face を `gleam build` する前に、path 依存(yumemi)の指紋 `build/packages/<名>.config_fingerprint` を
-// gleam 自身に書かせる。gleam(1.19.2)は指紋が無いと manifest を古いと見て版を解き直し、Hex の API に問う。写しの build は
-// 毎回まっさらなので、全体の `gleam test` の 1 回ごとに問い、並んで走る便があると rate limit で落ちる。
-// 指紋は gleam が版を解く前に書くので、Hex に届かない proxy で `gleam deps download` を 1 回回す(解けずに落ちるのが正しい、
-// 1 秒ほど)。その後の build は manifest のまま版を解かない。値は自分で算出しない(gleam の内部に依る、k3f)。
-// requirements を書き換えた写し(kit add・依存の足し)は gleam が版を解き直すので、これでは問いは消えない。
-// gleam は path 依存の gleam.toml が指紋より新しいときだけ照らすので、書かせた後の build は yumemi の依存が変わっても manifest を
-// 信じる。yumemi の gleam.toml の依存を変える便は fixture の manifest も追いつかせる(さもないと写しの build が compile で落ちる)。
+// Before running `gleam build` on a copied test face, let Gleam itself write `build/packages/<name>.config_fingerprint`
+// for the path dependency (`yumemi`). Without that fingerprint, Gleam (1.19.2) treats the manifest as stale and
+// re-resolves versions against the Hex API, which hits rate limits when fresh test copies build concurrently.
+// Gleam writes the fingerprint before resolving versions, so running `gleam deps download` once through an unreachable
+// proxy fails fast (~1s) while creating the fingerprint; subsequent builds reuse the manifest without network calls.
+// We never synthesize the fingerprint ourselves because its format is Gleam-internal.
+// Copies whose requirements were rewritten (e.g. adding dependencies) still trigger re-resolution.
+// Gleam only checks a path dependency when its `gleam.toml` is newer than the fingerprint, so changes to `yumemi`'s
+// dependencies must also update the fixture manifests or copied builds will fail to compile.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -18,7 +19,7 @@ function hasFingerprint(face) {
   return fs.existsSync(packages) && fs.readdirSync(packages).some((name) => name.endsWith(".config_fingerprint"));
 }
 
-/** `face` に指紋が無ければ書かせる。`{ status, fingerprint, text }`(status は回さなかったとき null)。 */
+/** Ensure `face` has a config fingerprint file. Returns `{ status, fingerprint, text }` (`status` is `null` if skipped). */
 export function primeFingerprint(face) {
   if (hasFingerprint(face)) return { status: null, fingerprint: true, text: "" };
   const result = spawnSync("gleam", ["deps", "download"], { cwd: face, env: deadEnv, encoding: "utf8", timeout: 60000 });

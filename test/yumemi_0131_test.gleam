@@ -1,6 +1,6 @@
-//// yumemi-0131(0.13.1)── 文書サイトの形の app が本番の前に当たる穴。3 整数・真偽・浮動小数の列で並べた
-//// Paged、2 静的資料の無い app の生成、6 一意の制約の違反の log。Markdown の Component は
-//// `yumemi_0131_markdown_test.gleam`。
+//// Regression tests for 0.13.1 fixes: `Paged` ordered by Int/Bool/Float columns,
+//// generation in apps missing static source docs, and logging unique-constraint violations.
+//// Markdown component tests live in `yumemi_0131_markdown_test.gleam`.
 
 import glance
 import gleam/list
@@ -43,9 +43,9 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   text
 }
 
-// ── 3 Paged を整数・真偽・浮動小数の列で並べる ─────────────────────────────
+// ── Paged ordered by Int, Bool, and Float columns ────────────────────────────
 
-/// 覚え書きに `kind` の列を足し、一覧をその列の降順で刻む。
+/// Add a `kind` column to notes and paginate the list in descending order by that column.
 fn ordered_by(gleam_type: String) -> List(#(String, String, String)) {
   [
     #(
@@ -61,8 +61,8 @@ fn ordered_by(gleam_type: String) -> List(#(String, String, String)) {
   ]
 }
 
-/// keyset の頭の穴(`$2 IS NULL`)に型が無いと、型の無い穴を送る経路(Neon の HTTP)で PostgreSQL が穴の型を
-/// 決められず(`could not determine data type of parameter $2`)、整数の列の一覧は 503 だった。
+/// Without a cast on the keyset head parameter (`$2 IS NULL`), PostgreSQL over untyped-parameter transports
+/// (e.g. Neon HTTP) fails with `could not determine data type of parameter $2`, returning 503.
 pub fn paged_by_integer_casts_the_cursor_test() {
   let #(code, files) = generated(notes, ordered_by("Int"))
   code |> should.equal(0)
@@ -82,8 +82,8 @@ pub fn paged_by_boolean_and_float_casts_the_cursor_test() {
   |> should.be_true
 }
 
-/// 時刻の列は今までどおり(timestamptz を書く)。text の列も頭の穴に型が無いと同じ理由で落ちていたので、
-/// `::text` を書く(柏木 ゲート 2 の P1-2)。key の穴は今までどおり。
+/// Timestamp columns keep `timestamptz`. Text columns also failed for the same reason without a cast,
+/// so emit `::text` on the head parameter as well; key parameters stay unchanged.
 pub fn paged_by_time_is_unchanged_and_text_casts_the_cursor_test() {
   let #(_, files) = generated(notes, [])
   text_of(files, "src/gen/sql.mjs")
@@ -96,7 +96,7 @@ pub fn paged_by_time_is_unchanged_and_text_casts_the_cursor_test() {
   sql |> string.contains("($2 IS NULL OR (") |> should.be_false
 }
 
-// ── 2 静的資料(`src/external_hosts.mjs`・`docs/api-v1.md`)の無い app ───────────────────
+// ── Apps missing static files (`src/external_hosts.mjs`, `docs/api-v1.md`) ───
 
 @external(javascript, "./yumemi_s1_test_ffi.mjs", "remove")
 fn remove(dir: String, file: String) -> Nil
@@ -116,7 +116,7 @@ fn has(files: List(#(String, String)), path: String) -> Bool {
   list.any(files, fn(file) { file.0 == path })
 }
 
-/// 面を置いた app は 2 つの file が無いと exit 3(「静的資料が無い」)で止まっていた。無い file の写しだけを出さない。
+/// Previously an app with a surface failed with exit 3 when either file was absent; skip emitting only missing files.
 pub fn static_materials_are_optional_test() {
   let #(code, files) =
     generated_without("gen/fixtures/article", [
@@ -141,7 +141,7 @@ pub fn static_materials_are_optional_test() {
   has(files, "public/src/gen/doc/api_v1.gleam") |> should.be_true
 }
 
-/// あっても形の違う `external_hosts.mjs` は今までどおり止める(読めない file を黙って落とさない)。
+/// A malformed `external_hosts.mjs` that does exist still fails generation (do not silently drop unreadable files).
 pub fn malformed_external_hosts_still_stops_test() {
   let dir = copy_app("gen/fixtures/article")
   edit(dir, "src/external_hosts.mjs", "EXTERNAL_HOSTS", "OTHER_HOSTS")
@@ -159,8 +159,8 @@ fn style_unit(text: String) -> source.Unit {
   source.Unit(path: "style", text: text, module: module)
 }
 
-/// `gen/doc/api_v1.gleam` は面の `style.body`・`ink`・`heading` を名指しする。3 つを持たない面には class を付けない形で出す
-/// (持つ面は今までと同じ字)。
+/// `gen/doc/api_v1.gleam` references `style.body`, `ink`, and `heading`; emit unclassed markup if a surface lacks them
+/// (output for surfaces that define them is unchanged).
 pub fn api_v1_names_the_face_style_only_when_it_has_them_test() {
   let present =
     static_source.Present(
@@ -189,13 +189,13 @@ pub fn api_v1_names_the_face_style_only_when_it_has_them_test() {
   })
 }
 
-// ── 6 一意の制約の違反の log ─────────────────────────────────────────────
+// ── Unique-constraint violation logging ──────────────────────────────────────
 
 @external(javascript, "./yumemi_0131_test_ffi.mjs", "check")
 fn check(which: String) -> String
 
-/// 内部の失敗は全部 log 無しの 503 unavailable に畳まれていた。畳む前に SQLSTATE と制約・表の名を 1 行出す(応答は替えない)。
-/// 文言は値を含まない SQLSTATE の類だけ(22 の類と JS の例外の文言は出さない、r2)。
+/// Previously all internal failures folded silently into 503 unavailable. Log one line with SQLSTATE, constraint, and table before folding (response unchanged).
+/// Log only value-free SQLSTATE classes (exclude class 22 and raw JS exception messages).
 pub fn unavailable_logs_the_constraint_test() {
   let out = check("unavailable")
   string.contains(out, "NG ") |> should.be_false

@@ -1,18 +1,21 @@
-//// 数える口の器 `Store`(0.12、51 v6「記録と集計の器」)── framework が持つ表の DDL と SQL。
+//// Pageview `Store` — DDL and SQL for framework-managed pageview tracking tables.
 ////
-//// - `db/framework/pageview.sql` ── 表(印・訪問・event・集計)と 3 つの関数の DDL。生成器が ▲ として吐き、
-////   app の DB に当てるのは DDL の便(鷹野専管)。面の門のどれかが `Store` を宣言した app だけ
-//// - SQL の既定 `framework/pageview_record`・`framework/pageview_rollup` ── `sql.mjs` に足す(app に ★ があれば勝つ)
+//// - `db/framework/pageview.sql` — DDL for tables (visitor markers, visits, events, rollups) and
+////   three functions. Emitted only when at least one frontend gate declares `Store`, and applied
+////   to the app database separately by the migration step.
+//// - Default SQL `framework/pageview_record` and `framework/pageview_rollup` — added to `sql.mjs`
+////   (overridable by app-provided SQL).
 ////
-//// 二重計数のうち、id の再送(2)・連打 60 件/分(5)・2 tab の同時(6)は `pageview_record` が印の行ロックの下で持つ。
-//// 訪問は同じ印の event が 30 分以内に続く並び。集計は UTC の日と月で、`excluded` の event は数字から除く。
+//// `pageview_record` prevents duplicate IDs, rate-limits bursts to 60 events/min, and serializes
+//// concurrent tabs under a row lock on the visitor marker. Visits group consecutive events from the
+//// same marker within 30 minutes. Rollups aggregate by UTC day and month, excluding `excluded` events.
 
 import gleam/list
 import yumemi/schema
 import yumemi_gen/internal/emit/types.{type File, File}
 import yumemi_gen/internal/model
 
-/// 面の門のどれかが器 `Store` を宣言したか。
+/// Whether any frontend gate declares the `Store` pageview backend.
 pub fn stored(app: model.App) -> Bool {
   list.any(app.server.counted, fn(counted) {
     case counted.sink {
@@ -22,7 +25,7 @@ pub fn stored(app: model.App) -> Bool {
   })
 }
 
-/// 集計の仕事を回す cron の式(framework の決め打ち、毎日 01:00 UTC)。app の wrangler の triggers に要る。
+/// Cron expression for the daily rollup job (fixed at 01:00 UTC); required in the app's wrangler triggers.
 pub const rollup_schedule = "0 1 * * *"
 
 pub fn files(app: model.App) -> List(File) {

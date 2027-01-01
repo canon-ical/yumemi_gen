@@ -1,11 +1,11 @@
-// yumemi-016-c4b(0.16.0)── Lambda の殻(`server/target/lambda.mjs`)を、PoC P4(tech `_drafts/yumemi-lambda/poc-p4.md`)で見た実機の
-// 振る舞いに寄せた偽の `awslambda` で確かめる。`yumemi_016_c4b_test_ffi.mjs` が子の node で走らせ、1 行 1 件の ok / NG を出す。
-// env `C4B_LAMBDA_MJS` があれば、その file を殻として読む(直す前の殻で落ちることを見る用)。
+// Tests the Lambda shell (`server/target/lambda.mjs`) with a fake `awslambda` matching observed runtime behavior.
+// Run by `yumemi_016_c4b_test_ffi.mjs` in a child node process, printing one ok/NG per line.
+// If `C4B_LAMBDA_MJS` is set, loads that file as the shell instead (useful for confirming regressions against an older shell).
 //
-// 偽の awslambda が真似る実機の 2 つ:
-// - `HttpResponseStream.from` の後に chunk を 1 つも書かずに閉じると、status と header を捨てて 200 の空(octet-stream)になる
-// - streamify した handler の中の投げは、通常の Invoke では成功(FunctionError 無し・payload 0 byte)になる
-// ほかに、`write` が false を返したら `drain` まで書き足さない(backpressure)のを数える。
+// Two runtime behaviors simulated by the fake `awslambda`:
+// - Closing after `HttpResponseStream.from` without writing any chunk discards status/headers and returns an empty 200 octet-stream.
+// - Throwing inside a streamified handler resolves as a successful Invoke (no FunctionError, empty payload).
+// Also tracks backpressure violations (writing before `drain` after `write` returns false).
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
@@ -20,8 +20,8 @@ const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// ── 偽の awslambda ───────────────────────────────────────────────────────────
-// `highWater` byte を書くたびに write が false を返し、次の tick に drain を出す。`overrun` は drain を待たずに書いた回数
+// -- Fake awslambda -------------------------------------------------------------
+// Returns false from `write` every `highWater` bytes and emits `drain` on the next tick. `overrun` counts writes that did not wait for `drain`.
 class FakeStream extends EventEmitter {
   constructor(highWater) {
     super();
@@ -72,11 +72,11 @@ const fakeAws = (highWater = 0) => {
         try {
           await fn(event, stream, context);
         } catch (error) {
-          // 実機:投げても FunctionError は付かず、書いた所までが payload(PoC P4 の 5)
+          // Runtime behavior: throwing does not set FunctionError; bytes written so far become the payload.
           thrown = error;
         }
         const body = Buffer.concat(stream.chunks);
-        // 実機:from の後に 1 つも書かなければ prelude ごと捨てて 200 の空(PoC P4「本文の無い応答」)
+        // Runtime behavior: closing without writing a chunk discards prelude and returns empty 200.
         const wrote = stream.chunks.length > 0;
         const http = stream.meta
           ? wrote
@@ -91,7 +91,7 @@ const fakeAws = (highWater = 0) => {
   };
 };
 
-// ── 偽の口 ─────────────────────────────────────────────────────────────────
+// -- Fake handlers --------------------------------------------------------------
 const SECRET = "origin-secret-0123456789";
 const baseEnv = { AWS_REGION: "ap-northeast-1", YUMEMI_ORIGIN_SECRET: SECRET, API_HOST: "www.example.com" };
 const httpEvent = (over = {}) => ({
@@ -117,7 +117,7 @@ const shell = (impl, extra = {}) => {
 };
 const SECRETISH = "値を含む message 0123";
 
-// ── 1:SQS の道の投げは全件を batchItemFailures に返す ──────────────────────────
+// -- 1: SQS handler throws -> all messages returned in batchItemFailures ---------
 {
   const after = [];
   const { handler, logs } = shell({
@@ -133,7 +133,7 @@ const SECRETISH = "値を含む message 0123";
   check("SQS(streamify):投げは値を含まない 1 行の log にし、after も待つ", logs.length === 1 && !logs[0].includes(SECRETISH) && JSON.parse(logs[0]).yumemi === "lambda.failed" && JSON.parse(logs[0]).entry === "sqs" && JSON.stringify(after) === JSON.stringify(["after"]), { logs, after });
 }
 
-// ── 2:Scheduler の道の投げと知らない event は log の 1 行にして正常に返す ───────────────
+// -- 2: Scheduler throws and unknown events log one line and return normally -----
 {
   const { handler, logs } = shell({ scheduled: async () => { throw Object.assign(new Error(SECRETISH), { code: "boom_code" }); } });
   const r = await handler({ yumemi: "cron", cron: "0 16 * * *", at: "2026-11-12T16:00:00Z" });
@@ -144,7 +144,7 @@ const SECRETISH = "値を含む message 0123";
   check("知らない event(streamify):投げずに log の 1 行(実機では投げても成功に化けるので、見える所に残す)", r2.thrown === null && u.logs.length === 1 && JSON.parse(u.logs[0]).entry === "unknown", { thrown: r2.thrown?.message, logs: u.logs });
 }
 
-// ── 3:本文の無い応答の status と header ───────────────────────────────────────
+// -- 3: status and headers for empty-body responses ------------------------------
 {
   const cases = [
     [403, {}],
@@ -166,7 +166,7 @@ const SECRETISH = "値を含む message 0123";
   check("Function URL(streamify):本文の無い 302 の set-cookie も届く", rc.http?.status === 302 && JSON.stringify(rc.http.cookies) === JSON.stringify(["a=1"]), rc.http);
 }
 
-// ── 4:Function URL の道で app が投げたら 500 にする(成功の 200 に化かさない)───────────────
+// -- 4: app throw in Function URL returns 500 (never masked as 200) --------------
 {
   const { handler, logs } = shell({ fetch: () => { throw new Error(SECRETISH); } });
   const r = await handler(httpEvent());
@@ -187,7 +187,7 @@ const SECRETISH = "値を含む message 0123";
   check("streaming:write が false を返したら drain を待ってから次を書く(1 MiB を 64 KiB ずつ、水位 128 KiB)", r.http?.status === 200 && r.http.body.length === 16 * 64 * 1024 && r.overrun === 0, { status: r.http?.status, length: r.http?.body.length, overrun: r.overrun });
 }
 
-// ── 6:応答の本文の上限は殻で切らない(ゲート 2 の P1-4、Lambda の側に任せる)──────────────────────
+// -- 6: shell does not truncate response bodies (enforced by Lambda itself) ------
 {
   const size = 21 * 1024 * 1024;
   const declared = shell({ fetch: () => new Response("x".repeat(size), { headers: { "content-type": "text/plain", "content-length": String(size) } }) });
@@ -200,7 +200,7 @@ const SECRETISH = "値を含む message 0123";
   check("上限:長さの分からない本文(25 MiB)を途中で止めて閉じず、全部届ける", r2.http?.status === 200 && r2.http.body.length === 400 * 64 * 1024 && run.logs.length === 0, { length: r2.http?.body.length, logs: run.logs });
 }
 
-// ── 6b:drain の待ちの間に stream が閉じるか落ちたら返る(ゲート 2 の P2-1、柏木の再現)──────────────
+// -- 6b: resolves if stream closes or errors while waiting for drain -------------
 for (const mode of ["destroy", "error"]) {
   let stream;
   const aws = {
@@ -208,7 +208,7 @@ for (const mode of ["destroy", "error"]) {
     streamifyResponse(fn) {
       return async (event) => {
         stream = new Writable({ highWaterMark: 16, write(_chunk, _enc, cb) { setTimeout(cb, 5); } });
-        stream.on("error", () => {}); // runtime の側の受け
+        stream.on("error", () => {}); // runtime error listener
         let n = 0;
         const write = stream.write.bind(stream);
         stream.write = (c) => { n++; const r = write(c); if (n === 3) setTimeout(() => (mode === "error" ? stream.destroy(new Error("x")) : stream.destroy()), 1); return r; };
@@ -224,14 +224,14 @@ for (const mode of ["destroy", "error"]) {
   check(`streaming:drain を待つ間に stream が ${mode} されたら、本文の残りを捨てて返り after も待つ`, r === "returned" && JSON.stringify(after) === JSON.stringify(["after"]), { result: r, after });
 }
 
-// ── 6c:Function URL の道で TargetError が投げられたら、その status(503)を返す(ゲート 2 の P2-2)──────────
+// -- 6c: TargetError in Function URL returns its status (503) --------------------
 {
   const { handler, logs } = shell({ fetch: () => { throw new TargetError("secret_unreadable"); } });
   const r = await handler(httpEvent());
   check("Function URL(streamify):TargetError は error.status(503)、log の code は secret_unreadable", r.http?.status === 503 && logs.length === 1 && JSON.parse(logs[0]).code === "secret_unreadable", { status: r.http?.status, logs });
 }
 
-// ── 6d:失敗の log の name は字のときだけ、reason は殻が付ける unknown_cron だけ(ゲート 2 の P2-3)──────────
+// -- 6d: failure log includes `name` only when string, `reason` only `unknown_cron` --
 {
   const { handler, logs } = shell({ scheduled: async () => { throw Object.assign(new Error("x"), { name: { value: SECRETISH }, reason: SECRETISH }); } });
   await handler({ yumemi: "cron", cron: "0 16 * * *", at: "2026-11-12T16:00:00Z" });
@@ -239,7 +239,7 @@ for (const mode of ["destroy", "error"]) {
   check("log:仕事が投げたものの name(字でない)と reason は載せない", logs.length === 1 && line?.name === null && !("reason" in line) && !logs[0].includes(SECRETISH), logs);
 }
 
-// ── 7:crons の表に無い式の Scheduler の event ──────────────────────────────────────
+// -- 7: Scheduler event with cron expression not in table ------------------------
 {
   const seen = [];
   const { handler, logs } = shell({ scheduled: async (e) => { seen.push(e.cron); } }, { options: { crons: [{ workers: "0 16 * * *", scheduler: "cron(0 16 * * ? *)" }] } });
@@ -248,7 +248,7 @@ for (const mode of ["destroy", "error"]) {
   check("crons:表の式は scheduled へ、表に無い式(古い版の予定の残り)は呼ばずに log の 1 行", JSON.stringify(seen) === JSON.stringify(["0 16 * * *"]) && logs.length === 1 && JSON.parse(logs[0]).entry === "cron" && JSON.parse(logs[0]).reason === "unknown_cron", { seen, logs });
 }
 
-// ── 8:log の行に版の印 ─────────────────────────────────────────────────────────
+// -- 8: build stamp included in log entries --------------------------------------
 {
   const { handler, logs } = shell({}, { options: { build: { yumemi: "0.16.0", input: "abc123def456", targets: ["workers", "lambda"] } } });
   await handler({ hello: 1 });

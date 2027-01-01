@@ -1,12 +1,12 @@
-// 0.16.0 B1a ── 行の写しを生成器が書く読み(`server.reads` の `Read`、returns が Entity)。`yumemi_016_b1a_test_ffi.mjs` が
-// `node test/yumemi_016_b1a_check.mjs` で走らせ、1 行 1 件の ok / NG を出す。
+// Verify generated row decoders for typed reads (`server.reads` `Read` returning an Entity).
+// Invoked by `yumemi_016_b1a_test_ffi.mjs` as `node test/yumemi_016_b1a_check.mjs` (one ok / NG per line).
 //
-// 1. `gen/fixtures/typed_read` を生成・build・束ねて偽の要求を通す:`List(e.E)`・`Option(e.E)`・`e.E` の 3 つの形が codec の
-//    Entity の decoder で写り、`Column` の列(`body_text`)が欄 `body` に入る。穴は args の順で、`List(NoteId)` の要素は
-//    hook `encode_note_id` を通る
-// 2. `e.E` の 0 行は 404 `not_found`、decoder の読む列が行に欠ければ列を名指して落ちる(`SELECT *` の読み)
-// 3. header の hash は `server.reads` の `Read` の行を替えると変わり、替えなければ変わらない
-// 4. 宣言しない app(notes・article・cms)の生成物は commit した fixture と変わらない
+// 1. Generate, build, and bundle `gen/fixtures/typed_read` and run fake requests: `List(e.E)`, `Option(e.E)`, and `e.E`
+//    decode via the Entity codec, mapping `Column` (`body_text`) to field `body`. Parameters follow args order;
+//    `List(NoteId)` elements pass through hook `encode_note_id`.
+// 2. Zero rows for `e.E` returns 404 `not_found`; missing decoder columns fail naming the column (`SELECT *` read).
+// 3. Header hash changes when a `Read` entry in `server.reads` changes, and stays stable otherwise.
+// 4. Apps without declarations (notes, article, cms) match committed fixtures.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -48,7 +48,7 @@ const prepare = (fixture, dir, name) => {
   fs.writeFileSync(path.join(dir, "manifest.toml"), absolute(fs.readFileSync(path.join(face, "manifest.toml"), "utf8")));
 };
 
-// ── 1. 生成 ─────────────────────────────────────────────────────────────────────
+// ── 1. Generation ────────────────────────────────────────────────────────────
 prepare("typed_read", app, "typed_read");
 const generated = run(process.execPath, [runner, app, app], root, "gen.txt");
 check("generate: the app with Read of List(e.E), Option(e.E) and e.E generates (exit 0)", generated.status === 0, generated.text.slice(-400));
@@ -79,7 +79,7 @@ for (let attempt = 0; attempt < 5 && built.status !== 0 && /rate limit|Hex API/i
 }
 check("build: the Service calls the three generated mouths and the package compiles", built.status === 0, built.text.slice(-600));
 
-// ── 3. header の hash ──────────────────────────────────────────────────────────
+// ── 3. Header hash ───────────────────────────────────────────────────────────
 {
   const again = path.join(work, "again");
   const changed = path.join(work, "changed");
@@ -130,11 +130,11 @@ const errors = [];
 const original = console.error;
 console.error = (...args) => errors.push(args.map((arg) => arg instanceof Error ? `${arg.message} ${arg.cause?.message ?? ""}` : typeof arg === "string" ? arg : JSON.stringify(arg)).join(" "));
 try {
-  // ── 1. 要求 ─────────────────────────────────────────────────────────────────
+  // ── 1. Requests ──────────────────────────────────────────────────────────────
   rows = {
     "note_list/recent": [note(second, "two", "2026-11-12T01:00:00Z"), note(first, "one", "2026-11-11T01:00:00Z")],
     "note_list/latest": [note(second, "two", "2026-11-12T01:00:00Z")],
-    // `SELECT n.*` の行は表の列を全部持つ(欄でない列 phase は写しに出ない)
+    // `SELECT n.*` rows contain all table columns (non-field column `phase` is excluded from decoded output)
     "note_list/one": [{ ...note(first, "one", "2026-11-11T01:00:00Z"), phase: "draft" }],
   };
   const reply = await get(`/api/notes?id=${first}`);
@@ -159,7 +159,7 @@ try {
   const none = parse((await get(`/api/notes?id=${first}`)).body);
   check("request: Option(note.Note) with no row is None", none !== null && none.latest === null && none.one?.id === first, none);
 
-  // ── 2. 0 行と欠けた列 ─────────────────────────────────────────────────────────
+  // ── 2. Zero rows and missing columns ─────────────────────────────────────────
   rows["note_list/one"] = [];
   const gone = await get(`/api/notes?id=${first}`);
   check("single: e.E with no row answers 404 not_found (no empty value)", gone.status === 404 && parse(gone.body)?.code === "not_found", gone);
@@ -169,7 +169,7 @@ try {
   check("columns: a row without a column the decoder reads (SELECT * of a table without body_text) fails (503), the log naming the read and the column",
     short.status === 503 && errors.some((line) => line.includes('"yumemi":"read.columns","read":"note_list/one","missing":["body_text"]')), { short, errors });
 
-  // ── 2b. NULL の列(B1c、B1b のゲート 2 の P1-1)──────────────────────────────────
+  // ── 2b. NULL columns ─────────────────────────────────────────────────────────
   rows["note_list/one"] = [note(first, "one", "2026-11-11T01:00:00Z")];
   rows["note_list/recent"] = [note(second, "two", "2026-11-12T01:00:00Z"), { ...note(first, "one", "2026-11-11T01:00:00Z"), title: null }];
   errors.length = 0;
@@ -180,9 +180,9 @@ try {
   console.error = original;
 }
 
-// ── 4. 宣言しない app ─────────────────────────────────────────────────────────
+// ── 4. Apps without declarations ─────────────────────────────────────────────
 {
-  // commit した article・cms の src/gen/reads は基点の生成器でも違う(B2b の check と同じく外し、全 fixture の基点との 1 字比べは便の results)
+  // Committed `src/gen/reads` for article and cms already differ on baseline generator (excluded; full baseline diff checked separately)
   const skip = (relative) => /(^|\/)(build|node_modules)(\/|$)/.test(relative) || relative.endsWith("gleam.toml") || relative.startsWith("src/gen/reads/");
   const files = (dir, base = dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((item) => {
     const full = path.join(dir, item.name);
@@ -207,7 +207,7 @@ try {
     const result = run(process.execPath, [runner, copy, copy], root, `gen-${name}.txt`);
     const before = files(fixture).sort();
     const after = files(copy).sort();
-    // notes の fixture は 0.13.0 の生成物のまま commit してあり、0.15.0 の audit(`audit_entry`)の 2 file が基点の生成器でも違う
+    // Notes fixture is committed at 0.13.0 output; the two 0.15.0 `audit_entry` files already differ on baseline generator
     const stale = name === "notes" ? ["db/framework/audit_entry.sql", "src/gen/sql.mjs"] : [];
     const differ = after.filter((file) => !stale.includes(file) && (!before.includes(file) || !fs.readFileSync(path.join(fixture, file)).equals(fs.readFileSync(path.join(copy, file)))));
     const missing = before.filter((file) => !after.includes(file));

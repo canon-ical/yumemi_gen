@@ -1,10 +1,10 @@
-// yumemi-016-b12b(0.16.0 B12b)── 鍵の替え `Rekey` と照合の値 `secret.lookup`。`yumemi_016_b12b_test_ffi.mjs` が
-// `node test/yumemi_016_b12b_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。DB は偽(DEK の表を Map で持ち、SQL は名で引く)。
-// `rekey`:包み直しの前後で全部開く、頁と起床の上限、開けない行は飛ばして残す、どちらの鍵とも違う行は数えるだけ、previous が無ければ書かない
-// `crash`:頁の途中で落ちた起床の後も全部開き、次の起床が残りを拾う。済んだ後の起床は何も書かない。同時の 2 本でも 1 行 1 回
-// `cron`:framework の `cron.rekey` が生成の runtime の `run`・`statement` で回り、log の 1 行は数だけ
-// `lambda`:Lambda の Target(Secrets Manager の偽)で包み直した DEK を Workers が今の鍵だけで開く
-// `lookup`:label で値が変わり、同じ入力で同じ。読みの穴と ★ の `x.lookup` が同じ値。Workers と Lambda で同じ。claim の像は前のまま
+// Verify key rotation (`Rekey`) and lookup hashes (`secret.lookup`) in a child Node process.
+// Invoked by `yumemi_016_b12b_test_ffi.mjs` as `node test/yumemi_016_b12b_check.mjs <which>` (fake DEK Map DB, one ok / NG per line).
+// `rekey`: all values decrypt before/after rewrap, page/run limits, corrupted rows skipped, unknown key_ids counted only, no writes without previous key.
+// `crash`: mid-page crash leaves all values decryptable and next run finishes remaining rows; completed run writes nothing; concurrent runs update each row once.
+// `cron`: `cron.rekey` runs via generated runtime `run`/`statement`, logging counts only.
+// `lambda`: DEKs rewrapped on Lambda (fake Secrets Manager) decrypt on Workers using only the current key.
+// `lookup`: output varies by label, deterministic for same input, matches between read params and app `x.lookup`, identical on Workers/Lambda; claim digest unchanged.
 import path from "node:path";
 import { createHmac } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -27,15 +27,15 @@ const b64 = (bytes) => Buffer.from(bytes).toString("base64");
 const kekA = b64(new Uint8Array(32).fill(7));
 const kekB = b64(new Uint8Array(32).fill(9));
 const seals = { chat: { name: "chat", kek: "KEK_A", previous: "KEK_A_PREV" } };
-// 生成の `sql.mjs` の鍵(字は偽の DB が使わない ── 名で引く)
+// Key in generated `sql.mjs` (value unused by fake DB, which looks up by name)
 const SQL = Object.fromEntries(["get", "put", "rekey_page", "rekey_swap", "rekey_count"].map((name) => [`framework/seal_chat_${name}`, name]));
 const owners = (n) => Array.from({ length: n }, (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`);
 const c = { tag: (value) => value?.tag, encode: (value) => value ?? null, unwrap: (value) => value };
 const { run, statement } = runtime({ SQL, c, manualVerbs: { names: new Set() }, verbs: {}, roots: {}, actors: {}, seals });
 
 /**
- * 偽の DB:DEK の表(持ち主 → {dek, key_id})。`crashAfter` を置くと、次の transaction はその数の文だけ書いて落ちる
- * (Postgres の transaction は全部か無しだが、行ごとの冪等を見るために、途中まで書いて落ちる最悪の形にする)
+ * Fake DB: DEK table (owner -> {dek, key_id}). Setting `crashAfter` throws mid-transaction after that many statements
+ * (real Postgres rolls back atomically; partial writes test per-row idempotency under the worst case).
  */
 function fakeDb(rows = new Map()) {
   const calls = [];
@@ -103,7 +103,7 @@ const rejects = async (work) => {
     return error ?? new Error("rejected without a value");
   }
 };
-/** 持ち主ごとに値を 1 つ封じる。返りは [持ち主, 行, 暗号文] の並び */
+/** Seal one value per owner. Returns an array of [owner, row, ciphertext]. */
 async function sealAll(t, db, list) {
   const values = [];
   for (const [index, owner] of list.entries()) {
@@ -112,7 +112,7 @@ async function sealAll(t, db, list) {
   }
   return values;
 }
-/** 全部の値を開けた数(開けない値は数えない) */
+/** Count how many values decrypt cleanly (failures are skipped). */
 async function openCount(t, db, values) {
   let opened = 0;
   for (const [owner, row, raw] of values) {
@@ -127,7 +127,7 @@ async function openCount(t, db, values) {
 const keyIds = (db) => [...db.rows.values()].map((row) => row.key_id);
 const snapshot = (db) => JSON.stringify([...db.rows.entries()].sort());
 
-// ── 包み直し ──────────────────────────────────────────────────────────────────
+// ── Rewrapping ───────────────────────────────────────────────────────────────
 async function rekey() {
   const old = workers({ KEK_A: kekA });
   const rotated = workers({ KEK_A: kekB, KEK_A_PREV: kekA });
@@ -136,27 +136,27 @@ async function rekey() {
   const values = await sealAll(old, db, owners(25));
   const oldId = db.rows.get(owners(1)[0]).key_id;
   check("rekey: before rekeying, every value opens with the new KEK and previous", (await openCount(rotated, db, values)) === 25);
-  // 1 回目の起床(頁 4 行 × 3 頁)
+  // First run (page size 4 x 3 pages)
   const first = await rekeySeal({ db, run, statement, t: rotated, seal: seals.chat, pageRows: 4, pages: 3 });
   const newId = keyIds(db).find((id) => id !== oldId);
   check("rekey: one wake rewraps at most pages × rows (4 × 3) and reports what remains", first.rewrapped === 12 && first.failed === 0 && first.remaining === 13 && first.unknown === 0, first);
   check("rekey: the rewrapped rows carry the current KEK's key_id, the rest keep the old one", keyIds(db).filter((id) => id === newId).length === 12 && keyIds(db).filter((id) => id === oldId).length === 13);
   check("rekey: half way through, every value still opens (old rows with previous, new rows with the current KEK)", (await openCount(rotated, db, values)) === 25);
   check("rekey: half way through, without previous only the rewrapped rows open", (await openCount(after, db, values)) === 12);
-  // 1 頁は読み 1 文と書きの transaction 1 つ
+  // One read query and one write transaction per page
   const pages = db.calls.filter((call) => call.key === "framework/seal_chat_rekey_page").length;
   const transactions = db.calls.filter((call) => call.key === "transaction");
   check("rekey: each page is one read and one write transaction of one CAS per row", pages === 3 && transactions.length === 3 && transactions.every((call) => call.size === 4), { pages, transactions });
   const second = await rekeySeal({ db, run, statement, t: rotated, seal: seals.chat });
   check("rekey: the next wake picks up the rest", second.rewrapped === 13 && second.remaining === 0 && keyIds(db).every((id) => id === newId), second);
   check("rekey: after rekeying, every value opens with the current KEK alone (previous can be removed)", (await openCount(after, db, values)) === 25);
-  // 済んだ後の起床は何も書かない
+  // Subsequent run after completion performs no writes
   const before = snapshot(db);
   const mark = db.calls.length;
   const third = await rekeySeal({ db, run, statement, t: rotated, seal: seals.chat });
   const late = db.calls.slice(mark).map((call) => call.key);
   check("rekey: a wake after all rows are rewrapped writes nothing (one empty page read and the count)", third.rewrapped === 0 && third.remaining === 0 && snapshot(db) === before && late.join(",") === "framework/seal_chat_rekey_page,framework/seal_chat_rekey_count", { third, late });
-  // previous の秘密が無い・previous が今の鍵と同じ ── 頁を読まず書かない
+  // Missing `previous` secret, or `previous` equal to current key: neither reads nor writes pages
   for (const [label, t] of [["no previous secret", after], ["previous equal to the KEK", workers({ KEK_A: kekB, KEK_A_PREV: kekB })]]) {
     const quiet = fakeDb(new Map(db.rows));
     const report = await rekeySeal({ db: quiet, run, statement, t, seal: seals.chat });
@@ -164,7 +164,7 @@ async function rekey() {
   }
   const declaredNone = await rekeySeal({ db: fakeDb(new Map(db.rows)), run, statement, t: rotated, seal: { ...seals.chat, previous: null } });
   check("rekey: a seal declared without previous writes nothing", declaredNone.rewrapped === 0, declaredNone);
-  // 開けない行(previous の key_id なのに包みが壊れた)は飛ばして残し、どちらの鍵とも違う行は数えるだけ
+  // Rows with `previous` key_id that fail to unwrap are skipped and kept; unknown key_ids are only counted
   const mixed = fakeDb();
   const mixedValues = await sealAll(old, mixed, owners(9));
   const [brokenOwner] = owners(3).slice(2);
@@ -177,13 +177,13 @@ async function rekey() {
   check("rekey: every other value opens with the current KEK alone", (await openCount(after, mixed, mixedValues)) === 8);
   const again = await rekeySeal({ db: mixed, run, statement, t: rotated, seal: seals.chat, pageRows: 2, pages: 10 });
   check("rekey: the next wake skips the broken row again and rewraps nothing", again.rewrapped === 0 && again.failed === 1 && again.remaining === 2, again);
-  // 既定の上限
+  // Default limits
   check("rekey: the default limit is 100 rows × 10 pages per wake", rekeyPageRows === 100 && rekeyPages === 10);
   const missing = await rejects(() => rekeySeal({ db: fakeDb(), run, statement, t: workers({ KEK_A_PREV: kekA }), seal: seals.chat }));
   check("rekey: without the current KEK the job stops with 503 seal_kek_missing", missing?.code === "seal_kek_missing" && missing?.status === 503, missing?.code);
 }
 
-// ── 途中で落ちる・同時の 2 本 ─────────────────────────────────────────────────────
+// ── Mid-page crash and concurrent runs ───────────────────────────────────────
 async function crash() {
   const old = workers({ KEK_A: kekA });
   const rotated = workers({ KEK_A: kekB, KEK_A_PREV: kekA });
@@ -191,7 +191,7 @@ async function crash() {
   const db = fakeDb();
   const values = await sealAll(old, db, owners(10));
   const oldId = db.rows.get(owners(1)[0]).key_id;
-  // 2 頁目の transaction が 2 行書いたところで落ちる
+  // Crash after writing 2 rows in page 2's transaction
   let transactions = 0;
   const transaction = db.transaction;
   db.transaction = async (operations) => {
@@ -206,7 +206,7 @@ async function crash() {
   const next = await rekeySeal({ db, run, statement, t: rotated, seal: seals.chat, pageRows: 4, pages: 3 });
   check("crash: the next wake rewraps the rest", next.rewrapped === 4 && next.remaining === 0, next);
   check("crash: every value then opens with the current KEK alone", (await openCount(after, db, values)) === 10);
-  // 頁を読んでから書くまでに別の起床が先に包み直した行は CAS が 0 行で、潰さない(同時の 2 本は 1 行を 1 回だけ書く)
+  // Rows already rewrapped by a concurrent run yield 0 rows on CAS (so two concurrent runs update each row once)
   const both = fakeDb();
   const bothValues = await sealAll(old, both, owners(30));
   const [one, two] = await Promise.all([
@@ -216,7 +216,7 @@ async function crash() {
   check("crash: two wakes at once rewrap each row once between them and every value opens with the current KEK alone", one.rewrapped + two.rewrapped === 30 && (await openCount(after, both, bothValues)) === 30, { one, two });
 }
 
-// ── framework の cron の仕事 ─────────────────────────────────────────────────────
+// ── Framework cron job ───────────────────────────────────────────────────────
 async function cronJob() {
   const old = workers({ KEK_A: kekA });
   const db = fakeDb();
@@ -238,7 +238,7 @@ async function cronJob() {
   check("cron: the log carries no key_id, wrap or plaintext", !leaked, lines);
 }
 
-// ── Lambda の Target ───────────────────────────────────────────────────────────
+// ── Lambda target ────────────────────────────────────────────────────────────
 function lambdaOf(secrets) {
   const SECRET = "origin-secret-0123456789";
   const reads = [];
@@ -276,17 +276,17 @@ async function lambdaTarget() {
   const report = await rekeySeal({ db, run, statement, t, seal: seals.chat });
   check("lambda: rekeying on Lambda reads kek and previous from Secrets Manager", report.rewrapped === 5 && shell.reads.includes("KEK_A") && shell.reads.includes("KEK_A_PREV"), { report, reads: shell.reads });
   check("lambda: DEKs rewrapped on Lambda open on Workers with the current KEK alone", (await openCount(workers({ KEK_A: kekB }), db, values)) === 5);
-  // Workers で包み直した表と Lambda で包み直した表は、同じ鍵の版になる
+  // Tables rewrapped on Workers and Lambda converge to the same key version
   const other = fakeDb();
   await sealAll(workers({ KEK_A: kekA }), other, owners(2));
   await rekeySeal({ db: other, run, statement, t: workers({ KEK_A: kekB, KEK_A_PREV: kekA }), seal: seals.chat });
   check("lambda: Workers and Lambda rewrap to the same key_id", keyIds(other)[0] === keyIds(db)[0]);
 }
 
-// ── 照合の値 ───────────────────────────────────────────────────────────────────
+// ── Lookup hashes ────────────────────────────────────────────────────────────
 const HMAC_KEY = "s".repeat(40);
 const expected = (label, value) => createHmac("sha256", HMAC_KEY).update("yumemi.lookup\n" + label + "\n" + value).digest("hex");
-/** 読みの穴に置いた像(読みの 1 文の穴の 1 つ目)と、★ の `x.lookup` の値 */
+/** Compare the digest placed in a read parameter (first param) with app `x.lookup` */
 async function viaRead(target, request) {
   const seen = [];
   const db = {
@@ -320,15 +320,15 @@ async function lookupCheck() {
   check("lookup: another label gives another value for the same input", a !== b);
   check("lookup: the value is HMAC-SHA256(SECRET_HMAC, 'yumemi.lookup\\n' + label + '\\n' + value) in hex", a === expected("customer.phone", phone) && b === expected("reservation.phone", phone));
   check("lookup: another input under the same label gives another value", (await viaRead(t, lookup("+819012345679", "customer.phone"))).hole !== a);
-  // claim の像(`secret.hmac`)は前と同じ ── label の無い値は claimLabel の像
+  // Claim digest (`secret.hmac`) is unchanged: unlabeled values match claimLabel
   const claim = (await viaRead(t, hmac(phone))).hole;
   check("lookup: secret.hmac keeps the claim image (HMAC of claimLabel + value), different from any lookup value", claim === createHmac("sha256", HMAC_KEY).update("claim:" + phone).digest("hex") && claim !== a);
-  // Workers の binding(`.get()`)と Lambda(Secrets Manager)で同じ
+  // Identical across Workers binding (`.get()`) and Lambda (Secrets Manager)
   const bound = workers({ SECRET_HMAC: { get: async () => HMAC_KEY } });
   const shell = lambdaOf({ SECRET_HMAC: HMAC_KEY });
   const onLambda = (await viaRead(await shell.target(), lookup(phone, "customer.phone"))).hole;
   check("lookup: Workers (plain secret and Secret Store binding) and Lambda (Secrets Manager) give the same value", (await viaRead(bound, lookup(phone, "customer.phone"))).hole === a && onLambda === a && shell.reads.includes("SECRET_HMAC"), { onLambda, reads: shell.reads });
-  // label の形
+  // Label formatting
   const bad = ["", "Customer.phone", "customer..phone", "customer.phone\n", "a b", ".x"].filter((label) => {
     try {
       lookup(phone, label);
@@ -343,7 +343,7 @@ async function lookupCheck() {
   check("lookup: without SECRET_HMAC the read stops and the plaintext is not in the error", missing && !String(missing.message).includes(phone), missing?.message);
 }
 
-/** ★ の verb が `x.lookup` で作る値と読みの穴の値 */
+/** Value produced by app verb `x.lookup` vs read parameter value */
 async function starLookup() {
   const t = workers({ SECRET_HMAC: HMAC_KEY });
   const phone = "+819012345678";

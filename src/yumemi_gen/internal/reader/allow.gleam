@@ -1,12 +1,13 @@
-//// allow の句を読む口。★ の Service が `import gen/allow/<m> as allow` で使う構成子と判定を、
-//// allow module ごとに集める。`gen/allow/<m>` の生成(`emit/allow`)だけが使う ──
-//// model の Service には載せない(reader.gleam の `subjects` は root の Actor を決める分だけ)。
+//// Reads `allow` clauses from Service modules. Collects, per allow module, the constructors and
+//// predicates used by services that `import gen/allow/<m> as allow`. Used only by `emit/allow`
+//// to generate `gen/allow/<m>` — not stored on `model.Service` (`reader.gleam`'s `subjects` only
+//// keeps what is needed to determine the root actor).
 ////
-//// 読むもの:
-//// - `service` 定数の `allow: [...]` の各句。`Clause(who:, at:, owner:)` の構成子名と、
-////   `Only([...])` の要素の module(= その phase を持つ Entity)
-//// - 略記の句。大文字(`allow.Anyone`)は who の名、小文字(`allow.staff`)は句の定数
-//// - module 全体(コメントを除く)の `allow.<name>(` の呼び出し ── `is_self` / `is_<entity>` / `party_of`
+//// What this reads:
+//// - Each clause in the `service` constant's `allow: [...]`: constructor names in
+////   `Clause(who:, at:, owner:)` and modules of elements inside `Only([...])` (the entities owning those phases)
+//// - Shorthand clauses: capitalised (`allow.Anyone`) denotes a `who` constructor; lowercase (`allow.staff`) denotes a clause constant
+//// - Calls to `allow.<name>(` anywhere in the module (excluding comments), such as `is_self`, `is_<entity>`, `party_of`
 
 import glance
 import gleam/list
@@ -22,23 +23,23 @@ pub type Usage {
   Usage(
     /// "gen/allow/muse"
     path: String,
-    /// この allow module を `as allow` で import する Service の module 名
+    /// Service module names that import this allow module `as allow`
     services: List(String),
-    /// who に書かれた構成子。初出の順
+    /// Constructors written in `who`, in order of first appearance
     whos: List(String),
-    /// owner に書かれた構成子(`NoOwner` / `Self` / `Via<Entity>Party`)。初出の順
+    /// Constructors written in `owner` (`NoOwner` / `Self` / `Via<Entity>Party`), in order of first appearance
     owners: List(String),
-    /// `Only([...])` の要素の module(`entity/` を落とした名)。初出の順
+    /// Modules of elements in `Only([...])` (with `entity/` stripped), in order of first appearance
     phase_modules: List(String),
-    /// 小文字の略記の句(`allow.staff`)
+    /// Lowercase shorthand clauses (e.g. `allow.staff`)
     shorthands: List(String),
-    /// ★ が呼ぶ判定の名(`is_self` / `is_staff` / `party_of` …)
+    /// Predicate names called by the service (`is_self`, `is_staff`, `party_of`, ...)
     calls: List(String),
   )
 }
 
-/// owner の名から party への道。`Via<Entity>Party` はその Entity の `party` 欄。
-/// それ以外(`NoOwner` / `Self`)は None。
+/// Extracts the owning entity name from an `owner` constructor name.
+/// `Via<Entity>Party` maps to that entity's `party` field; `NoOwner` and `Self` return `None`.
 pub fn owner_entity(owner: String) -> Option(String) {
   case string.starts_with(owner, "Via"), string.ends_with(owner, "Party") {
     True, True -> {
@@ -99,12 +100,12 @@ fn merge(left: Usage, right: Usage) -> Usage {
   )
 }
 
-/// 初出の順を保った和。
+/// Union preserving order of first appearance.
 fn union(left: List(String), right: List(String)) -> List(String) {
   list.unique(list.append(left, right))
 }
 
-/// reader.gleam の `allow_module_of` と同じ条件 ── `gen/allow/` の下を `allow` の名で import。
+/// Same condition as `allow_module_of` in `reader.gleam`: imports under `gen/allow/` aliased as `allow`.
 fn allow_import(module: glance.Module) -> Option(String) {
   case
     list.find_map(module.imports, fn(definition) {
@@ -213,7 +214,7 @@ fn phase_module(alias: String, aliases: List(#(String, String))) -> String {
   }
 }
 
-/// `allow.<name>(` の呼び出し。コメントは token の段で落とす。
+/// Finds `allow.<name>(` calls. Comments are dropped during tokenisation.
 fn calls(text: String) -> List(String) {
   glexer.new(text)
   |> glexer.lex

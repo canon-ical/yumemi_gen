@@ -1,16 +1,16 @@
-// 0.17.0 ── Service と Entity を中身で見分け、ドメインを先に置く並び(`article.gleam` + `article/publish.gleam`)を受ける。
-// `yumemi_017_layout_test_ffi.mjs` が `node test/yumemi_017_layout_check.mjs` で走らせ、1 行 1 件の ok / NG を出す。
+// Verifies that Services and Entities are classified by content and domain-first layouts (`article.gleam` + `article/publish.gleam`).
+// Invoked by `yumemi_017_layout_test_ffi.mjs` via `node test/yumemi_017_layout_check.mjs`, printing one ok / NG per line.
 //
-// 1. same:`gen/fixtures/article`(旧い並び)と `gen/fixtures/article_domain`(同じ app を新しい並びへ移したもの)を `gen.generate`
-//    に掛け、file の道の集合が同じ。各 file で article_domain 側の字を「本当の道 → 鍵」に戻し、`sha256:` の 16 進を伏せると byte で同じ
-// 2. paths:article_domain の生成物の `.gleam` に `import entity/`・`import service/`、`.mjs` に `'../entity/`・`'../service/` が無い
-// 3. reads:Service が他の Service を import する形(`import article/read`)の `readAliases` が旧い並びの `import service/article_read`
-//    と同じ(runtime の `reads_reached` が字でなく import を引く)
-// 4. typed:`gen/fixtures/typed_read` を新しい並び(`note.gleam` + `note/list.gleam`、server.gleam の `imports: ["note"]`)へ写し、
-//    生成(exit 0)・`gleam build`・`gen/registry.mjs` と `gen/names.mjs` の node の import が通る。旧い字 `imports: ["entity/note"]` の
-//    ままでも生成物は同じ(hash の他)
-//    article の fixture は 0.16.0 でも api の package として compile しない(`yumemi/idp` が無い、`Http` に `pages` が無い、★ の
-//    Service の本文)ので、build と JS の import は compile の通る typed_read の写しで見る
+// 1. same: `gen/fixtures/article` (legacy layout) and `gen/fixtures/article_domain` (same app in domain-first layout)
+//    emit the same set of files; mapping real paths back to keys and masking `sha256:` hex makes them byte-identical.
+// 2. paths: `article_domain` outputs contain no `import entity/`, `import service/`, `'../entity/`, or `'../service/`.
+// 3. reads: cross-Service import (`import article/read`) yields the same `readAliases` as legacy `import service/article_read`.
+//    (Runtime `reads_reached` follows imports rather than literal names.)
+// 4. typed: copies `gen/fixtures/typed_read` into domain-first layout (`note.gleam` + `note/list.gleam`, `imports: ["note"]`),
+//    verifying generation (exit 0), `gleam build`, and Node imports of `gen/registry.mjs` and `gen/names.mjs`.
+//    Keeping the legacy `imports: ["entity/note"]` produces identical output (apart from hashes).
+//    (The `article` fixture does not compile as a standalone api package, so build and JS import checks use
+//    a copy of `typed_read`.)
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -32,6 +32,8 @@ const work = path.join(root, "build", "017-layout");
 const gleamBuild = path.join(root, "build/dev/javascript/yumemi/yumemi");
 const out = [];
 const check = (name, ok, detail = "") => out.push(`${ok ? "ok" : "NG"} ${name}${ok || detail === "" ? "" : ` ── ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+const { Result$isOk, Result$Ok$0, Result$Error$0 } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/gleam.mjs")).href);
+const { arrayOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/codec.mjs")).href);
 const gen = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi_gen/yumemi_gen.mjs")).href);
 
 fs.rmSync(work, { recursive: true, force: true });
@@ -42,23 +44,23 @@ const copy = (fixture, dir) => {
 };
 const generate = (dir) => {
   const made = gen.generate(dir);
-  if (!made.isOk()) return { ok: false, files: new Map(), notes: [], error: JSON.stringify(made[0]) };
-  return { ok: true, files: new Map(made[0][0].toArray().map((file) => [file.path, file.text])), notes: made[0][1].toArray().map((note) => note.text) };
+  if (!Result$isOk(made)) return { ok: false, files: new Map(), notes: [], error: JSON.stringify(Result$Error$0(made)) };
+  return { ok: true, files: new Map(arrayOf(Result$Ok$0(made)[0]).map((file) => [file.path, file.text])), notes: arrayOf(Result$Ok$0(made)[1]).map((note) => note.text) };
 };
 
-// 鍵 -> 本当の道(article_domain の移し)
+// key -> real path (domain-first mapping for `article_domain`)
 const articleMoved = [
   ...["article", "category", "staff", "tag"].map((name) => [`entity/${name}`, name]),
   ...["create", "publish", "list", "read", "retract", "title", "blob_save"].map((verb) => [`service/article_${verb}`, `article/${verb}`]),
   ["service/widget_list", "widget/list"],
 ];
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// design §4 の relocate の表の逆
+// Inverse of the relocate mapping table.
 function back(file, text, moved) {
   for (const [key, real] of moved) {
     text = text.replaceAll(`src/${real}.gleam`, `src/${key}.gleam`);
     if (file.endsWith(".gleam")) {
-      // 最後の節が名と違う Service の import には relocate が ` as <名>` を足す。その分だけ外す
+      // Relocate appends ` as <name>` when the last path segment differs from the alias name; strip it back.
       const name = key.split("/").pop();
       const added = name === real.split("/").pop() ? "" : `(?: as ${escape(name)})?`;
       text = text.replace(new RegExp(`^import ${escape(real)}(?=[.\\s]|$)([^\\n]*?)${added}$`, "gm"), `import ${key}$1`);
@@ -74,7 +76,7 @@ const stale = (files) =>
     .map(([file]) => file);
 
 // ── 1. same ─────────────────────────────────────────────────────────────────────
-// 2 つを同じ名の dir(`article`)に置く ── 面の生成物の頭は app の dir の名を書く
+// Place both under the same dir name (`article`) because face headers embed the app dir name.
 const oldApp = copy("article", path.join(work, "old/article"));
 const newApp = copy("article_domain", path.join(work, "new/article"));
 const before = generate(oldApp);
@@ -126,7 +128,7 @@ function run(command, args, cwd, log) {
   return { status: result.status, text };
 }
 const typedMoved = [["entity/note", "note"], ["service/note_list", "note/list"]];
-/** typed_read を新しい並びへ移した写し。`server` は server.gleam の imports に書く字 */
+/** Copies `typed_read` into the domain-first layout. `server` is the imports string written into `server.gleam`. */
 function typedDomain(dir, server) {
   copy("typed_read", dir);
   fs.mkdirSync(path.join(dir, "src/note"), { recursive: true });

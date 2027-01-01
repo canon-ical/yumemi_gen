@@ -1,6 +1,6 @@
-//// 0.16.0 K1b ── `yumemi kit` のコマンドと、マシンの中の置き場。
-//// コマンドは `yumemi_016_k1b_check.mjs`(`file://` の git、stub の生成器の kit の段、面の `gleam build`)の 1 行 1 件の
-//// ok / NG を数える。面の `gleam.toml` の 1 行の読み書きは `yumemi/kit` の関数を直に見る。
+//// Tests for `yumemi kit` commands and the local home store.
+//// Command tests tally ok / NG lines from `yumemi_016_k1b_check.mjs` (`file://` git, stubbed kit step, face `gleam build`).
+//// Single-line edits to a face's `gleam.toml` are tested directly against `yumemi/kit`.
 
 import gleam/list
 import gleam/string
@@ -65,7 +65,7 @@ pub fn check_test() {
   all_ok("check: ", 5)
 }
 
-// ── gleam.toml の 1 行 ──────────────────────────────────────────────────────────
+// ── Single-line `gleam.toml` edits ───────────────────────────────────────────
 
 const face =
   "name = \"public\"

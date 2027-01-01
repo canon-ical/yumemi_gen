@@ -1,4 +1,4 @@
-//// yumemi-gate-1 ── 面の門の宣言(`src/gate.gleam`)の読みと `gen/gate.mjs` の出力、route 表の literal-first。
+//// Parsing gate declarations (`src/gate.gleam`), emitting `gen/gate.mjs`, and literal-first route ordering.
 
 import glance
 import gleam/list
@@ -100,7 +100,7 @@ fn read_www(text: String) -> #(gate.Gate, List(stop.Note)) {
   )
 }
 
-// ── route 表の順 ───────────────────────────────────────────────────────────
+// ── Route table ordering ─────────────────────────────────────────────────────
 
 pub fn route_order_puts_literal_before_param_test() {
   [
@@ -115,7 +115,7 @@ pub fn route_order_puts_literal_before_param_test() {
   ])
 }
 
-// ── 宣言の読み ─────────────────────────────────────────────────────────────
+// ── Declaration parsing ──────────────────────────────────────────────────────
 
 pub fn gate_declaration_reads_prefix_rules_and_redirects_test() {
   let #(read, notes) = read_www(www_gate)
@@ -225,7 +225,7 @@ pub fn gate_mjs_carries_rules_csp_and_expanded_pageview_routes_test() {
     "  \"/about/external\": \"frame-src 'self' https://frames.example\",",
   )
   |> should.be_true
-  // Prefix("/muse") は生成時に route の表へ展開する(client の判定も同じ表)
+  // Prefix("/muse") is expanded into the route table during generation (the client uses the same table)
   text
   |> string.contains(
     "const pageviewRoutes = [\"/muse/:handle\", \"/muse/:handle/article\", \"/search\"];",
@@ -236,7 +236,7 @@ pub fn gate_mjs_carries_rules_csp_and_expanded_pageview_routes_test() {
     "const pageviewOnly = [{type: \"declared\", kind: \"adult\"}];",
   )
   |> should.be_true
-  // 0.12:送り手は client.mjs 1 つ。門は印の meta だけを差し、inline の script を持たない
+  // Single sender (client.mjs): the gate only injects a marker meta tag and emits no inline script
   text |> string.contains("<script") |> should.be_false
   text |> string.contains("keepalive") |> should.be_false
   text
@@ -254,7 +254,7 @@ pub fn gate_mjs_carries_rules_csp_and_expanded_pageview_routes_test() {
   text |> string.contains("\"/api/session\", request.url") |> should.be_false
 }
 
-/// 門が session を読むのに `attached_roles` の `ReadSession` が無ければ exit 3(口の名を framework は知らない)。
+/// Exit 3 if the gate reads a session without `ReadSession` in `attached_roles` (the framework does not know endpoint names).
 pub fn gate_reading_session_without_read_session_role_is_missing_test() {
   let #(read, notes) =
     gate.read(
@@ -279,7 +279,7 @@ pub fn empty_gate_mjs_does_not_read_session_test() {
   text |> string.contains("const cspRoutes = {};") |> should.be_true
 }
 
-// ── fixture の生成物 ───────────────────────────────────────────────────────
+// ── Generated fixture output ─────────────────────────────────────────────────
 
 pub fn fixture_shell_is_served_through_gate_hooks_test() {
   let assert Ok(shell) =
@@ -292,10 +292,10 @@ pub fn fixture_shell_is_served_through_gate_hooks_test() {
     "export default gate.serve(async (request, env, before) => {",
   )
   |> should.be_true
-  // 空の query と空白だけの query(`?q=%20`)は None(値が無いのと同じ)で送る
+  // Empty queries and whitespace-only queries (`?q=%20`) are sent as None (same as absent)
   shell
   |> string.contains(
-    "value = found === null || found.trim() === \"\" ? Option$None$const : new Some(found);",
+    "value = found === null || found.trim() === \"\" ? Option$None() : Option$Some(found);",
   )
   |> should.be_true
   let assert Ok(admin_gate) =
@@ -303,13 +303,13 @@ pub fn fixture_shell_is_served_through_gate_hooks_test() {
   admin_gate
   |> string.contains("checks: [{type: \"admitted\", kinds: [\"staff\"]}]")
   |> should.be_true
-  // session の口は fixture の `ReadSession(attached: "fixture_session")` の path
+  // The session endpoint uses the fixture's `ReadSession(attached: "fixture_session")` path
   admin_gate
   |> string.contains("const sessionPath = \"/fixture/session\";")
   |> should.be_true
 }
 
-// ── client の入口 ─────────────────────────────────────────────────────────
+// ── Client entry point ───────────────────────────────────────────────────────
 
 const copy_link_source =
   "
@@ -361,9 +361,9 @@ fn client_fixture() -> #(List(stop.Note), String) {
   #(reader_front.notes(front_model, app.services), client.text)
 }
 
-/// 0.12 段 C:client は Component の表を runtime に渡し、タグごとに define する(lustre の登録は無い)。
-/// `pub fn app` を持つ module は第 9 条で止まり(0.11.15 の「app() が無ければ exit 3」は逆になった)、
-/// 0.11 の形の view(`calls` の Args を受けない)は第 11 条で止まる。期待を 0.11 の lustreRegister から替えた。
+/// The client passes the component table to the runtime and defines each custom element tag (no Lustre registration).
+/// Modules exporting `pub fn app` fail rule 9 (reversing the older requirement for `app()`),
+/// and legacy views that do not accept `calls` Args fail rule 11.
 pub fn client_registers_every_app_component_and_flags_missing_app_test() {
   let #(notes, client) = client_fixture()
   client
@@ -387,11 +387,11 @@ pub fn client_registers_every_app_component_and_flags_missing_app_test() {
     && string.contains(text, "(article 11)")
   })
   |> should.be_true
-  // 第 11 条で止まる Component は置く関数も表も出さない
+  // A component failing rule 11 emits neither a mount function nor a table entry
   client |> string.contains("no-app") |> should.be_false
 }
 
-// ── Attached Entry の live module(sample の ▲ browser_adult を生成物に戻す形)────────────
+// ── Live module for an attached Entry (same shape as a generated browser entry) ────
 
 const attached_entry_source =
   "
@@ -408,8 +408,8 @@ pub fn view(_it: browser.Args) -> el.Element {
 }
 "
 
-/// 0.12 段 C:attached の上げ口(`Entry`)の live module は Service と同じ形(bind・send・when・out)で、送りは
-/// runtime の表に method と path で載る(transport_ffi.mjs は無くなった)。期待を 0.11 の transport_send から替えた。
+/// An attached upload `Entry` live module has the same shape as a Service (bind, send, when, out),
+/// and its request is registered in the runtime table by method and path (replacing transport_ffi.mjs).
 pub fn attached_entry_live_sends_blob_fields_test() {
   let assert Ok(back_units) = source.load("gen/fixtures/article")
   let assert Ok(app) = reader.read(back_units)
@@ -445,8 +445,8 @@ pub fn attached_entry_live_sends_blob_fields_test() {
 @external(javascript, "./yumemi_fix_0114_test_ffi.mjs", "gate_marks_navigation_fetch")
 fn gate_marks_navigation_fetch(text: String) -> String
 
-/// 0.12:門は頁の読み込みでも client 遷移の fetch でも数える印の meta だけを head に差す(申告 adult の session・
-/// 200 の HTML・pageview の Page だけ)。inline の script は出さない(期待を 0.11.4 r2 の「読み込みは script」から替えた)。
+/// On both full page loads and client navigation fetches, the gate only injects a counting marker meta tag into head
+/// (only for declared adult sessions, 200 HTML responses, and pageview Pages), never an inline script.
 pub fn gate_marks_navigation_fetch_instead_of_script_test() {
   let #(read, _) = read_www(www_gate)
   let out =

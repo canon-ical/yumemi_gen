@@ -1,30 +1,34 @@
-//// kit の lock の読み(0.16.0 K1〜K7 の下ごしらえ)。面か kit の dir の lock(`manifest.toml`)を `gen_ffi.mjs` の
-//// `locked_packages` で読み、package を「yumemi の側・kit・許しの表・どれでもない」に分ける。lock の無い dir は
-//// `gleam.toml` の path 依存を辿った閉包で代える。読めない package は `unreadable` を持ち、黙って落とさない。
+//// Lockfile reader for kits. Reads `manifest.toml` in a face or kit directory via
+//// `lock_entries` in `gen_ffi.mjs` and classifies each package as yumemi-side, kit,
+//// allowlisted Hex package, or other. When no lockfile is present, falls back to the
+//// closure of path dependencies in `gleam.toml`. Unreadable packages retain their
+//// `unreadable` reason instead of being silently dropped.
 ////
-//// emit/front(kit の逃げ道を client.mjs に束ねる)と kit(条文)の両方が使うので、条文の module から切り分けた。
+//// Kept separate from the validation module so both `emit/front` (bundling kit escapes
+//// into `client.mjs`) and `kit` (validation rules) can share it.
 
 import gleam/list
 import gleam/string
 
-/// lock の 1 つの package。`dir` は package の dir(local は path、hex・git は `<dir>/build/packages/<name>`)。
+/// A single package entry from the lockfile. `dir` is the local path for path deps,
+/// or `<dir>/build/packages/<name>` for hex and git deps.
 pub type Locked {
   Locked(
     name: String,
     version: String,
-    /// "hex" | "git" | "local"(読めなければ "" か読めた字)
+    /// `"hex"` | `"git"` | `"local"` (or `""` / raw value if unreadable)
     source: String,
     dir: String,
-    /// `gleam.toml` の `[yumemi] kit = true`
+    /// `[yumemi] kit = true` in `gleam.toml`
     kit: Bool,
     requirements: List(String),
-    /// その package の `gleam.toml` の直接の依存
+    /// Direct dependencies declared in the package's `gleam.toml`
     dependencies: List(String),
-    /// その package の yumemi の要求(版の範囲の字、"path"、"git"、無ければ "")
+    /// Declared `yumemi` requirement (version range, `"path"`, `"git"`, or `""` if absent)
     yumemi_requirement: String,
-    /// 読めない理由(読めたら "")
+    /// Reason the package could not be read (`""` when readable)
     unreadable: String,
-    /// 読めない理由が「package の `gleam.toml` が無い」(`gleam deps download` の前)
+    /// True when unreadability is caused by a missing `gleam.toml` (before `gleam deps download`)
     toml_missing: Bool,
   )
 }
@@ -33,11 +37,12 @@ pub type Lock {
   Lock(present: Bool, packages: List(Locked))
 }
 
-/// 許しの表(0.16.0)。yumemi の保守者が中身を見て載せた一般の package(Hex)の名。足すのは yumemi の版を上げる便。
+/// Allowlisted general-purpose Hex packages reviewed by yumemi maintainers.
 pub const allowed = ["gleam_stdlib", "gleam_json", "gleam_time", "gleeunit"]
 
-/// yumemi の 3 package(第 41・46・52 条)。`yumemi` はランタイム、`yumemi_gen` は生成器(`[dev-dependencies]`)、`yumemi_auth` は
-/// 認証。どれも Hex か path(開発の形)で入る。面の ★ と kit が直接 import できるのは `yumemi` だけ(第 48 条)。
+/// The three yumemi packages (articles 41, 46, and 52): `yumemi` (runtime), `yumemi_gen` (generator,
+/// in `[dev-dependencies]`), and `yumemi_auth` (auth). Face overrides and kits may directly import
+/// only `yumemi` (article 48).
 pub const framework_packages = ["yumemi", "yumemi_gen", "yumemi_auth"]
 
 @external(javascript, "../../gen_ffi.mjs", "lock_entries")
@@ -94,7 +99,7 @@ pub fn read(dir: String) -> Lock {
   )
 }
 
-/// yumemi の側:yumemi の 3 package(`yumemi`・`yumemi_gen`・`yumemi_auth`)と、lock の `requirements` をそこから辿った閉包。
+/// Packages on the yumemi side: the three framework packages plus the transitive closure of their lock requirements.
 pub fn yumemi_side(lock: Lock) -> List(String) {
   closure(lock.packages, framework_packages, [])
 }
@@ -123,7 +128,7 @@ fn closure(
   }
 }
 
-/// kit と認める package:`[yumemi] kit = true` があり、source が local か git で、読めたもの。
+/// A package qualifies as a kit when `[yumemi] kit = true`, source is `local` or `git`, and it is readable.
 pub fn is_kit(locked: Locked) -> Bool {
   locked.kit
   && locked.unreadable == ""
@@ -134,7 +139,7 @@ pub fn kits(lock: Lock) -> List(Locked) {
   list.filter(lock.packages, is_kit)
 }
 
-/// 束ね(第 52 条)と import(第 48 条)で通す package の名:yumemi の側・kit・許しの表(Hex のもの)。
+/// Package names accepted for bundling (article 52) and imports (article 48): yumemi-side, kits, and allowlisted Hex packages.
 pub fn accepted(lock: Lock) -> List(String) {
   let side = yumemi_side(lock)
   lock.packages
@@ -145,14 +150,14 @@ pub fn accepted(lock: Lock) -> List(String) {
   })
   |> list.map(fn(locked) { locked.name })
   |> list.append(case lock.present {
-    // lock の無い dir は yumemi の Hex の閉包が見えない。yumemi の側は yumemi 自身と、その直接の依存の名
+    // Without a lockfile, yumemi's Hex transitive closure is unavailable; keep yumemi itself and its direct dependencies.
     False -> side
     True -> []
   })
   |> list.unique
 }
 
-/// yumemi の側の package の出どころ:yumemi の 3 package は local(開発の形)か hex、それ以外は hex だけ(path で差し替えた写しは通さない)。
+/// Source check for yumemi-side packages: the three framework packages may be `hex` or `local`; all others must be `hex`.
 pub fn side_source_ok(locked: Locked) -> Bool {
   case list.contains(framework_packages, locked.name) {
     True -> locked.source == "hex" || locked.source == "local"
@@ -160,7 +165,7 @@ pub fn side_source_ok(locked: Locked) -> Bool {
   }
 }
 
-/// kit の逃げ道(`<kit dir>/src/escapes/*.mjs` の名)を kit ごとに。名の形が `[a-z][a-z0-9_]*` のものだけ。
+/// Escape modules (`<kit dir>/src/escapes/*.mjs`) grouped by kit. Only names matching `[a-z][a-z0-9_]*` are included.
 pub fn kit_escapes(dir: String) -> List(#(String, List(String))) {
   read(dir)
   |> kits

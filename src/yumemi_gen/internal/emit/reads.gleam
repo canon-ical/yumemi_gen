@@ -1,5 +1,5 @@
-//// 束3 ── `src/gen/reads/<service>.gleam`。名前付きクエリ値 1つにつき型付きの関数1本。
-//// root Entity がある Service には、そこから出る矢印の read も同じ module に出す。
+//// Typed read emitter (`src/gen/reads/<service>.gleam`): one typed function per named query value.
+//// Services with a root entity also receive read functions for arrows leaving that root.
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -23,7 +23,7 @@ pub fn emit(app: model.App, hashes: hash.Hashes) -> List(File) {
     || manual_reads(app, service) != []
   })
   |> list.map(fn(service) {
-    // `Read`(B1a・B1b)の在る Service は、その行を header の hash の入力に足す(宣言を替えれば hash が変わる)
+    // For services with typed `Read` declarations, include those rows in the header hash so declaration changes invalidate it.
     let typed = typed_read.mouth_reads(app, service.module)
     let input_hash = case typed {
       [] -> hash.service(hashes, service.module)
@@ -42,8 +42,9 @@ pub fn emit(app: model.App, hashes: hash.Hashes) -> List(File) {
   })
 }
 
-/// `server.reads` のうち Service の手書きの読み。`returns` が Entity・アプリの record・値型の `Read`(B1a・B1b)は口の形が
-/// 同じなので、hook の無い行として後ろに並べる(行の写しは runtime の表の `out`)。
+/// Handwritten SQL reads from `server.reads` for a service. Typed `Read` entries returning an
+/// entity, app record, or value type share the same call shape and are appended without a hook
+/// (row decoding comes from the runtime table's `out`).
 pub fn manual_reads(
   app: model.App,
   service: model.Service,
@@ -52,7 +53,7 @@ pub fn manual_reads(
     list.filter(app.server.reads, fn(read) { read.service == service.module }),
     list.map(typed_read.mouth_reads(app, service.module), fn(item) {
       let #(read, maybe) = item
-      // `Option(…)` の returns の `Option` は生成器が入れる(args の型の import と同じ)
+      // Insert `Option` import when the return type uses `Option(...)` (matching arg type imports).
       let option = case maybe {
         True -> ["gleam/option.{type Option}"]
         False -> []
@@ -85,12 +86,11 @@ pub fn manual_reads(
   )
 }
 
-/// 手書きの SQL の読みの口(WGy r3)。型は宣言の綴りのまま、行の写しは runtime が hook へ渡す。
-/// `merge`(`Read` の在る Service、B1a)は import の行を module ごとに 1 行へ束ねる ── 写しの表の型の import と
-/// 宣言の `imports`・生成の import が同じ module を 2 度入れない。`Read` の無い Service も、同じ module を同じ名で 2 度
-/// 入れるときは束ねる(B1b、B1a のゲート 2 の P1-2 ── 全部の読みを `ManualRead` に戻すと Duplicate import で build が
-/// 落ちた。同じ名の 2 行は今も build が落ちるので、build の通る app の生成物は変わらない。別名の違う 2 行は Gleam が
-/// 警告で通すので束ねない)。
+/// Emits functions for handwritten SQL reads. Types use the declared spelling and row decoding
+/// is passed to the hook by the runtime. When `merge` is true (services with typed `Read`s),
+/// imports are merged per module so generated imports and declared `imports` do not duplicate.
+/// Even without `merge`, duplicate identical imports are merged to avoid build failures;
+/// distinct aliases for the same module are left separate.
 fn with_manual(
   file: File,
   service: model.Service,
@@ -147,7 +147,7 @@ fn with_manual(
       <> ") }, then)\n}\n"
     })
     |> string.concat
-  // 頭の行(header)の後の import の塊に宣言の import を足し、その後に FFI の口、末尾に読みの口を足す。
+  // Append declared imports after the header's import block, then the FFI stub, then the read functions.
   let #(head, rest) = case string.split_once(file.text, "\n") {
     Ok(pair) -> pair
     Error(_) -> #(file.text, "")
@@ -200,13 +200,12 @@ fn with_manual(
   )
 }
 
-/// 同じ module を同じ名で入れる import が 2 行以上あるか
+/// Returns whether two or more import lines import the same module under the same binding name.
 fn twice(lines: List(String)) -> Bool {
   merged(lines) |> list.length < list.length(lines)
 }
 
-/// `import <module>[.{…}][ as <名>]` の行を module と入る名の組ごとに 1 行へ(`typed_read.merge_imports`、第 68 条の
-/// 文言と同じ束ね)
+/// Merges `import <module>[.{...}][ as <name>]` lines per `(module, alias)` using `typed_read.merge_imports`.
 fn merged(lines: List(String)) -> List(String) {
   lines
   |> list.map(fn(line) { string.drop_start(line, string.length("import ")) })
@@ -235,8 +234,8 @@ fn one(app: model.App, service: model.Service, input_hash: String) -> File {
     list.flat_map(service.queries, fn(query) {
       typing.params(app, query.select)
     })
-  // 戻りの型に現れる entity module は修飾、それ以外(Key の中身・穴の型)は非修飾。
-  // 列を選んだ読みの record の欄も戻りの型に数える。
+  // Entity modules appearing in return types are qualified; modules used only in `Key` or params are unqualified.
+  // Picked record fields count as return types as well.
   let qualified =
     list.flatten([outs, picked, arrow_outs])
     |> list.flat_map(typing.entity_modules)
@@ -260,8 +259,8 @@ fn one(app: model.App, service: model.Service, input_hash: String) -> File {
         False, False -> []
       },
     )
-  // 矢印の read は関係値から鍵を取り出す(`er.of` / `er.of_held` / `er.of_multi`)。
-  // Option の関係は `option.map`、Multi は `list.map` で鍵の列にする。
+  // Arrow reads extract keys from relation values (`er.of` / `er.of_held` / `er.of_multi`),
+  // mapping via `option.map` for optional relations and `list.map` for multi relations.
   let extra = case arrows {
     [] -> extra
     _ ->
@@ -363,7 +362,7 @@ fn arrow_out(app: model.App, arrow: model.Arrow) -> typing.Ty {
   }
 }
 
-/// 矢印の出力の形。`arrow_out` と同じ規則で決める(Multi -> List、Link / Option -> Option)。
+/// Cardinality shape of an arrow's output (matches `arrow_out`: `Multi -> List`, `Link`/`Option -> Option`).
 pub type Shape {
   One
   Optional
@@ -382,12 +381,12 @@ pub fn arrow_shape(arrow: model.Arrow) -> Shape {
   }
 }
 
-/// 生成 SQL の名。`db/queries/<service>/<query>.sql`、実行側の SQL 表の鍵は `<service>/<query>`。
+/// Generated SQL name (`db/queries/<service>/<query>.sql`, runtime key `<service>/<query>`).
 pub fn arrow_query(arrow: model.Arrow) -> String {
   "to_" <> naming.snake(arrow.prop)
 }
 
-/// 関係値から鍵の文字列(の列)を取り出す式。root の欄は型付きで参照する ── 名前を実行時に推測しない。
+/// Expression extracting key string(s) from a typed root relation field.
 fn key_expression(root_module: String, arrow: model.Arrow) -> String {
   let value = "it." <> root_module <> "." <> arrow.prop
   let of = case arrow.kind {
@@ -399,7 +398,7 @@ fn key_expression(root_module: String, arrow: model.Arrow) -> String {
     One -> "er.to_string(" <> of <> "(" <> value <> "))"
     Optional ->
       case arrow.kind {
-        // Link(e) は Option(Key(e)) そのもの。
+        // `Link(e)` is directly `Option(Key(e))`.
         model.Link -> "option.map(" <> value <> ", er.to_string)"
         _ ->
           "option.map("
@@ -492,10 +491,9 @@ fn arrow_function(
   ])
 }
 
-/// 列を選んだ読み(`q.Pick`)の 1 行の record。欄の名と並びは SQL の SELECT 句と同じ
-/// (`AS <欄の名>`)── 実行側は行の JSON の欄をこの名でそのまま record の欄へ写す。
-/// with の子の列を選んだときは、子の 1 行の record も続けて置く(欄の名は
-/// `jsonb_build_object` の key と同じ)。
+/// Emits the row record for a `q.Pick` read. Field names and order match SQL `AS` aliases
+/// so the runtime copies JSON keys directly into record fields. If columns are picked on a
+/// `with` child, emits a child record whose fields match the `jsonb_build_object` keys.
 fn picked_record(
   app: model.App,
   style: Style,
@@ -551,8 +549,8 @@ fn record(
   ])
 }
 
-/// 読みの口は名と持ち主の Service(`owner`)を運ぶ ── 他の Service の読みの module を 2 本 import して同じ名の
-/// 読みが並んでも、runtime が名だけで引いて取り違えない(0.12.1)。
+/// Read functions pass both `owner` service and query name so importing two read modules
+/// with identically named queries cannot collide at runtime.
 fn function(
   app: model.App,
   style: Style,
@@ -596,7 +594,7 @@ fn function(
   ])
 }
 
-/// 戻りの型の木(検算用に外へ出す)。
+/// Return type tree (exported for verification/tests).
 pub fn out_type(app: model.App, query: model.NamedQuery) -> typing.Ty {
   typing.out(app, query)
 }

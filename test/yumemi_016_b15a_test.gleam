@@ -1,6 +1,6 @@
-//// yumemi-016-b15a(0.16.0 の便 B15a)── 空の字を None と読む宣言 `EmptyIsNone` と、入れ子の record の Args。
-//// 生成器(`args` の表に `['record', …]` と、`emptyIsNone` の表)と、入口の読み(`http.mjs` の `decodeArg`、
-//// 子の node の `yumemi_016_b15a_check.mjs`)の両方を見る。
+//// 0.16.0 `EmptyIsNone` (treat empty strings as None) and nested record Args.
+//// Tests both generated tables (`['record', ...]` in `args`, plus `emptyIsNone`) and entry decoding
+//// (`http.mjs` `decodeArg` via `yumemi_016_b15a_check.mjs` in child Node).
 
 import gleam/list
 import gleam/string
@@ -80,10 +80,10 @@ fn intake(text: String) -> List(#(String, String, String)) {
   ]
 }
 
-// ── 生成:record の語彙 ───────────────────────────────────────────────────────
+// ── Generation: record vocabulary ────────────────────────────────────────────
 
-/// 自分を欄に持たない record は、入れ子の record・Option・List・値型を中まで語彙にして `args` の表に載り、
-/// 構成子の module が `modules` に入る。
+/// Non-recursive records expand nested records, Option, List, and value types into the `args` table
+/// and include constructor modules in `modules`.
 pub fn record_arg_is_written_into_args_table_test() {
   let #(code, found, files) = generated(list.append(with_option, record_args))
   list.map(found, stop.line)
@@ -114,7 +114,7 @@ pub fn record_arg_is_written_into_args_table_test() {
   |> should.be_true
 }
 
-/// record は別の module の型でも読める(欄の型は record を書いた module の import で引く)。
+/// Records may reference types from other modules (resolved using the defining module's imports).
 pub fn record_in_another_module_test() {
   let #(code, _, files) =
     generated(
@@ -154,7 +154,7 @@ pub fn record_in_another_module_test() {
   |> should.be_true
 }
 
-/// 自分を欄に持つ record と、欄に導けない型(組)を持つ record は、`hook arg_<欄>` を促して exit 4。
+/// Self-recursive records and records with underivable field types (tuples) fail with exit 4 suggesting `hook arg_<field>`.
 pub fn record_that_cannot_be_derived_stops_test() {
   let #(code, found, _) =
     generated([
@@ -176,9 +176,9 @@ pub fn record_that_cannot_be_derived_stops_test() {
   |> should.be_true
 }
 
-// ── 生成:EmptyIsNone ─────────────────────────────────────────────────────────
+// ── Generation: EmptyIsNone ──────────────────────────────────────────────────
 
-/// `EmptyIsNone` を宣言すると生成が通り(0.16.0 の便 B15a で止めが外れる)、`emptyIsNone` の表が入口へ渡る。
+/// Declaring `EmptyIsNone` succeeds and emits the `emptyIsNone` table to the entry runtime.
 pub fn empty_is_none_is_generated_test() {
   let #(code, found, files) =
     generated(intake("server.EmptyIsNone(service: \"note_create\")"))
@@ -196,7 +196,7 @@ pub fn empty_is_none_is_generated_test() {
   |> should.be_true
 }
 
-/// 宣言の無い app の `http_runtime.mjs` に、`emptyIsNone` の語は出ない。
+/// Apps without declarations omit `emptyIsNone` from `http_runtime.mjs`.
 pub fn undeclared_app_has_no_empty_is_none_test() {
   let #(code, _, files) = generated([])
   code |> should.equal(0)
@@ -205,7 +205,7 @@ pub fn undeclared_app_has_no_empty_is_none_test() {
   |> should.be_false
 }
 
-/// 無い Service を名指すと、宣言の矛盾(exit 4)で名を挙げる。
+/// Referencing an unknown Service fails with exit 4 naming it.
 pub fn empty_is_none_names_an_unknown_service_test() {
   let #(code, found, _) =
     generated(intake("server.EmptyIsNone(service: \"no_such\")"))
@@ -217,7 +217,7 @@ pub fn empty_is_none_names_an_unknown_service_test() {
   |> should.be_true
 }
 
-// ── 入口の読み(子の node)────────────────────────────────────────────────────
+// ── Entry decoding (child Node) ──────────────────────────────────────────────
 
 fn all_ok(output: String) -> Nil {
   let lines = string.split(output, "\n")
@@ -226,17 +226,17 @@ fn all_ok(output: String) -> Nil {
   { output != "" } |> should.be_true
 }
 
-/// `EmptyIsNone` の有無で `''` の読みが分かれる。
+/// `EmptyIsNone` toggles how `''` is decoded.
 pub fn empty_is_none_splits_the_reading_of_empty_test() {
   check("empty") |> all_ok
 }
 
-/// 入れ子の record が組め、読めない欄の `field` に道が入る(POST の本文と GET の query)。
+/// Nested records decode properly and report the field path on errors (POST body and GET query).
 pub fn nested_record_args_are_decoded_test() {
   check("record") |> all_ok
 }
 
-/// 画面の送り(live)が record の欄を JSON の本文として送る(POST)。
+/// Live form submission sends record fields as JSON bodies (POST).
 pub fn live_sends_a_record_as_json_test() {
   check("live") |> all_ok
 }

@@ -1,7 +1,7 @@
-//// 0.16.0 B2b ── 手書きの SQL の verb の口の `lock`・`checks`、写しの表の `Key(<Entity>)` と `List(…)`、B2a のゲート 2 の
-//// P1-2・P1-4・P1-5・P2-1。生成・build・偽の要求は `yumemi_016_b2b_check.mjs`(1 行 1 件の ok / NG)。止めは
-//// `gen/fixtures/manual_lock` を `build/b2b/<case>/` に写して宣言を 1 か所ずつ替え、生成器の notes を見る。
-//// 基点との全 fixture の 1 字比べは便の results。
+//// Hand-written SQL verb `lock` and `checks`, decoder table entries for `Key(<Entity>)` and `List(...)`,
+//// parameter counting outside SQL comments/strings, and article 64 scoping.
+//// Generation, build, and fake requests run in `yumemi_016_b2b_check.mjs` (one ok/NG per line).
+//// Rejection cases copy `gen/fixtures/manual_lock` to `build/b2b/<case>/`, edit one declaration, and inspect generator notes.
 
 import gleam/list
 import gleam/string
@@ -41,7 +41,7 @@ pub fn failed_check_is_a_business_failure_test() {
   all_ok(lines_with("failure: "), 3)
 }
 
-/// lock の文が 2 つ入る要求の deadlock(40P01)は 40001 と同じくやり直す(ゲート 2 の P1-3)
+/// A deadlock (40P01) on a request with two lock statements is retried just like 40001.
 pub fn deadlock_is_retried_test() {
   all_ok(lines_with("retry: "), 1)
 }
@@ -58,7 +58,7 @@ pub fn undeclared_apps_unchanged_test() {
   all_ok(lines_with("unchanged: "), 4)
 }
 
-// ── 第 63 条・第 64 条 ────────────────────────────────────────────────────────
+// -- Articles 63 & 64 ----------------------------------------------------------
 
 const base = "build/b2b"
 
@@ -73,7 +73,7 @@ fn put(path: String, text: String) -> Nil {
   Nil
 }
 
-/// `gen/fixtures/manual_lock` の写しに `files`(道, 中身)を置き、`gone` の道を消して生成し、notes を返す
+/// Copies `gen/fixtures/manual_lock`, writes `files` (path, content), removes `gone`, runs codegen, and returns notes.
 fn generate_without(
   name: String,
   files: List(#(String, String)),
@@ -186,7 +186,7 @@ pub fn check_name_and_holes_test() {
     generate("check_name", [
       verbs([
         row("hold", "hold", "#(\"note\", \"Key(Note)\")", True, "\"Gone\""),
-        // tag_missing は $2 まで使う。口の args は 1 つ
+        // tag_missing uses up to $2, while the helper declares only 1 arg.
         row(
           "tag",
           "tag",
@@ -207,8 +207,8 @@ pub fn check_name_and_holes_test() {
   ])
 }
 
-/// 確かめの `$n` は注記と字の外だけを数える(ゲート 2 の P1-2)。★ SQL の頭の注記の `$1 … $2 …` と字の中の `$3` で
-/// 数えが増えない
+/// `$n` counting for checks ignores SQL comments and string literals.
+/// Leading comment `$1 ... $2 ...` and string literal `$3` do not inflate the count.
 pub fn placeholders_skip_comments_and_strings_test() {
   manual_verb.placeholders(
     "-- ★ 掴んだ行が在るかの確かめ。$1 note の id・$2 札の並び\nSELECT true FROM app.note n WHERE n.id=$1::uuid;",
@@ -226,7 +226,7 @@ pub fn placeholders_skip_comments_and_strings_test() {
   |> should.equal(2)
 }
 
-/// 頭の注記に口の args より大きい `$n` を書いた確かめも通り、表の穴の数は本文の `$n` の数
+/// Checks whose leading comment mentions `$n` larger than the helper args succeed; the table uses only body placeholders.
 pub fn check_with_comment_and_string_holes_test() {
   let dir = base <> "/check_comment"
   let _ = simplifile.delete(dir)
@@ -313,7 +313,7 @@ pub const verb: Spec = Text(min: 1, max: 10)
 pub const party_id: Spec = Text(min: 1, max: 40)
 "
 
-/// 値型 `Verb` は framework の `Verb` と module `verb` に、app の `PartyId` は `yumemi.PartyId` と重なる
+/// Value type `Verb` collides with framework `Verb`/module `verb`, and app `PartyId` collides with `yumemi.PartyId`.
 pub fn unqualified_names_overlap_test() {
   let notes =
     generate("overlap", [
@@ -344,7 +344,7 @@ pub fn unqualified_names_overlap_test() {
 
 const c64 = "[exit 4 contradiction] src/gen/key.gleam: "
 
-/// key の値型の型名が `yumemi/er` の `Key`・`yumemi/io` の `Context`(Uuid の key があるとき)と重なる
+/// Key value-type names collide with `yumemi/er` `Key` and `yumemi/io` `Context` (when a Uuid key is present).
 pub fn key_type_names_overlap_test() {
   let notes =
     generate("key_types", [
@@ -375,7 +375,7 @@ pub const context: Spec = Uuid
   ])
 }
 
-/// 第 64 条は key.gleam を出す app(`server.gleam` を宣言した app)だけに当てる(B2a のゲート 2 の P2-1)
+/// Article 64 only checks apps that emit `key.gleam` (i.e. apps declaring `server.gleam`).
 pub fn key_names_only_for_declared_apps_test() {
   let clash = [entity("new_note", "NewNote", "note_id", "NoteId")]
   generate("new_x_declared", clash)

@@ -1,20 +1,19 @@
-// yumemi-016-b11b(0.16.0 B11b)── 大きな上げ(multipart・presign)、presign の PUT の記録、外れた媒体の掃除。
-// `yumemi_016_b11b_test_ffi.mjs` が `node test/yumemi_016_b11b_check.mjs <which>` で走らせ、1 行 1 件の ok / NG を出す。
-// AWS にも R2 にも触らない(偽の HTTP と偽の binding)。
-// `s3`:Lambda の指し先(S3)。★ の口の `x.blobs.upload` が key を作って記録し、multipart を始めて部分ごとの presign の URL を返す。
-//   偽の S3 は presign の署名を確かめ直す(署名した大きさ・key・部分の番号を替えると 403)。部分を直に上げて `complete` で
-//   1 つの object になる。`abort`、他人の・付いた・行の無い key の終えは 404。部分の URL は関数を指さない。
-// `r2`:Workers の指し先(R2 の binding)。部分の URL は入口の `/_yumemi/blobs/part?t=<札>`。札の大きさちょうどの本文だけを
-//   置き、札の改ざん・期限切れ・別の大きさは断る。Lambda の置き場(部分を受けない)では 404。
-// `presign`:`x.blobs.presign('PUT', {...})` は key を作って記録してから URL を返す。記録の key と URL の key が同じで、URL の key を
-//   替えた PUT は通らない。★ が key を渡す形は断る。GET は今まで通り。
-// `sweep`:`detach` を宣言した掃除は、消しの前に外れた印を戻す文を回す(満ちる限り)。宣言しなければ回さない。
-// `sweep_pg`:生成の `framework/blob_detach`・`framework/blob_sweep`(fixture `gen/fixtures/blobs`、Tag の `Blob` の欄 3 つ)を
-//   本物の PostgreSQL で流す。行から外した媒体・消した行の媒体は戻されてから `orphan_hours` の後に消え、生きた参照は残る。
-//   gleam の test からは呼ばない(`B11B_PG_HOST`・`B11B_PG_PORT`・`B11B_PG_USER` を渡して手で回す)。
+// Tests large uploads (multipart and presign), presigned PUT recording, and sweeping detached blobs.
+// Invoked by `yumemi_016_b11b_test_ffi.mjs` as `node test/yumemi_016_b11b_check.mjs <which>`, printing one ok / NG line per check.
+// Uses fake HTTP and fake bindings (no real AWS or R2 calls).
+// `s3`: Lambda target (S3). `x.blobs.upload` records a generated key, starts a multipart upload, and returns presigned part URLs.
+//   The fake S3 verifies SigV4 signatures (rejecting tampered size, key, or part number with 403). `complete` joins parts;
+//   `abort` and unauthorized/attached/missing keys return 404; part URLs bypass the function.
+// `r2`: Workers target (R2 binding). Part URLs point to `/_yumemi/blobs/part?t=<token>`, accepting only the exact token byte length
+//   and rejecting forged, expired, or wrong-size uploads. Stores without direct part uploads (Lambda/S3) return 404.
+// `presign`: `x.blobs.presign('PUT', {...})` records a generated key before returning the URL. Caller-supplied PUT keys are rejected; GET is unchanged.
+// `sweep`: with `detach` enabled, runs the detach statement (until a short batch) before deleting orphans; disabled skips detach.
+// `sweep_pg`: runs generated `framework/blob_detach` and `framework/blob_sweep` against real PostgreSQL.
+//   Not run by gleeunit (run manually with `B11B_PG_HOST`, `B11B_PG_PORT`, and `B11B_PG_USER`).
 const out = [];
 const check = (name, ok, detail) => out.push((ok ? "ok " : "NG ") + name + (ok ? "" : " " + JSON.stringify(detail)));
 
+const { Result$isOk, Result$Error$0 } = await import("../build/dev/javascript/yumemi/gleam.mjs");
 const { http } = await import("../build/dev/javascript/yumemi/yumemi/server/http.mjs");
 const { target } = await import("../build/dev/javascript/yumemi/yumemi/server/target.mjs");
 const { s3Store } = await import("../build/dev/javascript/yumemi/yumemi/server/aws/s3.mjs");
@@ -28,16 +27,16 @@ const NOW = new Date(AT);
 const creds = { keyId: "AKIATESTB11B", secret: "test-b11b-secret", sessionToken: "tok/b11b+=", region: "ap-northeast-1", now: () => NOW };
 const HMAC = "test-b11b-hmac-0123456789abcdef0123456789";
 
-// ── 偽の置き場 ──────────────────────────────────────────────────────────────
+// ── Fake stores ──────────────────────────────────────────────────────────────
 
-/** 偽の S3(path-style)。header の署名(authorization)と presign の URL の両方を受け、presign は署名を確かめ直す */
+/** Fake path-style S3 accepting both authorization headers and presigned URLs (re-verifying presigned signatures). */
 function fakeS3(bucket, { completeError = false } = {}) {
   const objects = new Map();
   const uploads = new Map();
   const calls = [];
   let next = 0;
   const keyOf = (u) => decodeURIComponent(u.pathname.slice(bucket.length + 2));
-  // presign の URL を同じ鍵で組み直して同じ字になるか(送った大きさ・型で)。key・番号・大きさを替えれば違う
+  // Rebuild the presigned URL with the same key and request metadata (size/type); any change to key, part, or size fails the match.
   async function presignedOk(u, init) {
     const query = new URLSearchParams(u.search);
     const signedHeaders = (query.get("X-Amz-SignedHeaders") ?? "").split(";");
@@ -98,7 +97,7 @@ function fakeS3(bucket, { completeError = false } = {}) {
   return { objects, uploads, calls, fetch };
 }
 
-/** 偽の R2 の binding(multipart あり) */
+/** Fake R2 binding with multipart upload support. */
 function fakeR2() {
   const objects = new Map();
   const uploads = new Map();
@@ -136,11 +135,9 @@ function fakeR2() {
   return binding;
 }
 
-// ── http(spec) の写し ─────────────────────────────────────────────────────────
+// ── Test harness for http(spec) ──────────────────────────────────────────────
 
-class Ok { constructor(v) { this[0] = v; } }
-class Er { constructor(v) { this[0] = v; } }
-const c = { tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), None: class {}, Some: class { constructor(v) { this[0] = v; } }, toList: (items) => items, checked: (v) => v, scalar: {}, parse: (_s, v) => v, encode: (v) => v ?? null, blob: { parse: (raw) => raw } };
+const c = { tag: (value) => value?.tag ?? (typeof value === "string" ? value : undefined), toList: (items) => items, checked: (v) => v, scalar: {}, parse: (_s, v) => v, encode: (v) => v ?? null, blob: { parse: (raw) => raw } };
 const entry = { name: "api", prefix: "/api", credential: null };
 const ports = [
   { name: "upload_start", method: "POST", path: "/api/uploads", who: "party" },
@@ -150,7 +147,7 @@ const ports = [
 ];
 const config = { store: "MEDIA", recordParty: true, orphanHours: 24, access: [] };
 
-// 偽の `framework.blob`(record・pending だけを写す)。行は {key, party, created_at, attached_at}
+// Fake `framework.blob` table (implements record and pending only). Rows are {key, party, created_at, attached_at}.
 function fakeDb() {
   const rows = new Map();
   const events = [];
@@ -169,13 +166,13 @@ function fakeDb() {
 
 function build({ store, blobs = config, portImpl }) {
   const db = fakeDb();
-  const runtime = { step: { Fail: class {}, Accepted: class {}, Done: class {} }, run: db.run, statement: (key, params) => ({ key, params }), invoke: async () => { throw new Error("no service"); }, resolveSession: async () => null };
-  const h = http({ c, registry: [], attached: ports, Ok, Error: Er, hosts: { api: "API_HOST" }, runtime, roles: {}, ports: portImpl, accepted: {}, args: {}, modules: {}, phaseGates: {}, ...(blobs ? { blobs } : {}) });
+  const runtime = { run: db.run, statement: (key, params) => ({ key, params }), invoke: async () => { throw new Error("no service"); }, resolveSession: async () => null };
+  const h = http({ c, registry: [], attached: ports, hosts: { api: "API_HOST" }, runtime, roles: {}, ports: portImpl, accepted: {}, args: {}, modules: {}, phaseGates: {}, ...(blobs ? { blobs } : {}) });
   const t = target({ after: null, secret: async (name) => (name === "SECRET_HMAC" ? HMAC : null), vars: (name) => ({ API_HOST: "api.app.test" })[name], outbox: null, limit: async () => true, signal: null, app: null, assets: null, blobs: (name) => (name === "MEDIA" ? store : null) }, undefined);
   return { h, db, t };
 }
 
-// ★ の口:本文の JSON(`s.args`)で `x.blobs` を呼び、返りをそのまま返す
+// Custom ports forwarding the JSON body (`s.args`) directly to `x.blobs` and returning the result.
 const portImpl = {
   upload_start: async (s, x) => x.response(s, await x.blobs.upload(s.args)),
   upload_complete: async (s, x) => x.response(s, await x.blobs.complete(s.args)),
@@ -188,7 +185,7 @@ async function send(app, { method = "POST", url, party = "p-1", body, raw, heade
   const s = { request, url: new URL(request.url), target: app.t, trace: [], setCookies: [], pathArgs: {}, entry, entries: [entry], hosts: ["api.app.test"], at, db: {}, resolved: party ? { party } : null, browser: null };
   for (const stage of [app.h.route, app.h.subject, app.h.decode, app.h.judge]) {
     const passed = await stage(s);
-    if (passed instanceof Er) { const r = passed[0]; return { status: r.status, text: await r.text(), headers: r.headers }; }
+    if (!Result$isOk(passed)) { const r = Result$Error$0(passed); return { status: r.status, text: await r.text(), headers: r.headers }; }
   }
   const value = await app.h.execute(s);
   return { status: value.status, text: value.body ? decoder.decode(new Uint8Array(await value.arrayBuffer())) : "", headers: value.headers };
@@ -197,7 +194,7 @@ const json = (r) => { try { return JSON.parse(r.text); } catch { return null; } 
 const bytesOf = (n, seed) => Uint8Array.from({ length: n }, (_, i) => (i * 7 + seed) % 251);
 const quiet = async (fn) => { const original = console.error; const lines = []; console.error = (l) => lines.push(String(l)); try { return [await fn(), lines]; } finally { console.error = original; } };
 
-// ── s3:Lambda の指し先 ─────────────────────────────────────────────────────────
+// ── s3: Lambda target ────────────────────────────────────────────────────────
 
 async function s3() {
   const fake = fakeS3("yumemi-media");
@@ -259,7 +256,7 @@ async function s3() {
   check("s3: a 200 complete with an <Error> body is a store failure (503 upstream_unavailable), not success", errored.status === 503 && json(errored)?.code === "upstream_unavailable" && !failing.objects.has(plan2.key), errored);
 }
 
-// ── r2:Workers の指し先 ─────────────────────────────────────────────────────────
+// ── r2: Workers target ───────────────────────────────────────────────────────
 
 async function r2() {
   const binding = fakeR2();
@@ -288,7 +285,7 @@ async function r2() {
   const small = json(await send(app, { url: "https://api.app.test/api/uploads", body: { contentType: "image/png", prefix: "clip", size: 3 } }));
   const aborted = await send(app, { url: "https://api.app.test/api/uploads/abort", body: { key: small.key, upload: small.upload } });
   check("r2: abort removes the R2 upload", aborted.status === 200 && !binding.uploads.has(small.upload), aborted);
-  // Lambda の置き場(S3)は部分を受けない ── 入口の部分の口は 404(部分は presign の URL へ直に上げる)
+  // Lambda/S3 stores do not accept parts through the function; the part endpoint returns 404 (parts upload directly to presigned URLs).
   const lambda = build({ store: guarded(s3Store({ bucket: "b-b11b", region: "ap-northeast-1" }, { ...creds, fetch: fakeS3("b-b11b").fetch })), portImpl });
   const goodToken = await signPart(lambda.t, { key: "clip/a.mp4", upload: "u", part: 1, bytes: 3, expires: 9999999999 });
   const refused = await send(lambda, { method: "PUT", url: `https://api.app.test/api/_yumemi/blobs/part?t=${goodToken}`, raw: bytesOf(3, 0) });
@@ -302,7 +299,7 @@ async function r2() {
   check("r2: without SECRET_HMAC the upload is 503 (no unsigned part URL)", missingKey.status === 503, missingKey);
 }
 
-// ── presign:presign の PUT は key を作って記録する ─────────────────────────────
+// ── presign: presigned PUT generates and records a key ──────────────────────
 
 async function presignPut() {
   const fake = fakeS3("yumemi-media");
@@ -329,7 +326,7 @@ async function presignPut() {
   check("presign: on Workers (R2 binding) presign is unavailable (503) and nothing is recorded", none.status === 503 && !workers.db.events.some((e) => e.name === "framework/blob_record"), none);
 }
 
-// ── sweep:外れた印を戻してから消す ─────────────────────────────────────────────
+// ── sweep: detach unreferenced marks before deleting ─────────────────────────
 
 async function sweep() {
   const binding = fakeR2();
@@ -353,7 +350,7 @@ async function sweep() {
   check("sweep: without detach (no Entity Blob field) no detach statement runs", calls.length === 1 && calls[0].name === "framework/blob_sweep", calls.map((c) => c.name));
 }
 
-// ── sweep_pg:生成の文を本物の PostgreSQL で ─────────────────────────────────────
+// ── sweep_pg: run generated SQL against real PostgreSQL ─────────────────────
 
 async function sweepPg() {
   const { spawn } = await import("node:child_process");
@@ -374,7 +371,7 @@ async function sweepPg() {
   const created = await psql(`CREATE DATABASE ${database};`, "postgres");
   if (created.code !== 0) { check("sweep_pg: a scratch database is made", false, created.stderr); return; }
   try {
-    // Tag の表は生成の verb の列(icon text・gallery jsonb・thumb text、r2:cover text(record の JSON の字)・covers jsonb・banner text)
+    // Tag table columns match generated verbs (icon text, gallery jsonb, thumb text, cover text as record JSON, covers jsonb, banner text).
     const setup = await psql(`CREATE SCHEMA framework; CREATE SCHEMA app;
 CREATE FUNCTION framework.require_rows(affected bigint, code text) RETURNS bigint LANGUAGE plpgsql AS $$
 BEGIN IF affected = 0 THEN RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE=code; END IF; RETURN affected; END $$;
@@ -419,7 +416,7 @@ DELETE FROM app.tag WHERE name='gone';`);
     const sweepLater = await psql(`PREPARE sweep(timestamptz,int) AS ${statement("framework/blob_sweep")};\nEXECUTE sweep('2026-11-14T03:00:01Z',100);`);
     now = await state();
     check("sweep_pg: orphan_hours later the detached media go, live references stay", sweepLater.code === 0 && sweepLater.stdout.split("\n").sort().join(",") === "t/fresh.png,t/gone_c.png,t/gone_cover.png,t/gone_g.png,t/gone_icon.png,t/old_c.png,t/old_g.png" && Object.keys(now).sort().join(",") === "t/banner.png,t/c1.png,t/c2.png,t/cover.png,t/cover_b.png,t/direct.png,t/g1.png,t/g2.png,t/icon.png,t/icon_b.png,t/thumb.png", { sweepLater, now });
-    // 戻した key を同じ party がまた書けば付く(付いた印の文、record_party)
+    // A detached key written again by the same party is re-attached (record_party attach statement).
     await psql("INSERT INTO framework.blob VALUES ('t/again.png','p-1','2026-11-01T00:00:00Z','2026-11-01T00:10:00Z');");
     await psql(`PREPARE detach(timestamptz,int) AS ${statement("framework/blob_detach")};\nEXECUTE detach('2026-11-13T03:00:00Z',100);`);
     const claim = await psql(`PREPARE claim(text[],timestamptz,timestamptz,text) AS ${statement("framework/blob_attach")};\nBEGIN;\nEXECUTE claim(ARRAY['t/again.png']::text[],'2026-11-13T04:00:00Z','2026-11-12T04:00:00Z','p-1');\nUPDATE app.tag SET thumb='t/again.png' WHERE name='a';\nCOMMIT;`);

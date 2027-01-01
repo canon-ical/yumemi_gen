@@ -1,22 +1,22 @@
-// yumemi-016-i1(0.16.0)── 両方の指し先の通し。`gen/fixtures/both_targets`(指し先 [Workers, Lambda]・面 public・読みと書きの Service・
-// cron と行ごとの起床 `Wake`・媒体 `blobs`・前段 `before`・縁 `edge`)の committed の生成物を写しの木で `gleam build` し、同じ要求の並びを
-// Workers(workerd の上の app・面・縁の 3 つの Worker)と Lambda(生成の `shell.lambda.mjs` に偽の Function URL・Scheduler の event)の
-// 両方に流して、応答の status と本文を突き合わせる。`yumemi_016_i1_test_ffi.mjs` が子の node で走らせ、1 行 1 件の ok / NG を出す。
+// End-to-end dual-target parity check. Copies `gen/fixtures/both_targets` (targets [Workers, Lambda],
+// public face, read/write Services, cron and per-row `Wake`, `blobs`, `before`, `edge`), builds its committed
+// output with `gleam build`, and sends the same request sequence to both Workers (app, face, and edge Workers
+// on workerd) and Lambda (generated `shell.lambda.mjs` with fake Function URL / Scheduler events), comparing status and body.
 //
-// - DB は両方とも同じ偽(`yumemi_016_i1_driver.mjs` が鍵と穴の値をこの node の HTTP へ送る)。並びの前に表を同じ初めの形に戻し、
-//   指し先ごとに要求ごとの鍵の並びも記録して比べる(同じ文を同じ順で引いたか)
-// - 媒体は両方とも同じ偽の置き場(この node の HTTP、path-style)。Lambda は S3 の口(SigV4)、Workers は R2 の binding の形の偽
-//   (`yumemi_016_i1_r2.mjs`、workerd の wrapped binding)
-// - Workers の面への振り分けと静的な file は fixture の wrangler.jsonc 2 本の `routes` と `assets` を縁の Worker
-//   (`yumemi_016_i1_edge.mjs`)が真似る。Lambda は生成の表(`target/faces.mjs`)
-// - workerd の起動は `--control-fd` の listen の知らせ(socket が受けを始めた印)で待つ。時刻の閾値は置かない。縁の Worker が app の
-//   `scheduled` を起こす service binding の `scheduled()` は compat flag `service_binding_extra_handlers`(workerd では `--experimental`)
+// - Both targets share the same fake DB (`yumemi_016_i1_driver.mjs` posts keys and params to this node HTTP server).
+//   Tables are reset before the sequence, and query-key order is recorded per target to verify identical queries.
+// - Both targets share the same fake blob store (path-style HTTP on this node): S3 (SigV4) for Lambda,
+//   and a fake R2 wrapped binding (`yumemi_016_i1_r2.mjs`) for Workers.
+// - For Workers, face routing and static assets mirror the two fixture `wrangler.jsonc` files via the edge Worker
+//   (`yumemi_016_i1_edge.mjs`). Lambda uses the generated router (`target/faces.mjs`).
+// - Startup waits for workerd's `--control-fd` listen event (no fixed sleep thresholds). Calling the app Worker's
+//   `scheduled()` from the edge Worker uses compat flag `service_binding_extra_handlers` (`--experimental` in workerd).
 //
-// 1. 写しの木の build(app と面)
-// 2. 並び:読み・書き・下書きは読めない・起床で公開・公開の後の読み・面の頁(面 → app)・静的な file・媒体の読み・前段の断り・
-//    知らない host・health。指し先ごとの status と本文が一致する(health は `target` と `dropped` だけが違う)
-// 3. 起床は両方の指し先で起きても 1 回だけ(同じ予定の時刻の 2 回目は仕事を走らせない)
-// 4. wrangler の `routes` と生成の振り分け(`faceRouter`)が同じ URL を同じ所(app か面)へ送る
+// 1. Build the copied app and face.
+// 2. Request sequence: read, write, draft denied, wake publishes, read after wake, face page, static file, blob read,
+//    `before` denial, unknown host, and health. Status and body match across targets (health differs only in `target` and `dropped`).
+// 3. Firing Wake on both targets executes the job only once (the second firing for the same scheduled time is a no-op).
+// 4. `wrangler` routes and the generated `faceRouter` send the same URLs to the same destination (app or face).
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
@@ -55,7 +55,7 @@ function run(command, args, cwd, log) {
   return { status: result.status, text };
 }
 
-// ── 1. 写しの木の build ─────────────────────────────────────────────────────────
+// ── 1. Build copied tree ─────────────────────────────────────────────────────
 fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(work, { recursive: true });
 fs.cpSync(fixture, app, { recursive: true, filter: (s) => !/[\\/](build|node_modules)$/.test(s) });
@@ -79,7 +79,7 @@ if (built.some(([, result]) => result.status !== 0)) finish();
 const appGen = path.join(app, "build/dev/javascript/both_targets/gen");
 const faceGen = path.join(face, "build/dev/javascript/public/gen");
 
-// ── 偽の DB(両方の指し先が同じ HTTP を引く)─────────────────────────────────────────
+// ── Fake DB (shared HTTP endpoint for both targets) ──────────────────────────
 let table;
 let calls = [];
 const unknown = new Set();
@@ -142,7 +142,7 @@ const dbServer = http.createServer(async (request, response) => {
   response.end(JSON.stringify(reply));
 });
 
-// ── 偽の置き場(Lambda の S3 の口と Workers の偽の R2 が同じ HTTP を引く)───────────────────────────
+// ── Fake blob store (shared HTTP endpoint for Lambda S3 and Workers R2) ─────
 const objects = new Map();
 const mediaServer = http.createServer(async (request, response) => {
   const url = new URL(request.url, "http://media.test");
@@ -179,7 +179,7 @@ await Promise.all([once(dbServer, "listening"), once(mediaServer, "listening")])
 const DATABASE_URL = `http://127.0.0.1:${dbServer.address().port}/sql`;
 const MEDIA_ENDPOINT = `http://127.0.0.1:${mediaServer.address().port}`;
 
-// ── Lambda(同じ process の中で生成の殻を import する)──────────────────────────────
+// ── Lambda (imports the generated shell in this process) ─────────────────────
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "cloudflare:workers") throw new Error("the Lambda shell imports cloudflare:workers");
@@ -237,7 +237,7 @@ const lambdaSide = {
   },
 };
 
-// ── Workers(workerd の上に app・面・縁)──────────────────────────────────────────
+// ── Workers (app, face, and edge on workerd) ─────────────────────────────────
 const esbuild = await import(pathToFileURL(path.join(root, "node_modules/esbuild/lib/main.js")).href);
 const workerd = path.join(work, "workerd");
 fs.mkdirSync(workerd, { recursive: true });
@@ -249,7 +249,7 @@ fs.copyFileSync(path.join(root, "test/yumemi_016_i1_r2.mjs"), path.join(workerd,
 const appBundle = fs.readFileSync(path.join(workerd, "app.js"), "utf8");
 check("workers: the app bundle carries the fake driver, not the Neon one", appBundle.includes("DATABASE_URL is missing") && !appBundle.includes("@neondatabase/serverless"));
 
-// wrangler の routes(fixture の 2 本)を `[{pattern, worker}]` に
+// Collect wrangler routes from both fixture configs into `[{pattern, worker}]`.
 const jsonc = (file) => JSON.parse(fs.readFileSync(file, "utf8").replace(/^\s*\/\/.*$/gm, ""));
 const appWrangler = jsonc(path.join(fixture, "wrangler.jsonc"));
 const faceWrangler = jsonc(path.join(fixture, "public/wrangler.jsonc"));
@@ -299,11 +299,11 @@ const face :Workerd.Worker = (
 );
 `);
 const workerdLogs = [];
-// control の fd(3)に listen の知らせが 1 行の JSON で来る
+// workerd emits a single JSON line on control fd 3 once it starts listening.
 const child = spawn(path.join(root, "node_modules/@cloudflare", `workerd-${process.platform}-${process.arch === "x64" ? "64" : process.arch}`, "bin/workerd"), ["serve", path.join(workerd, "config.capnp"), "--verbose", "--experimental", "--control-fd=3"], { stdio: ["ignore", "pipe", "pipe", "pipe"] });
 child.stdout.on("data", (chunk) => workerdLogs.push(String(chunk)));
 child.stderr.on("data", (chunk) => workerdLogs.push(String(chunk)));
-// check が途中で投げても workerd を残さない
+// Ensure workerd is cleaned up if the check throws mid-run.
 process.on("exit", () => { try { child.kill(); } catch {} });
 const port = await new Promise((resolve, reject) => {
   let buffered = "";
@@ -338,9 +338,9 @@ const workersSide = {
   },
 };
 
-// ── 2. 同じ並びを両方の指し先へ ────────────────────────────────────────────────────
-// 作った覚え書きの id は要求ごとの seed から採番する(指し先に依らず要求ごとに違う)。指し先ごとにその応答から拾って後の要求の道に
-// 使い、本文を比べるときだけ `<created-id>` に置き換える
+// ── 2. Send the same request sequence to both targets ────────────────────────
+// Created memo IDs are derived from a per-request seed (unique per request, independent of target).
+// Each target captures its ID for subsequent requests and normalizes it to `<created-id>` when comparing bodies.
 const WAKE = "* * * * *";
 const wakeAt = Date.parse("2026-11-13T05:00:00.000Z");
 const json = (value) => JSON.stringify(value);
@@ -397,8 +397,8 @@ const workersRows = workersRun.rows, lambdaRows = lambdaRun.rows;
 const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const masked = (row) => { const text = row.body.toString("utf8"); return row.created ? text.replaceAll(row.created, "<created-id>") : text; };
 const show = (row) => (row.step.wake ? { wake: row.wake, woken: row.woken, calls: row.calls } : { status: row.status, type: row.type, body: masked(row).slice(0, 300) });
-// 起床の仕事のうち 4 つの掃除(冪等キー・鍵・数え・媒体)は Promise で並ぶので、DB に届く順は揺れる。鍵の並びは集合で比べ、
-// 掃除の外の文(列挙・root・書き・監査)は順で比べる
+// The four cleanup queries (idempotency keys, locks, counters, blobs) run concurrently via Promises so DB order can vary.
+// Compare cleanup keys as a set, and compare all other query keys in order.
 const sweeps = new Set(["framework/idempotency_sweep", "framework/cron_lease_sweep", "framework/counter_sweep", "framework/blob_sweep"]);
 const ordered = (keys) => keys.filter((key) => !sweeps.has(key));
 check("write: each target's create answers a fresh uuid, and the two are different requests", uuidShape.test(workersRun.created ?? "") && uuidShape.test(lambdaRun.created ?? "") && workersRun.created !== lambdaRun.created, [workersRun.created, lambdaRun.created]);
@@ -434,7 +434,7 @@ for (let i = 0; i < steps.length; i += 1) {
 check("media: the store the two runs leave is the same", json(workersObjects) === json(lambdaObjects), { workersObjects, lambdaObjects });
 check("no statement fell outside the fake's table", unknown.size === 0, [...unknown]);
 
-// ── 3. 起床は両方の指し先で起きても 1 回だけ(同じ偽の DB を共に引く)──────────────────────────
+// ── 3. Wake executes only once across both targets (shared fake DB) ──────────
 {
   fresh();
   const pending = "11111111-2222-4333-8444-555555555555";
@@ -460,7 +460,7 @@ check("no statement fell outside the fake's table", unknown.size === 0, [...unkn
     afterLambda === 1 && json(workersSecond) === json(["framework/cron_lease_take"]) && json(table.woken) === json([pending, pending]), { afterLambda, workersSecond, woken: table.woken });
 }
 
-// ── 4. wrangler の routes と生成の振り分け ────────────────────────────────────────────
+// ── 4. Wrangler routes vs generated faceRouter ───────────────────────────────
 {
   const { faceRouter } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/target/faces.mjs")).href);
   const { envOf } = await import(pathToFileURL(path.join(root, "build/dev/javascript/yumemi/yumemi/server/target.mjs")).href);
@@ -486,7 +486,7 @@ check("no statement fell outside the fake's table", unknown.size === 0, [...unkn
   };
   const found = router ? await differ(routes) : ["no router"];
   check(`routes: the fixture's wrangler routes and the generated split send the same ${2 * paths.length} URLs to the same Worker (app or face)`, found.length === 0, found);
-  // 網の目の確かめ:prefix を `<prefix>/*` だけで書いた routes(sample の api/wrangler.jsonc の形)は素の prefix を面へ送る
+  // Routes specifying only `<prefix>/*` (as in sample `api/wrangler.jsonc`) still send the bare prefix to the face.
   const starOnly = routes.filter((r) => !/\/(api|media)$/.test(r.pattern));
   const caught = router ? await differ(starOnly) : [];
   check("routes: the comparison catches a table written with <prefix>/* only (the bare /api and /media go to the face on Workers)",

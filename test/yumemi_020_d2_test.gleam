@@ -1,7 +1,7 @@
-//// yumemi-020-d2(0.20.0 の便 D2)── `database: Postgres(env)` を `Lambda` と一緒に宣言した app。生成器は fixture
-//// `gen/fixtures/lambda_target`([Workers, Lambda])と `gen/fixtures/notes`(`targets` の無い app)の写しに宣言を足して回す。
-//// 接続を持ち越す口(`postgres.mjs` の `postgresPool`)は、子の node の `yumemi_020_d2_check.mjs` が母艦の PostgreSQL と
-//// Lambda の殻(`target/lambda.mjs` の `lambda(lambdaApp(..))`)で回す。
+//// Tests for apps declaring `database: Postgres(env)` alongside `Lambda`.
+//// Generator tests add the declaration to copies of `gen/fixtures/lambda_target` ([Workers, Lambda]) and `gen/fixtures/notes`.
+//// Connection reuse (`postgres.mjs` `postgresPool`) runs against a real local PostgreSQL inside the Lambda shell
+//// (`target/lambda.mjs` `lambda(lambdaApp(..))`) via `yumemi_020_d2_check.mjs`.
 
 import gleam/list
 import gleam/string
@@ -37,7 +37,7 @@ const both = "server.Workers,\n  server.Lambda(faces: []),\n]"
 const notes_head =
   "// ★ src/server.gleam ── back の宣言(yumemi/server)。この app は Service だけで足り、上書きする口は無い。"
 
-/// `from` の写しに `edits` を当てて生成する。(停止コード, 診断の文, 書いた file の (道, 字))。
+/// Copies `from`, applies `edits`, and generates. Returns `(exit_code, diagnostics, generated_files)`.
 fn generated(
   from: String,
   edits: List(#(String, String, String)),
@@ -63,7 +63,7 @@ fn text_of(files: List(#(String, String)), path: String) -> String {
   }
 }
 
-/// lambda_target の写しに `database` の宣言を足す(`targets` は [Workers, Lambda] のまま)
+/// Adds `database` to a copy of `lambda_target` (keeping `targets: [Workers, Lambda]`).
 fn lambda_declared(value: String) -> List(#(String, String, String)) {
   [
     #(
@@ -74,7 +74,7 @@ fn lambda_declared(value: String) -> List(#(String, String, String)) {
   ]
 }
 
-/// notes の写しに `database` の宣言を足す(`targets` の無い app ── [Workers])
+/// Adds `database` to a copy of `notes` (no `targets` — defaults to `[Workers]`).
 fn notes_declared(value: String) -> List(#(String, String, String)) {
   [
     #(
@@ -88,7 +88,7 @@ fn notes_declared(value: String) -> List(#(String, String, String)) {
   ]
 }
 
-/// 警告(exit 0)の外の診断
+/// Diagnostics excluding exit-0 warnings.
 fn stopped(lines: List(String)) -> List(String) {
   list.filter(lines, fn(line) { !string.starts_with(line, "[exit 0 ") })
 }
@@ -97,16 +97,16 @@ fn article_91(lines: List(String)) -> List(String) {
   list.filter(lines, fn(line) { string.contains(line, "(article 91)") })
 }
 
-/// `Postgres(env)` と `[Workers, Lambda]`:止まらない。同じ宣言 1 つで、Workers の殻は `postgres(env)`(文ごと、Hyperdrive の
-/// binding か字)、Lambda の殻は `postgresPool(env)`(実行環境の中で持ち越す、env の字)。どちらの殻も `driver.mjs` を import
-/// しない。Lambda の殻の他の行は宣言の無い app と同じ。
+/// `Postgres(env)` with `[Workers, Lambda]` succeeds. Workers emits `postgres(env)` (per-statement; Hyperdrive
+/// binding or URL string); Lambda emits `postgresPool(env)` (reused within the execution environment).
+/// Neither shell imports `driver.mjs`. Other lines of the Lambda shell are unchanged.
 pub fn lambda_with_postgres_test() {
   let #(code, lines, files) =
     generated(
       "gen/fixtures/lambda_target",
       lambda_declared("server.Postgres(env: \"DATABASE_URL\")"),
     )
-  // fixture の ★ が Workers の部品に触れる警告(exit 0)は宣言に依らず出る
+  // Fixture warning about Workers-only primitives (exit 0) is emitted regardless of the declaration.
   #(code, stopped(lines)) |> should.equal(#(0, []))
   let lambda = text_of(files, "src/gen/shell.lambda.mjs")
   string.contains(
@@ -122,7 +122,7 @@ pub fn lambda_with_postgres_test() {
   )
   |> should.be_true
   string.contains(workers, "driver.mjs") |> should.be_false
-  // 違いは import の 1 行と const の 1 行だけ(頭の hash の行、版の印・statics の hash は宣言で変わる)
+  // Only the import line and const line differ (input hash, version marker, and statics hash change with the declaration).
   let #(_, _, plain) = generated("gen/fixtures/lambda_target", [])
   let rest = fn(text) {
     string.split(text, "\n")
@@ -135,8 +135,8 @@ pub fn lambda_with_postgres_test() {
   rest(lambda) |> should.equal(rest(text_of(plain, "src/gen/shell.lambda.mjs")))
 }
 
-/// `targets.json` の env の表:宣言した名の行(字、app、秘密が平文で載る注記)を足し、Neon の口だけが読む `DATABASE_URL`・
-/// `DLEAM_SQL_ENDPOINT` の行を落とす。`DATABASE_READ_TIMEOUT_MS` は残す(`postgres.mjs` も読む)。
+/// `targets.json` env table: adds the declared var (string, app, plaintext secret note) and drops Neon-only
+/// `DATABASE_URL` and `DLEAM_SQL_ENDPOINT`. Keeps `DATABASE_READ_TIMEOUT_MS` (also read by `postgres.mjs`).
 pub fn targets_json_env_rows_test() {
   let #(code, _, files) =
     generated(
@@ -154,7 +154,7 @@ pub fn targets_json_env_rows_test() {
   |> should.equal(
     "{\"name\":\"SUPABASE_DB_URL\",\"kind\":\"vars\",\"by\":\"app\",\"source\":\"the Postgres connection string of database Postgres(env:) (postgres.mjs reads it and keeps its connections within the execution environment; without it every request fails)\",\"note\":\"the connection string holds the password and sits in the Lambda env in the clear (moving it to Secrets Manager is later work)\"}",
   )
-  // 名に DATABASE_URL を選んだら、その名は宣言の行(framework の Neon の行は出ない)。名の並びは 1 回ずつ
+  // When the app chooses `DATABASE_URL`, emit only the app's entry (no duplicate Neon row).
   let #(_, _, same) =
     generated(
       "gen/fixtures/lambda_target",
@@ -167,14 +167,14 @@ pub fn targets_json_env_rows_test() {
   string.contains(env_row(same_json, "DATABASE_URL"), "\"by\":\"app\"")
   |> should.be_true
   list.contains(env_names(same_json), "DLEAM_SQL_ENDPOINT") |> should.be_false
-  // 宣言の無い app の表は今のまま(Neon の行が在る)
+  // Apps without a declaration keep the existing table (including Neon entries).
   let #(_, _, plain) = generated("gen/fixtures/lambda_target", [])
   let plain_names = env_names(text_of(plain, "src/gen/targets.json"))
   list.contains(plain_names, "DATABASE_URL") |> should.be_true
   list.contains(plain_names, "DLEAM_SQL_ENDPOINT") |> should.be_true
 }
 
-/// `[Lambda]` だけの app も同じ宣言で通る。
+/// `[Lambda]`-only apps also pass with the same declaration.
 pub fn lambda_only_test() {
   let edits =
     list.append(lambda_declared("server.Postgres(env: \"DATABASE_URL\")"), [
@@ -189,7 +189,7 @@ pub fn lambda_only_test() {
   |> should.be_true
 }
 
-/// 第 91 条:名が framework の読む名・予約の頭と重なれば exit 4 と英語の 1 行。`DATABASE_URL` は止めない。
+/// Rejects env var names colliding with framework names or reserved prefixes (exit 4, English message). `DATABASE_URL` is allowed.
 pub fn framework_names_are_stopped_test() {
   let framework = fn(name) {
     "[exit 4 contradiction] server.gleam: the env name "
@@ -221,7 +221,7 @@ pub fn framework_names_are_stopped_test() {
   #(allowed, allowed_lines) |> should.equal(#(0, []))
 }
 
-/// 第 91 条:`Lambda` を宣言した app で Lambda が定義する名(`PATH`・`TZ` ほか)は止める。`Lambda` の無い app は止めない。
+/// On apps targeting `Lambda`, rejects Lambda-reserved env var names (`PATH`, `TZ`, etc.). Allowed without `Lambda`.
 pub fn lambda_defined_names_are_stopped_test() {
   let #(code, lines, _) =
     generated(
@@ -241,7 +241,7 @@ pub fn lambda_defined_names_are_stopped_test() {
   #(workers, workers_lines) |> should.equal(#(0, []))
 }
 
-/// 第 91 条:app の他の宣言が読む名(入口の `<ENTRY>_HOST` ほか)と重なれば止める。
+/// Rejects env var names colliding with other app declarations (e.g. `<ENTRY>_HOST`).
 pub fn declared_names_are_stopped_test() {
   let #(code, lines, _) =
     generated(
@@ -255,8 +255,8 @@ pub fn declared_names_are_stopped_test() {
   ])
 }
 
-/// 接続を持ち越す口の通し:凍って起きる形(使っていない間に切れた接続)の書き・読み、失敗の後の接続、`t.after`・SQS・
-/// Scheduler・WebSocket・`count`・`sockets`・health、handler が返ること、束。
+/// End-to-end pool checks: freeze/thaw writes and reads, post-failure connections, `t.after`, SQS,
+/// Scheduler, WebSocket, `count`, `sockets`, health, clean handler exit, and bundling.
 pub fn postgres_pool_test() {
   let out = d2_check()
   let lines = string.split(out, "\n")
@@ -266,10 +266,10 @@ pub fn postgres_pool_test() {
   list.length(lines) |> should.equal(39)
 }
 
-/// r2(D3 の実機の穴):Hyperdrive の binding の読みだけに使わない CTE の `random()` の呼び出しが載り、字の接続文字列と Lambda は
-/// 替えない。替えた文が PostgreSQL で同じ行・列を返し、生成の fixture の文が替えた後も parse できる。つないだ後の 28P01・28000・
-/// 3D000 は 503・connector postgres。
-/// r3(D3 の 2 回目の実機):つないだ後の 58000 は 503・connector postgres、文の 08P01(穴の数の誤り)は DB のエラーのまま。
+/// Hyperdrive binding reads prepend an unused `random()` CTE (URL strings and Lambda are unchanged).
+/// Rewritten queries return identical rows/columns on PostgreSQL, and rewritten fixture SQL parses cleanly.
+/// Post-connect `28P01`, `28000`, and `3D000` return 503 with `connector: "postgres"`.
+/// Post-connect `58000` returns 503 with `connector: "postgres"`; statement `08P01` (wrong param count) remains a DB error.
 pub fn hyperdrive_guard_and_auth_failures_test() {
   let out = d2r2_check()
   let lines = string.split(out, "\n")

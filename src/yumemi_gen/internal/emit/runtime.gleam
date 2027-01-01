@@ -1,13 +1,15 @@
-//// `src/gen/runtime.mjs`(WGy r3)── Service を 1 回走らせる表。機関は yumemi の
-//// `yumemi/server/runtime.mjs`(`runtime(spec)`)で、ここは宣言から導いた表だけを書く。
+//// `src/gen/runtime.mjs` — table definitions for executing each Service call.
+//// The engine itself lives in `yumemi/server/runtime.mjs` (`runtime(spec)`);
+//// this generator only emits tables derived from declarations:
 ////
-//// - root:root の Entity(`emit/root`)と ★ の root の SQL の `-- root:` の契約(穴の並び)
-//// - actor:Service の主体(allow の who)から
-//// - verb:生成の verb の穴の並び(`emit/verb.runtime_table`)と `server.verbs` の口(`emit/manual_verb.runtime_table`、
-////   名は `<service>/<name>`)。手書きの verb は ★ hook `stage_manual`
-//// - 読み:生成の読みの穴(Args の型・`-- allow:` の契約・keyset)と戻りの形。手書きの SQL の読みは宣言の hook
-//// - connector:`server.connectors` の `Call` / `Send` の口は ★ hook `call_<op>`
-//// - outbox:queue の kind の payload、受け手へ送る consumer(`Send` の口を持つ)は commit を解釈の境にする
+//// - root: root Entity (`emit/root`) and `-- root:` SQL contracts (parameter lists)
+//// - actor: derived from the Service's allow subjects
+//// - verb: generated verb parameters (`emit/verb.runtime_table`) and `server.verbs`
+////   ports (`emit/manual_verb.runtime_table`, named `<service>/<name>`); handwritten verbs use `stage_manual`
+//// - read: generated query parameters (Args types, `-- allow:` contract, keyset) and return shapes;
+////   handwritten SQL reads use their declared hooks
+//// - connector: `Call` / `Send` ports in `server.connectors` use `call_<op>` hooks
+//// - outbox: queue kind payloads; consumers sending externally (`Send` ports) mark commit boundaries
 
 import gleam/int
 import gleam/list
@@ -34,8 +36,8 @@ import yumemi_gen/internal/stop
 
 const framework = "../../yumemi/yumemi/server/"
 
-/// `yumemi_auth` の client の道(生成物 `src/gen/*.mjs` から見た相対)。`yumemi` と `yumemi_auth` は別の package なので、
-/// `runtime.mjs` は auth_task を静的 import せず、ここで `authTask` として渡す。
+/// Path to `yumemi_auth` client modules relative to generated `src/gen/*.mjs`.
+/// Passed in as `authTask` because `yumemi` and `yumemi_auth` are separate packages.
 const auth_client = "../../yumemi_auth/yumemi_auth/client/"
 
 pub fn text(
@@ -122,9 +124,9 @@ pub fn text(
     })
     |> list.unique
     |> list.sort(string.compare)
-  // connector の `SystemCall`(B10、yumemi-016-c9)。無い app は空
+  // `SystemCall` connector ports (empty if unused by the app).
   let #(system_import, system_rows, system_names) = system.runtime_text(app)
-  // connector の `AuthCall`(yumemi 認証 F9)。無い app は空
+  // `AuthCall` connector ports (empty if unused by the app).
   let auth_ops = auth_call_ops(app)
   let auth_import = case auth_ops {
     [] -> ""
@@ -161,8 +163,7 @@ pub fn text(
     string.concat([
       "import { SQL } from './sql.mjs';\n",
       "import * as c from './codec.mjs';\n",
-      // `gen/subject.gleam` は subject の Entity がある時だけ吐かれる(back の `subject_file`)。無い app で
-      // import すると bundle が解けずに止まった(0.12.2)
+      // `gen/subject.gleam` is only emitted when the app has a subject entity (avoid broken imports).
       case list.any(app.entities, fn(entity) { entity.subject }) {
         True -> "import * as subject from './subject.mjs';\n"
         False -> ""
@@ -188,7 +189,7 @@ pub fn text(
       })
         |> string.concat,
       hook_imports,
-      // `Read` の returns がアプリの record(B1b)なら、その module(構成子の class)
+      // Modules for app records returned by typed `Read` declarations.
       typed_read.runtime_imports(app, units),
     ])
   let body =
@@ -242,7 +243,7 @@ pub fn text(
       "};\n",
       outbox_text(app, units, kinds),
       tables_text(app, used_hooks),
-      // 持ち主ごとの鍵(0.16.0 B12a)── 宣言した app だけ(ほかの app の生成物は変えない)
+      // Per-owner sealing table (emitted only when declared).
       seals.spec_js(app),
       "const labels={apiKeyLabel:",
       case list.contains(used_hooks, "api_key_label") {
@@ -256,7 +257,7 @@ pub fn text(
       },
       "};\n",
       "export const {statement,run,step,seededId,labeledHmac,apiKeyHmac,claimHmac,resolveSession,resolveApiKey,issueSession,revokeParty,",
-      // MCP の口を持つ app だけ grant の口を出す(0.15.0、ほかの app の生成物は変えない)
+      // Export grant helpers only for apps with an MCP entry point.
       case list.any(app.entries, model.entry_mcp) {
         True ->
           "grantHmac,resolveGrant,grantSubjects,issueGrant,refreshGrant,revokeGrant,"
@@ -291,7 +292,7 @@ fn allow_alias(path: String) -> String {
   "allow_" <> string.replace(string.drop_start(path, 10), "/", "_")
 }
 
-/// 手書きの verb の名(Entity の `handwritten_verbs`、ER の外の `handwritten_verbs` / `manual_verbs`)。
+/// Handwritten verb names across entity declarations and external verb lists.
 pub fn manual_verbs(app: App) -> List(String) {
   list.flatten([
     list.flat_map(app.entities, fn(entity) { entity.handwritten_verbs }),
@@ -302,7 +303,7 @@ pub fn manual_verbs(app: App) -> List(String) {
   |> list.sort(string.compare)
 }
 
-/// ★ の source が `stage(ctx, "<name>", ..)` で積む verb の名(verb_manual など、宣言の表に無い手書きの verb)。
+/// Verb names staged by app-owned source via `stage(ctx, "<name>", ..)` (e.g. `verb_manual`).
 fn staged_names(units: List(Unit)) -> List(String) {
   units
   |> list.flat_map(fn(unit) {
@@ -319,9 +320,8 @@ fn staged_names(units: List(Unit)) -> List(String) {
   })
 }
 
-/// 他の Service の読みの module を import する ★ Service -> その Service の名(import の順)。
-/// `import service/<Y>` の先も辿る(0.11.2 H3)── Y が import する `gen/reads/<Z>` を、Y を呼ぶ
-/// Service の別名にも足す(直に import した名が先、辿った名は後、重なりは先の 1 つ)。
+/// Map each Service to the names of other Services whose `gen/reads/<Z>` modules it imports,
+/// including transitively reached imports through `import service/<Y>` (direct imports first, deduplicated).
 fn read_aliases(app: App, units: List(Unit)) -> String {
   app.services
   |> list.filter_map(fn(service) {
@@ -339,8 +339,8 @@ fn read_aliases(app: App, units: List(Unit)) -> String {
   |> string.concat
 }
 
-/// `path` の module が import する `gen/reads/<Z>` の Z(import の順)と、`import service/<Y>` の先で
-/// 同じく辿った Z。`seen` は辿った module の道(循環の止め)。
+/// Collect `Z` for every `gen/reads/<Z>` imported directly by `path` or transitively via
+/// `import service/<Y>`. `seen` prevents cycles.
 fn reads_reached(
   units: List(Unit),
   path: String,
@@ -353,8 +353,7 @@ fn reads_reached(
   }
   let seen = [path, ..seen]
   let direct = imported_modules(text, "gen/reads/")
-  // 0.17.0:Service の import は字でなく glance の import で引く ── 置き場を移した Service(`import article/read`)
-  // も `gen/layout` が内の鍵(`service/article_read`)へ写してある
+  // Resolve Service imports from the parsed AST so relocated Services mapped by `gen/layout` are followed.
   let reached =
     case found {
       Ok(unit) ->
@@ -381,7 +380,7 @@ fn reads_reached(
   list.append(direct, reached.0)
 }
 
-/// `import <prefix><名>` の名(行頭の import だけ、alias・`.{..}` は外す)。
+/// Extract `<name>` from top-level `import <prefix><name>` lines (stripping aliases and `.{..}`).
 fn imported_modules(text: String, prefix: String) -> List(String) {
   string.split(text, "\n")
   |> list.filter_map(fn(line) {
@@ -409,7 +408,7 @@ fn module_token(chars: List(String), acc: String) -> String {
   }
 }
 
-/// `Call` / `Send` の口の op と connector の名。
+/// `(op, connector_name)` pairs for `Call` / `Send` connector ports.
 fn call_ops(app: App) -> List(#(String, String)) {
   app.server.connectors
   |> list.flat_map(fn(connector) {
@@ -424,7 +423,7 @@ fn call_ops(app: App) -> List(#(String, String)) {
   |> list.unique
 }
 
-/// `AuthCall` の口の op と connector の名(同一 op が複数ある場合は先頭を採用)。
+/// `(op, connector_name)` pairs for `AuthCall` ports (keeps the first entry on duplicate ops).
 fn auth_call_ops(app: App) -> List(#(String, String)) {
   app.server.connectors
   |> list.flat_map(fn(connector) {
@@ -530,8 +529,8 @@ fn roots_text(app: App, queries: List(#(String, String))) -> String {
 
 // ── actor ───────────────────────────────────────────────────────────────────
 
-/// actor の決め方。主体が 1 つなら その型(Direct)。和の Actor(主体が複数、または `Anyone` だけ)は
-/// allow の module の `Actor` の構成子の全部から、session の主体に合うものを選ぶ(句は admission の側)。
+/// Actor resolution plan: a single subject uses its direct type; sum Actors (multiple subjects
+/// or `Anyone`) pick the matching variant from the generated allow module's `Actor` type.
 fn actors_text(app: App, generated: List(File)) -> String {
   app.services
   |> list.map(fn(service) {
@@ -580,7 +579,7 @@ fn actors_text(app: App, generated: List(File)) -> String {
   |> string.concat
 }
 
-/// 生成した allow の module の `pub type Actor { .. }` の構成子の行。
+/// Variant lines from the generated allow module's `pub type Actor { .. }`.
 fn actor_variants(generated: List(File), path: String) -> List(String) {
   case
     list.find(generated, fn(file) { file.path == "src/" <> path <> ".gleam" })
@@ -608,7 +607,7 @@ fn bool(value: Bool) -> String {
   }
 }
 
-// ── 読み ────────────────────────────────────────────────────────────────────
+// ── Reads ───────────────────────────────────────────────────────────────────
 
 fn reads_text(
   app: App,
@@ -678,7 +677,7 @@ fn arg_kind(ty: typing.Ty) -> String {
       }
     typing.TyApp(typing.TyRef(None, "List"), _) -> quoted("json")
     typing.TyRef(Some("yumemi/secret"), "Secret") -> quoted("secret")
-    // pgvector の穴は JSON の配列の綴り(`[0.1,..]`)で渡す
+    // Pass pgvector parameters as JSON array strings (e.g. `[0.1,..]`).
     typing.TyRef(Some("yumemi/vector"), _) -> quoted("json")
     typing.TyRef(Some(path), _) ->
       case string.starts_with(path, "gen/types/") {
@@ -689,7 +688,7 @@ fn arg_kind(ty: typing.Ty) -> String {
   }
 }
 
-/// `-- allow: clauses=$2 party=$3 subject=$4` を穴の順に。
+/// Parse `-- allow: clauses=$2 party=$3 subject=$4` in placeholder order.
 fn allow_contract(text: String) -> List(String) {
   string.split(text, "\n")
   |> list.find_map(fn(line) {
@@ -883,9 +882,8 @@ fn keyset(app: App, select: model.Select) -> String {
     model.LPaged(size: model.OpNum(size), ..) -> size
     _ -> 20
   }
-  // size が穴(`Paged(size: Param(..))`)なら、その穴の args の番号と名(0.12.2)。runtime は SQL の `LIMIT $n + 1` に
-  // 渡したのと同じ値で頁を切る。固定の size で切ると limit≠20 で limit+1 件返り、next が null だった。
-  // 1 未満の size は SQL を流す前に 400 `invalid_argument`、field はこの名
+  // When page size is parameterized (`Paged(size: Param(..))`), record its argument index and name
+  // so the runtime slices with the same value passed to `LIMIT $n + 1` and rejects values < 1 with 400.
   let size_arg = case select.limit {
     model.LPaged(size: model.OpParam(name), ..) -> {
       let label = naming.snake(name)
@@ -975,7 +973,7 @@ fn outbox_text(app: App, units: List(Unit), kinds: List(String)) -> String {
   ])
 }
 
-// ── 表の残り ────────────────────────────────────────────────────────────────
+// ── Remaining tables ───────────────────────────────────────────────────────
 
 fn tables_text(app: App, used_hooks: List(String)) -> String {
   let modules =
@@ -1046,8 +1044,8 @@ fn tables_text(app: App, used_hooks: List(String)) -> String {
   ])
 }
 
-/// root に載せる値(`Carried`)。browser / party / subject は入口が運ぶ値、それ以外は root の 1 文が
-/// 畳んで持つ列(`List(<module>.<Type>)` は子の行の列)。
+/// Values carried on the root (`Carried`): browser/party/subject come from the entry point;
+/// others are columns loaded by the root query (`List(<module>.<Type>)` for child rows).
 fn carried_text(app: App) -> String {
   app.server.roots
   |> list.filter_map(fn(shape) {
@@ -1064,7 +1062,7 @@ fn carried_text(app: App) -> String {
       "party" ->
         "s=>c.option(s.resolved?.party??null,p=>c.checked(c.party.parse(p)))"
       "subject" ->
-        "s=>c.option(s.resolved?.subject_kind?new subject[s.resolved.subject_kind[0].toUpperCase()+s.resolved.subject_kind.slice(1)]():null)"
+        "s=>c.option(s.resolved?.subject_kind?subject['Subject$'+s.resolved.subject_kind[0].toUpperCase()+s.resolved.subject_kind.slice(1)]():null)"
       _ ->
         case string.starts_with(type_, "List(") {
           True -> {
@@ -1073,11 +1071,11 @@ fn carried_text(app: App) -> String {
               Ok(#(found, _)) -> found
               Error(_) -> naming.snake(inner)
             }
-            "s=>{const raw=s.row?."
+            "s=>c.list(s.row?."
             <> name
-            <> ";return c.toList((typeof raw==='string'?JSON.parse(raw):(raw??[])).map(r=>relationDecoders."
+            <> ",r=>relationDecoders."
             <> module
-            <> "(r)));}"
+            <> "(r))"
           }
           False ->
             case string.starts_with(type_, "Option(") {

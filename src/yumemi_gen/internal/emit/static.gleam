@@ -1,4 +1,4 @@
-//// back の静的資料を、front-4 と同じ public 名で面 package に写す。
+//// Copies static backend assets into a face package under the standard public names.
 
 import glance
 import gleam/list
@@ -22,8 +22,9 @@ pub fn emit(face: String, sources: Sources) -> List(File) {
   ]
 }
 
-/// `static_source.load_present` の読んだ file の写しだけを出す(0.13.1、穴 2)。`api_v1` は面の
-/// `style` module の `body`・`ink`・`heading` を名指しする ── 面がその 3 つを持たなければ class を付けない形で出す。
+/// Emits only the files read by `static_source.load_present`.
+/// `api_v1` references `body`, `ink`, and `heading` from the face's `style` module;
+/// if the face does not export all three, emits without attaching CSS classes.
 pub fn emit_present(
   face: String,
   present: Present,
@@ -56,7 +57,7 @@ pub fn emit_present(
   list.append(external, api_v1)
 }
 
-/// 面の `src/style.gleam` が `body`・`ink`・`heading` を pub の const か fn で持つか。
+/// Returns whether the face's `src/style.gleam` exports `body`, `ink`, and `heading` as pub const or fn.
 fn has_style_names(units: List(source.Unit)) -> Bool {
   case list.find(units, fn(unit) { unit.path == "style" }) {
     Ok(unit) -> {

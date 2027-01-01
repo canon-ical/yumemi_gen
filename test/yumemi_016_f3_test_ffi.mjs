@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 
 let output = null;
 
-/// `test/yumemi_016_f3_check.mjs` の出力(1 行 1 件の ok / NG)。test が同じ 1 回の走りを見る。
+/// Output of `test/yumemi_016_f3_check.mjs` (one ok/NG per line) so tests share a single run.
 export function f3_check() {
   if (output !== null) return output;
   const result = spawnSync(process.execPath, [path.resolve("test/yumemi_016_f3_check.mjs")], { encoding: "utf8", timeout: 60000 });

@@ -10,14 +10,16 @@ import * as pageLoader0 from "./load/top/page.mjs";
 import * as route from "./route.mjs";
 import * as service from "./service.mjs";
 import * as standardFailure from "../../yumemi/yumemi/front/standard_failure.mjs";
-import {Ok} from "../gleam.mjs";
-import {Some, Option$None$const} from "../../gleam_stdlib/gleam/option.mjs";
+import {List$NonEmpty$first, List$NonEmpty$rest, List$isNonEmpty, Result$Ok$0, Result$isOk} from "../gleam.mjs";
+import {Option$None, Option$Some, Option$Some$0, Option$isSome} from "../../gleam_stdlib/gleam/option.mjs";
 import {run as decodeRun} from "../../gleam_stdlib/gleam/dynamic/decode.mjs";
 import {to_document_string, to_string as to_fragment_string} from "../../yumemi/yumemi/front/el.mjs";
 
 // A 1.0 declaration is a zero-argument function; evaluate it once here (a 0.x `pub const` is already a value).
 const resolveDecl = (value) => (typeof value === "function" ? value() : value);
-const pageRoutes = [...route.routes];
+const listToArray = (list) => { const out = []; for (let cur = list; List$isNonEmpty(cur); cur = List$NonEmpty$rest(cur)) out.push(List$NonEmpty$first(cur)); return out; };
+const pageRoutes = listToArray(route.routes);
+const apiRoutes = listToArray(api.routes);
 const pages = new Map([
   ["/top", resolveDecl(pageDefinition0.page)],
 ]);
@@ -82,7 +84,7 @@ function areaRule(area, visibility) {
 }
 
 function frameValue(value, fallback) {
-  return value instanceof Some ? value[0] : fallback;
+  return Option$isSome(value) ? Option$Some$0(value) : fallback;
 }
 
 function mediaBlock(media, body) {
@@ -117,7 +119,7 @@ function matchPage(pathname) {
 }
 
 function apiPathFor(serviceValue) {
-  const entry = [...api.routes].find((item) => item.service === serviceValue);
+  const entry = apiRoutes.find((item) => item.service === serviceValue);
   if (!entry) throw new Error("missing front API route");
   return entry.path;
 }
@@ -125,7 +127,7 @@ function apiPathFor(serviceValue) {
 function argsFor(vars, mapping) {
   return Object.fromEntries(mapping.map(([name, field, optional]) => {
     const value = vars[field];
-    return [name, optional && typeof value === "string" ? new Some(value) : value];
+    return [name, optional && typeof value === "string" ? Option$Some(value) : value];
   }));
 }
 
@@ -134,22 +136,22 @@ async function readFromApp(app, request, serviceValue, args) {
   const path = apiPathFor(serviceValue).replace(/:([A-Za-z0-9_]+)/g, (_, name) => {
     used.add(name);
     const arg = args[name];
-    const value = arg instanceof Some ? arg[0] : arg;
+    const value = Option$isSome(arg) ? Option$Some$0(arg) : arg;
     if (typeof value !== "string") throw new Error("missing service path arg: " + name);
     return encodeURIComponent(value);
   });
   const target = new URL(path, request.url);
   for (const [name, arg] of Object.entries(args)) {
     if (used.has(name)) continue;
-    const value = arg instanceof Some ? arg[0] : arg;
+    const value = Option$isSome(arg) ? Option$Some$0(arg) : arg;
     if (typeof value === "string") target.searchParams.set(name, value);
   }
   return app.fetch(new Request(target, request));
 }
 
 function pageTheme(definition, root) {
-  if (!(definition.theme instanceof Some)) return Option$None$const;
-  return root[definition.theme[0]] ?? Option$None$const;
+  if (!Option$isSome(definition.theme)) return Option$None();
+  return root[Option$Some$0(definition.theme)] ?? Option$None();
 }
 
 function failure(status, body) {
@@ -168,7 +170,7 @@ async function renderPage(request, env, matched, gateSession) {
       value = matched.params[source.name];
     } else if (source.type === "query") {
       const found = query.get(source.name);
-      value = found === null || found.trim() === "" ? Option$None$const : new Some(found);
+      value = found === null || found.trim() === "" ? Option$None() : Option$Some(found);
     } else if (source.type === "origin") {
       const envName = "PUBLIC_" + source.name.toUpperCase() + "_ORIGIN";
       const origin = env[envName];
@@ -199,8 +201,8 @@ async function renderPage(request, env, matched, gateSession) {
       }
       const subject = session?.anonymous === true ? undefined : session?.subject;
       const found = source.name === "SubjectHandle" ? subject?.handle : subject?.id;
-      if (typeof found === "string") value = field.optional ? new Some(found) : found;
-      else if (field.optional) value = Option$None$const;
+      if (typeof found === "string") value = field.optional ? Option$Some(found) : found;
+      else if (field.optional) value = Option$None();
       else return failure(401, "unauthorized");
     } else {
       return failure(500, "invalid variable source");
@@ -223,7 +225,7 @@ async function renderPage(request, env, matched, gateSession) {
     }
     if (!response.ok) {
       if (response.status === 403) return failure(403, "forbidden");
-      if (response.status === 404 && !source.root) { values.push(Option$None$const); continue; }
+      if (response.status === 404 && !source.root) { values.push(Option$None()); continue; }
       if (response.status === 404) return failure(404, "not found");
       // A 5xx from a read is a 503 unavailable, as at the gate; the original status and cause go to the log (0.12).
       if (response.status >= 500) {
@@ -234,7 +236,7 @@ async function renderPage(request, env, matched, gateSession) {
     }
     const decoded = source.decoder(await response.json());
     if (source.root) root = decoded;
-    values.push(source.optional ? new Some(decoded) : decoded);
+    values.push(source.optional ? Option$Some(decoded) : decoded);
   }
   const givens = [];
   for (const given of matched.spec.givens) {
@@ -264,7 +266,7 @@ async function renderBlock(request, env, matched, gateSession, name) {
       value = matched.params[source.name];
     } else if (source.type === "query") {
       const found = query.get(source.name);
-      value = found === null || found.trim() === "" ? Option$None$const : new Some(found);
+      value = found === null || found.trim() === "" ? Option$None() : Option$Some(found);
     } else if (source.type === "origin") {
       const envName = "PUBLIC_" + source.name.toUpperCase() + "_ORIGIN";
       const origin = env[envName];
@@ -295,8 +297,8 @@ async function renderBlock(request, env, matched, gateSession, name) {
       }
       const subject = session?.anonymous === true ? undefined : session?.subject;
       const found = source.name === "SubjectHandle" ? subject?.handle : subject?.id;
-      if (typeof found === "string") value = field.optional ? new Some(found) : found;
-      else if (field.optional) value = Option$None$const;
+      if (typeof found === "string") value = field.optional ? Option$Some(found) : found;
+      else if (field.optional) value = Option$None();
       else return failure(401, "unauthorized");
     } else {
       return failure(500, "invalid variable source");
@@ -315,7 +317,7 @@ async function renderBlock(request, env, matched, gateSession, name) {
     }
     if (!response.ok) {
       if (response.status === 403) return failure(403, "forbidden");
-      if (response.status === 404 && !source.root) { value = Option$None$const; continue; }
+      if (response.status === 404 && !source.root) { value = Option$None(); continue; }
       if (response.status === 404) return failure(404, "not found");
       if (response.status >= 500) {
         console.error("yumemi shell: block read error", response.status, await response.text().catch(() => ""));
@@ -328,7 +330,7 @@ async function renderBlock(request, env, matched, gateSession, name) {
       continue;
     }
     const decoded = source.decoder(await response.json());
-    value = source.optional ? new Some(decoded) : decoded;
+    value = source.optional ? Option$Some(decoded) : decoded;
   }
   if (live.service !== null && value === undefined) return failure(500, "block source is missing");
   const body = to_fragment_string(live.service === null ? live.render(vars) : live.render(vars, value));

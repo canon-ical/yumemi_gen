@@ -1,5 +1,5 @@
-//// 0.12 段 B(便 yumemi-012-y2)── 要素の木の細目と柵、Css の語彙、頁の色、生成器の条文
-//// (51 v6「生成器が止めるもの」第 1〜3・7・8・23〜31 条)の 1 条ずつの止まり方。
+//// Element tree edge cases and guards, CSS vocabulary, page themes, and generator validation rules
+//// (rules 1-3, 7-8, and 23-31).
 
 import glance
 import gleam/list
@@ -27,7 +27,7 @@ const fixture = "gen/fixtures/article"
 
 const public = "gen/fixtures/article/public"
 
-// ── 要素の木の細目 3 つと URL の柵 ───────────────────────────────────────────
+// ── Element tree edge cases and URL guards ───────────────────────────────────
 
 pub fn invalid_attribute_names_are_dropped_not_panicked_test() {
   html.div_(
@@ -44,7 +44,7 @@ pub fn invalid_attribute_names_are_dropped_not_panicked_test() {
 }
 
 pub fn raw_text_cannot_leave_the_style_element_test() {
-  // 生成物の `<style>` の中身(`el.styled` の CSS)に `</style><script>` が入っても要素を出られない
+  // `</style><script>` inside generated `<style>` content (`el.styled` CSS) cannot break out of the element
   let rendered =
     el.styled(
       fn() { el.text("body") },
@@ -82,8 +82,8 @@ pub fn unsafe_url_schemes_are_not_rendered_test() {
     |> string.contains("href=")
     |> should.be_true
   })
-  // 0.12 段 C:img の src は Src(`el.static_src` / `gen/media.src`)だけが作り、属性の列の
-  // `attr.src` より勝つ。外へ出る字の static_src は何も指さない `/` になる。
+  // img src is only produced by Src (`el.static_src` / `gen/media.src`) and overrides any `attr.src`.
+  // External URLs passed to static_src collapse to an inert `/`.
   el.img(css.class([]), el.static_src("javascript:x"), "a", [
     attr.src("https://evil.example/x.png"),
   ])
@@ -92,7 +92,7 @@ pub fn unsafe_url_schemes_are_not_rendered_test() {
 }
 
 pub fn element_tree_renders_like_lustre_where_it_should_test() {
-  // void・escape・真偽値・Fragment の印が無いこと・textarea の先頭の改行・SVG の名前空間
+  // Void elements, escaping, booleans, Fragment having no wrapper, leading newline in textarea, and SVG namespaces
   el.fragment([
     html.br_([]),
     html.p_([attr.title("\"<&>'")], [el.text("<b>&")]),
@@ -109,7 +109,7 @@ pub fn element_tree_renders_like_lustre_where_it_should_test() {
   )
 }
 
-/// 0.12 段 C:`el.legacy_island` は消えた。代わりに `static_sheet` の実行時の柵(Y2 柏木 P1-2)。
+/// `el.legacy_island` was removed; verify the runtime guard on `static_sheet` instead.
 pub fn static_sheet_refuses_outside_paths_test() {
   ["//host/x.css", "\\\\host\\x.css", "a:b.css", "/../x.css", "https://h/x.css"]
   |> list.each(fn(path) {
@@ -125,7 +125,7 @@ pub fn stylesheet_escape_renders_a_link_test() {
   |> should.equal("<link href=\"/fonts/mincho.css\" rel=\"stylesheet\">")
 }
 
-// ── 色の Type と頁の色 ─────────────────────────────────────────────────────
+// ── Color types and page themes ──────────────────────────────────────────────
 
 pub fn color_parses_only_six_hex_digits_test() {
   color.parse("#fff;}</style>") |> should.equal(Error(Nil))
@@ -163,7 +163,7 @@ pub fn page_theme_renders_four_custom_properties_test() {
   |> should.be_true
   theme.has_image(None, theme.defaults("#000000", "#000000", "#000000"))
   |> should.be_false
-  // Shell の既定の地の画像は `/` の無い path でも頁の URL からの相対にしない
+  // Shell default background images without a leading `/` are not treated as relative to the page URL
   theme.body_rule(
     None,
     theme.defaults("#000000", "#000000", "#000000")
@@ -174,7 +174,7 @@ pub fn page_theme_renders_four_custom_properties_test() {
   |> should.be_true
 }
 
-// ── Css の語彙 ───────────────────────────────────────────────────────────
+// ── CSS vocabulary ───────────────────────────────────────────────────────────
 
 fn css_of(styles: List(css.Style)) -> String {
   let #(text, _) =
@@ -205,7 +205,7 @@ pub fn paint_renders_only_framework_built_colors_test() {
   |> should.be_true
   string.contains(text, "outline-color: currentcolor;") |> should.be_true
   string.contains(text, "text-align: center;") |> should.be_true
-  // 形の合わない Hex・Token は宣言の外へ出る字を書かない
+  // Malformed Hex and Token values never emit outbound CSS values
   let bad = css_of([css.Color(css.Hex("#fff;}x")), css.Color(css.Token("a;b"))])
   string.contains(bad, "}x") |> should.be_false
   string.contains(bad, "a;b") |> should.be_false
@@ -228,7 +228,7 @@ pub fn component_states_render_two_ways_test() {
   let image =
     css_of([css.State(css.ThemeImage, [css.Background(css.Transparent)])])
   string.contains(image, ":is([data-yumemi-theme-image] *)") |> should.be_true
-  // 断点の中では @supports で包まずに 2 通りの選択子を並べる(sketch は media の中の at-rule を落とす)
+  // Inside breakpoints, emit both selectors instead of wrapping in @supports (sketch drops at-rules inside media queries)
   let inside =
     css_of([
       css.Responsive(css.PC, [
@@ -240,14 +240,14 @@ pub fn component_states_render_two_ways_test() {
   |> should.be_true
 }
 
-// ── 生成器の条文(reader の検査)─────────────────────────────────────────────
+// ── Generator rules (reader checks) ──────────────────────────────────────────
 
 fn unit(path: String, text: String) -> source.Unit {
   let assert Ok(module) = glance.module(text)
   source.Unit(path: path, text: text, module: module)
 }
 
-/// fixture の public の units に `extra` を足して(同じ path は置き換えて)読んだ停止。
+/// Add or replace `extra` units in the fixture's public surface and return reader diagnostics.
 fn notes_with(extra: List(source.Unit)) -> List(stop.Note) {
   let assert Ok(units) = source.load(public)
   let paths = list.map(extra, fn(item) { item.path })
@@ -287,9 +287,9 @@ pub fn article_1_lustre_import_stops_outside_legacy_components_test() {
   let found = conflicts_with(notes, "(article 1)")
   list.length(found) |> should.equal(2)
   stop.worst(found) |> should.equal(4)
-  // 0.12 段 C:第 1・2 条の例外(0.11 の lustre の interactive Component)は無くなった。fixture の Component は
-  // lustre を import せず止まらない(期待を「例外の数の警告」から替えた)。0.19.0 Y4:例外の数の警告の字(0.12 段 C で
-  // 消えた日本語の字)を照らしていた行は、どの class の note も Component を名指さないことの照らしに替えた
+  // The legacy Lustre interactive component exemption for rules 1 and 2 has been removed. Fixture components
+  // do not import Lustre and pass cleanly. Instead of checking for the old exemption-count warning string,
+  // assert that no diagnostic of any class names a component.
   conflicts_with(notes, "components/") |> should.equal([])
   list.filter(notes, fn(note) { string.contains(note.text, "components/") })
   |> should.equal([])
@@ -365,9 +365,9 @@ pub fn article_31_static_sheet_path_must_be_literal_test() {
   stop.code(note.class) |> should.equal(4)
 }
 
-// ── 生成器の条文(面の file を見る検査)─────────────────────────────────────
+// ── Generator rules (surface file checks) ────────────────────────────────────
 
-/// fixture の public を temp の面に写し、`edit` で面の file を書き換えてから surface_notes を取る。
+/// Copy the fixture's public surface to a temp directory, apply `edit`, and return `surface_notes`.
 fn surface_notes_with(
   name: String,
   edit: fn(String) -> Nil,
@@ -388,7 +388,7 @@ fn surface_notes_with(
       public <> "/priv/static/article_font.css",
       dir <> "/priv/static/article_font.css",
     )
-  // 0.12 段 C:逃げ道の JS も写す(数えの 1 行が escape の種類を数える)
+  // Also copy the escape-hatch JS file (counted in the escape summary line)
   let assert Ok(_) = simplifile.create_directory_all(dir <> "/src/escapes")
   let assert Ok(_) =
     simplifile.copy_file(
@@ -439,7 +439,7 @@ pub fn fixture_surface_counts_rules_once_per_face_test() {
   let notes = surface_notes_with("clean", fn(_) { Nil }, [])
   let assert [count] = notes
   count.class |> should.equal(stop.Warning)
-  // 0.12 段 C:逃げ道の数えは面ごとに 1 行(escape・生の CSS・ToService、51 v6「逃げ道の数え方」)
+  // Escape-hatch counts are reported as one line per surface (escapes, raw CSS, ToService)
   count.text
   |> should.equal(
     "public: escape hatches — 1 escape kinds at 2 places (1 inside interactive Components), raw CSS in 2 files with 4 rules, 0 ToService counting sinks",
@@ -457,8 +457,8 @@ pub fn raw_css_rules_are_counted_by_top_level_block_test() {
   scan.imports |> should.be_false
 }
 
-/// 0.12 段 C:第 1・2 条の例外(0.11 の lustre の interactive Component)は無くなった。fixture の面は lustre を
-/// 依存に持たず、gleam.toml に足せば止まる。期待を「例外のある面では止めない」から替えた。
+/// The legacy Lustre interactive component exemption for rules 1 and 2 has been removed. The fixture surface
+/// has no Lustre dependency, and adding it to `gleam.toml` stops generation.
 pub fn article_2_lustre_dependency_stops_without_legacy_components_test() {
   surface_notes_with("article-2-clean", fn(_) { Nil }, [])
   |> conflicts_with("(article 2)")
@@ -501,7 +501,7 @@ pub fn article_26_shell_theme_literals_test() {
       note.class == stop.Missing && string.contains(note.text, "(article 26)")
     })
   stop.code(image_note.class) |> should.equal(3)
-  // 在る path なら止めない
+  // Existing paths are allowed
   surface_notes_with(
     "article-26-ok",
     fn(dir) { write(dir <> "/priv/static/bg.png", "x") },
@@ -517,7 +517,7 @@ pub fn article_26_shell_theme_literals_test() {
 }
 
 pub fn article_27_page_theme_must_be_the_framework_type_test() {
-  // Out の theme を app の型(型名だけ PageTheme)にすると拾わず止める
+  // Using an app type named PageTheme in Out is rejected instead of accepted
   let assert Ok(back_units) = source.load(fixture)
   let back_units =
     list.map(back_units, fn(item) {
@@ -582,7 +582,7 @@ pub fn article_28_to_30_raw_css_files_test() {
   string.contains(missing.text, "/missing.css") |> should.be_true
   list.length(conflicts_with(notes, "(article 29)")) |> should.equal(3)
   list.length(conflicts_with(notes, "(article 30)")) |> should.equal(1)
-  // 島のタグ名と :state()、custom property の値は名指してよい
+  // Island tag names, `:state()`, and custom property values may be referenced
   conflicts_with(notes, "fan-edit-name") |> should.equal([])
   stop.worst(notes) |> should.equal(4)
 }
